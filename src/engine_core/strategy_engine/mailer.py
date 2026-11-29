@@ -95,6 +95,28 @@ def _comparison(value, threshold, unit, digits=2):
     return f'{value:.{digits}f}{unit} {relation} {threshold:.{digits}f}{unit}'
 
 
+def _preopen_summary(artifact, records):
+    if not isinstance(artifact, dict):
+        return []
+    lines = [f"监管={artifact.get('regulatory_regime', '未知')} | 重点监控={artifact.get('active_monitoring_count', '未知')} | 新增={', '.join(artifact.get('newly_monitored_symbols') or []) or '无'}"]
+    symbols = set()
+    for record in records.values():
+        symbols.update(p.get('symbol') for p in record.get('positions', []))
+        symbols.update(t.get('symbol') for t in record.get('execution', {}).get('trades', []))
+        symbols.update(p[0] for p in record.get('selection', {}).get('picks', []) if p)
+    for symbol in sorted(s for s in symbols if s):
+        tag = (artifact.get('dt_seat_tags') or {}).get(symbol)
+        if not isinstance(tag, dict): continue
+        hints = []
+        if tag.get('has_inst_or_hq_sell'): hints.append('卖方含机构/总部：平开注意09:30抢跑')
+        if tag.get('has_lhasa_buy'): hints.append('拉萨买入：低开反抽留意减仓')
+        if tag.get('has_inst_buy'): hints.append('机构买入：平开可观察持有')
+        if tag.get('has_premium_buy'): hints.append('优质席位买入')
+        if tag.get('has_toxic_buy'): hints.append('谨慎席位买入')
+        lines.append(f"{symbol}：{'；'.join(hints) or '龙虎榜上榜，关注次日开盘'}")
+    return lines
+
+
 def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_prefix='[影子策略 09:46]'):
     records = _by_name(decisions)
     main = next(iter(records.values()))
@@ -167,11 +189,14 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         lines.append(f"\n{name}：现金={execution['cash']:.2f} 持仓={positions}")
         lines.extend(trade_lines or ['无买卖'])
         compare.append([f"<strong>{_esc(name)}</strong>", _esc(record['regime']['label']), '<br>'.join(_esc(t) for t in compact_trades) or '无', _esc(_wan(execution['cash'])), _esc(positions)])
+    preopen_lines = _preopen_summary(raw.get('preopen_market_history'), records)
+    if preopen_lines: lines.extend(['\n盘前监管与龙虎榜提示', *preopen_lines])
     sources = main.get('source_metadata') or {}
     provenance = '；'.join(f'{k}={sources.get(k, "未知")}' for k in ('membership', 'kaipan', 'stock_names'))
     lines.append('\n数据来源：' + provenance + '；只读影子策略，不构成交易指令。')
     markup = _page(
         header
+        + (_section('盘前监管与龙虎榜提示', '<br>'.join(_esc(x) for x in preopen_lines)) if preopen_lines else '')
         + _section('1. 大盘环境', env_html)
         + _section('2. 板块分析（B1 Top3 + 漏斗）', f'<div>{pills}</div>{funnel_html}')
         + _section('3. 买点触发 · 买入仓位与金额', trigger_line + evidence_table)
@@ -301,16 +326,22 @@ def _legacy_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix='[
     return _message(subject, lines, recipients, _page(''.join(sections)))
 
 
-def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix='[影子策略 18:10复盘]', intraday_decisions=None, macro_record=None):
-    # Preserve the established mark-only email contract for existing callers.
-    if not intraday_decisions:
+def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix='[影子策略 18:10复盘]', intraday_decisions=None, macro_record=None, shadow_dir=None):
+    from .market_history import read_preopen_market_history_artifact
+    artifact = read_preopen_market_history_artifact(shadow_dir, trade_date) if shadow_dir else None
+    recap = _preopen_summary(artifact, _by_name(intraday_decisions or {}))
+    if not intraday_decisions and not recap:
         return _legacy_eod_shadow_email(trade_date, marks, recipients=recipients, subject_prefix=subject_prefix, macro_record=macro_record)
     payload = build_daily_summary_payload(trade_date, intraday_decisions, marks, macro_record)
     lines = _summary_lines(payload)
     first = payload['strategies'][0]
     tag = f" | 明日宏观:{macro_record['macro_state']}" if macro_record and macro_record.get('macro_state') else ''
     subject = f"{subject_prefix} {trade_date}{tag} | {first['name']} NAV={_num(first['nav'], digits=4)} ({_num(first['ret_pct'], '%', True)})"
-    markup = _page('<h2>多策略推导线与仓位</h2>' + ''.join(f'<div>{_esc(line)}</div>' for line in lines))
+    rows = []
+    for name, mark in _by_name(marks).items():
+        rows.append([_esc(name), _esc(_num(mark.get('nav'), digits=4)), _esc(_num(mark.get('max_drawdown', 0)*100, '%')), _esc(_positions(mark.get('positions', []), mark.get('stock_names', {})))])
+    if recap: lines.extend(['盘前监管与龙虎榜复盘摘要', *recap])
+    markup = _page('<h2>多策略推导线与仓位</h2>' + ''.join(f'<div>{_esc(line)}</div>' for line in lines) + _section('收盘盯市与净值', _table(['策略', 'NAV', '最大回撤 MDD%', '当前持仓'], rows)))
     return _message(subject, lines, recipients, markup)
 
 

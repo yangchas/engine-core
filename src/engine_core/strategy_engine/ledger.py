@@ -28,7 +28,7 @@ class SingleAccountLedger:
 
     def execute_intraday(self, trade_date, intents, quotes_0945, *, buy_quotes=None, sell_quotes=None, buy_before_sell=False):
         buy_quotes = buy_quotes or quotes_0945
-        sell_quotes = sell_quotes or quotes_0945
+        sell_quotes = quotes_0945 if sell_quotes is None else sell_quotes
         intents = tuple(intents)
         trades, lockups, rejected = [], 0, 0
         fee = self.cost_bps / 20000

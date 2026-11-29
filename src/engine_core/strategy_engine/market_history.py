@@ -5,6 +5,11 @@ from datetime import date, timedelta
 from pathlib import Path
 
 CALENDAR = Path('/home/exedev/core-data/trade_calendar/calendar.json')
+
+# Frozen from Phase 31 seat-style OOS study; exact source seat names.
+PREMIUM_SEATS = frozenset(['东方证券无锡梁清路', '中国银河证券宜昌新世纪', '东莞证券常熟东南大道', '东北证券佛山分公司', '国泰海通证券上海浦东新区锦康路', '华鑫证券成都交子大道', '华鑫证券绍兴胜利东路', '华鑫证券上海宛平南路', '东亚前海证券深圳分公司', '中国银河证券北京陶然桥', '国泰海通证券成都北一环路', '开源证券西安太华路', '国泰海通证券武汉紫阳东路', '开源证券西安西大街', '中信建投证券福州东街'])
+TOXIC_SEATS = frozenset(['平安证券深圳香蜜湖', '广发证券广州寺右新马路', '国信证券浙江互联网分公司', '国信证券深圳红岭中路', '中国中金财富证券广州番禺东兴路', '东方财富证券拉萨东环路第二', '东方财富证券拉萨东城区江苏大道', '东方财富证券拉萨团结路第一', '东方财富证券拉萨金融城南环路', '东吴证券上海西藏南路', '中国银河证券北京中关村大街', '华泰证券宁波柳汀街', '广发证券郑州农业路', '东方财富证券昌都两江大道', '中国银河证券北京学院南路', '东方财富证券山南香曲东路'])
+
 SYNC_SCRIPT = '/home/exedev/validation/stock-chaos-market-history-2026/sync_market_history.sh'
 
 
@@ -84,11 +89,35 @@ def load_preopen_market_history(trade_date, td_config, *, prev_date=None, query_
     counts = query('SELECT count(*) AS row_count FROM stock_market_history_2026.dragon_tiger_daily_v2 '
                    f"WHERE ts >= '{prev} 00:00:00' AND ts < '{next_day} 00:00:00'", td_config)
     count = int(counts[0]['row_count'])
+    daily = query('SELECT symbol, amount_yuan, first_reason_net_buy_yuan FROM stock_market_history_2026.dragon_tiger_daily_v2 '
+                  f"WHERE ts >= '{prev} 00:00:00' AND ts < '{next_day} 00:00:00'", td_config)
+    seats = query('SELECT symbol, side, seat_name, net_buy_yuan FROM stock_market_history_2026.dragon_tiger_seats_v1 '
+                  f"WHERE ts >= '{prev} 00:00:00' AND ts < '{next_day} 00:00:00'", td_config)
+    from math import isfinite
+    tags = {}
+    for row in daily:
+        symbol = row.get('symbol')
+        if not symbol: continue
+        amount, net = row.get('amount_yuan'), row.get('first_reason_net_buy_yuan')
+        ratio = net / amount if all(isinstance(v, (int, float)) and isfinite(v) for v in (amount, net)) and amount > 0 else None
+        tags[str(symbol)] = dict(on_list=True, net_buy_ratio=ratio, has_inst_buy=False,
+                                 has_inst_or_hq_sell=False, has_lhasa_buy=False, has_toxic_buy=False, has_premium_buy=False)
+    for row in seats:
+        tag = tags.get(str(row.get('symbol')))
+        if tag is None: continue
+        name, side = row.get('seat_name') or '', row.get('side')
+        if side == 'buy':
+            tag['has_inst_buy'] |= name == '机构专用'
+            tag['has_lhasa_buy'] |= name.startswith(('东方财富证券股份有限公司拉萨', '东方财富证券拉萨'))
+            tag['has_toxic_buy'] |= name in TOXIC_SEATS
+            tag['has_premium_buy'] |= name in PREMIUM_SEATS
+        elif side == 'sell':
+            tag['has_inst_or_hq_sell'] |= name == '机构专用' or '总部' in name
     return {'trade_date': day.isoformat(), 'prev_date': prev.isoformat(),
             'active_monitoring_symbols': sorted(active), 'active_monitoring_count': len(active),
             'newly_monitored_symbols': sorted(newly),
             'regulatory_regime': 'HIGH_PRESSURE' if len(active) >= 3 or newly else 'NORMAL',
-            'dragon_tiger_prev_count': count, 'status': 'ready' if count > 0 else 'degraded'}
+            'dt_seat_tags': tags, 'dragon_tiger_prev_count': count, 'status': 'ready' if count > 0 else 'degraded'}
 
 
 def write_preopen_market_history_artifact(snapshot, out_dir):
@@ -100,3 +129,14 @@ def write_preopen_market_history_artifact(snapshot, out_dir):
     temp.write_text(json.dumps(snapshot, ensure_ascii=False, allow_nan=False, sort_keys=True) + '\n', encoding='utf-8')
     temp.replace(path)
     return path
+
+
+def read_preopen_market_history_artifact(shadow_dir, trade_date):
+    try:
+        day = date.fromisoformat(str(trade_date)).isoformat()
+        data = json.loads((Path(shadow_dir) / 'preopen_market_history' / f'{day}.json').read_text(encoding='utf-8'))
+        if not isinstance(data, dict) or data.get('trade_date') != day or not data.get('prev_date') or date.fromisoformat(data['prev_date']) >= date.fromisoformat(day):
+            return None
+        return data
+    except (OSError, ValueError, TypeError, KeyError):
+        return None

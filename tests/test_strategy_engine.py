@@ -647,3 +647,52 @@ def test_guardian_preopen_market_history(tmp_path, monkeypatch, capsys):
     assert response['contract'] == 1 and response['status'] == 'ok' and response['retryable'] is False
     assert json.loads((tmp_path / '2026-11-27.json').read_text()) == response['detail']['snapshot']
     assert response['artifacts'] == [str(tmp_path / '2026-11-27.json')]
+
+
+def test_dt_preopen_artifact_and_seats(tmp_path):
+    from engine_core.strategy_engine.market_history import load_preopen_market_history, read_preopen_market_history_artifact, write_preopen_market_history_artifact
+    def query(sql, config):
+        if 'key_monitoring' in sql: return []
+        if 'count(*)' in sql: return [{'row_count': 1}]
+        if 'daily_v2' in sql: return [{'symbol': '300001', 'amount_yuan': 100, 'first_reason_net_buy_yuan': 20}]
+        assert "2026-11-24" in sql and 'dragon_tiger_seats_v1' in sql
+        return [{'symbol': '300001', 'side': 'buy', 'seat_name': '东方证券无锡梁清路'},
+                {'symbol': '300001', 'side': 'buy', 'seat_name': '机构专用'},
+                {'symbol': '300001', 'side': 'sell', 'seat_name': '华泰证券总部'}]
+    assert read_preopen_market_history_artifact(tmp_path, '2026-11-25') is None
+    artifact = load_preopen_market_history('2026-11-25', 'cfg', prev_date='2026-11-24', query_fn=query)
+    tag = artifact['dt_seat_tags']['300001']
+    assert tag['net_buy_ratio'] == .2 and tag['has_premium_buy'] and tag['has_inst_buy'] and tag['has_inst_or_hq_sell']
+    write_preopen_market_history_artifact(artifact, tmp_path / 'preopen_market_history')
+    assert read_preopen_market_history_artifact(tmp_path, '2026-11-25') == artifact
+
+
+def test_dt_selection_blacklist_and_sleeve():
+    from engine_core.strategy_engine.selector import DragonTigerSeatSelector, ChiNextIceBigDropSelector, HighPosAuctionContSelector
+    from engine_core.strategy_engine.engine import all_strategy_specs, StrategyEngine
+    from engine_core.strategy_engine.ledger import SingleAccountLedger
+    from engine_core.strategy_engine.contracts import MarketSnapshot
+    base = dict(name='测试', prev_is_lu=False, in_key_monitoring=False, has_premium_buy=True, has_toxic_buy=False, has_lhasa_buy=False, amt25_yuan=60e6, p25=4, p32=5, prev_auc_rank=1, pos20_prev=80, prev_pct_chg=-6, ask1_3005=10, av1_3005=100, ask1_3205=10, av1_3205=100)
+    rows = [dict(base, symbol=s, dt_net_buy_ratio=ratio, in_key_monitoring=blocked) for s, ratio, blocked in [('300001', .3, True), ('300002', .2, False), ('300003', .1, False)]]
+    q = {r['symbol']: {'ap1_milli': 10000, 'av1': 100} for r in rows}
+    snap = MarketSnapshot('2026-11-25', '2026-11-24', '2026-11-25T09:45:30', {}, [], [], {}, quotes_093005=q, quotes_094500={}, auction_candidates=rows)
+    for selector in (DragonTigerSeatSelector(), ChiNextIceBigDropSelector(), HighPosAuctionContSelector()):
+        assert '300001' not in [p[0] for p in selector.select(snap).picks]
+    spec = next(s for s in all_strategy_specs() if s.name == 'dt_s3_seat_follow')
+    ledger = SingleAccountLedger(cost_bps=0)
+    result = StrategyEngine(spec, ledger).run_intraday(snap)
+    assert [p[0] for p in result['selection']['picks']] == ['300002', '300003']
+    assert ledger.cash == 500000 and sum(p.qty * p.cost_basis for p in ledger.positions) == 500000
+
+
+def test_dt_email_recap(tmp_path):
+    from engine_core.strategy_engine.market_history import write_preopen_market_history_artifact
+    from engine_core.strategy_engine.mailer import build_intraday_shadow_email, build_eod_shadow_email
+    artifact = {'trade_date': '2026-11-25', 'prev_date': '2026-11-24', 'regulatory_regime': 'HIGH_PRESSURE', 'active_monitoring_count': 1, 'newly_monitored_symbols': ['300001'], 'dt_seat_tags': {'300002': {'has_inst_buy': True}}}
+    write_preopen_market_history_artifact(artifact, tmp_path / 'preopen_market_history')
+    decision = {'regime': {'label': 'AUCTION_ON', 'metrics': {}, 'target_exposure': .5, 'max_single_weight': .5, 'reasons': []}, 'regime_raw': {'preopen_market_history': artifact}, 'selection': {'funnel_counts': {}, 'themes': [], 'picks': [('300002', 1, 10, '竞价')]}, 'execution': {'trades': [], 'cash': 500000}, 'positions': []}
+    marks = {'dt_s3_seat_follow': {'nav': 1., 'max_drawdown': 0., 'positions': []}}
+    msg = build_intraday_shadow_email('2026-11-25', {'dt_s3_seat_follow': decision}, recipients=['412826313@qq.com'])
+    assert '盘前监管与龙虎榜提示' in msg.get_body(preferencelist=('plain',)).get_content() and '机构买入' in msg.get_body(preferencelist=('plain',)).get_content()
+    msg = build_eod_shadow_email('2026-11-25', marks, recipients=['412826313@qq.com'], intraday_decisions={'dt_s3_seat_follow': decision}, shadow_dir=tmp_path)
+    assert '盘前监管与龙虎榜复盘摘要' in msg.get_body(preferencelist=('plain',)).get_content() and 'dt_s3_seat_follow' in msg.get_body(preferencelist=('plain',)).get_content()

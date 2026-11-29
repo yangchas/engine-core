@@ -347,7 +347,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     from .engine import resolve_strategy_specs
     from pathlib import Path
     enabled = {spec.name for spec in resolve_strategy_specs(Path(shadow_dir) / 'strategies.json' if shadow_dir else None)}
-    if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m'}:
+    if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow'}:
         t3005 = _ticks_after(reader, trade_date, '09:30:05', '09:25:00')
         t3130 = _ticks_after(reader, trade_date, '09:31:30', '09:30:00')
         t32 = _ticks_after(reader, trade_date, '09:32:00', '09:30:00')
@@ -396,9 +396,22 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
         theme['pos20_prev'] = median(positions) if positions else None
         theme['up45'] = 100 * sum(x > 0 for x in returns) / len(returns) if returns else None
         theme['members'] = len(members.get(theme.get('theme'), ()))
+    from .market_history import read_preopen_market_history_artifact
+    artifact = read_preopen_market_history_artifact(shadow_dir, trade_date) if shadow_dir else None
+    if artifact and artifact.get('prev_date') != prev:
+        artifact = None
+    raw['preopen_market_history'] = artifact
+    auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25) if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow'} else []
+    for c in auction:
+        symbol = c['symbol']
+        c['in_key_monitoring'] = symbol in artifact['active_monitoring_symbols'] if artifact and isinstance(artifact.get('active_monitoring_symbols'), list) else None
+        tag = (artifact.get('dt_seat_tags') or {}).get(symbol, {}) if artifact else {}
+        c.update(tag)
+        c['dt_net_buy_ratio'] = tag.get('net_buy_ratio')
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
+                          quotes_094500=_ticks_after(reader, trade_date, '09:45:00', '09:43:59') if 'dt_s3_seat_follow' in enabled else None,
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,
-                          auction_candidates=_auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25) if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m'} else (),
+                          auction_candidates=auction,
                           source_metadata={'membership': 'latest_fallback' if fallback else 'as_of', 'kaipan': kaipan_source,
                                            'stock_names': 'static_fallback_may_be_retrospective'})
 

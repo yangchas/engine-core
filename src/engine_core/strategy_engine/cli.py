@@ -132,6 +132,7 @@ def _send_from_logs(root, args, *, intraday):
     if args.subject_prefix is not None:
         options['subject_prefix'] = args.subject_prefix
     if not intraday:
+        options['shadow_dir'] = root
         intraday_decisions = _read_day_records(root, args.trade_date, '.jsonl')
         if intraday_decisions:
             options['intraday_decisions'] = intraday_decisions

@@ -15,6 +15,7 @@ class MarketSnapshot:
     eod_close: Any = None
     source_metadata: Any = None
 
+    quotes_094500: Mapping[str, Any] | None = None
     quotes_093005: Mapping[str, Any] | None = None
     quotes_093130: Mapping[str, Any] | None = None
     quotes_093205: Mapping[str, Any] | None = None
