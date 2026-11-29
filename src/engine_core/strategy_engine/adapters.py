@@ -319,8 +319,19 @@ def load_live_c6_preopen_inputs(trade_date, td_config, shadow_dir, stock_static_
         and r['pos20_prev'] is not None), key=lambda r: (r['pos20_prev'], r['symbol']))[:5]
     return result
 
+def _cache_available_by(records, cutoff):
+    from datetime import datetime
+    def available(record):
+        try:
+            return datetime.fromisoformat(record['available_at']) <= datetime.fromisoformat(cutoff)
+        except (KeyError, TypeError, ValueError):
+            return False
+    return [record for record in records if available(record)]
+
+
 def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stock_static_path=None, shadow_dir=None):
     from datetime import date, timedelta
+    from pathlib import Path
     from engine_core.sentiment_review.adapters.td_reader import TDReader
     from engine_core.sentiment_review.adapters.kaipan_cache import load_kaipan_cache
     from engine_core.sentiment_review.adapters.real_loader import _tick, _close
@@ -339,6 +350,11 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if fallback: member_snapshot = reader.read_members(None, True)
     members, member_names = _members(member_snapshot)
     names = {**member_names, **{k: v for k, v in _read_names(stock_static_path).items() if v}}
+    if kaipan_cache_dir is None and shadow_dir:
+        import json
+        config_path = Path(shadow_dir) / 'strategies.json'
+        config = json.loads(config_path.read_text(encoding='utf-8')) if config_path.exists() else {}
+        kaipan_cache_dir = config.get('kaipan_cache_dir')
     cache = load_kaipan_cache(kaipan_cache_dir) if kaipan_cache_dir else []
     cohorts = _cohorts(cache, prev, cutoff)
     kaipan_source = 'kaipan_cache' if cohorts else 'daily_kline_v1_fallback'
@@ -350,7 +366,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     from .engine import resolve_strategy_specs
     from pathlib import Path
     enabled = {spec.name for spec in resolve_strategy_specs(Path(shadow_dir) / 'strategies.json' if shadow_dir else None)}
-    if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow'}:
+    if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_vol_clean_res'}:
         t3005 = _ticks_after(reader, trade_date, '09:30:05', '09:25:00')
         t3130 = _ticks_after(reader, trade_date, '09:31:30', '09:30:00')
         t32 = _ticks_after(reader, trade_date, '09:32:00', '09:30:00')
@@ -404,17 +420,19 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if artifact and artifact.get('prev_date') != prev:
         artifact = None
     raw['preopen_market_history'] = artifact
-    auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25) if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow'} else []
+    auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25) if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_vol_clean_res'} else []
     for c in auction:
         symbol = c['symbol']
         c['in_key_monitoring'] = symbol in artifact['active_monitoring_symbols'] if artifact and isinstance(artifact.get('active_monitoring_symbols'), list) else None
         tag = (artifact.get('dt_seat_tags') or {}).get(symbol, {}) if artifact else {}
         c.update(tag)
         c['dt_net_buy_ratio'] = tag.get('net_buy_ratio')
+    from .resonance import build_resonance_candidates
+    resonance = build_resonance_candidates(bars, dates, _cache_available_by(cache, trade_date + 'T09:25:00+08:00'), {c['symbol']: c for c in auction}) if enabled & {'sym_3b_res_auc_pos', 'sym_vol_clean_res'} else []
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
-                          quotes_094500=_ticks_after(reader, trade_date, '09:45:00', '09:43:59') if 'dt_s3_seat_follow' in enabled else None,
+                          quotes_094500=_ticks_after(reader, trade_date, '09:45:00', '09:43:59') if enabled & {'dt_s3_seat_follow', 'sym_vol_clean_res'} else None,
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,
-                          auction_candidates=auction,
+                          auction_candidates=auction, resonance_candidates=resonance,
                           source_metadata={'membership': 'latest_fallback' if fallback else 'as_of', 'kaipan': kaipan_source,
                                            'stock_names': 'static_fallback_may_be_retrospective'})
 

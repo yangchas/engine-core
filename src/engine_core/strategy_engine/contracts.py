@@ -20,6 +20,7 @@ class MarketSnapshot:
     quotes_093130: Mapping[str, Any] | None = None
     quotes_093205: Mapping[str, Any] | None = None
     auction_candidates: Any = ()
+    resonance_candidates: Any = ()
 
     def __post_init__(self):
         if self.prior_trade_date >= self.trade_date or self.asof_ts[:10] != self.trade_date:

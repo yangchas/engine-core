@@ -1,5 +1,7 @@
 # Project Knowledge
 
+- `[VERIFIED 2026-11-30 — symbiotic resonance retrospective smoke]` The isolated retrospective reconstruction selected 600410 for both variants on 2026-11-18 and none on 2026-11-20; supplied cache records were fetched after those dates and are excluded by runtime availability filtering. This does not establish historical live availability or execution. Details: `docs/evidence/symbiotic-resonance-20261130.md`.
+
 - `[VERIFIED 2026-11-28 — Shadow EOD temperature]` The daily-kline-only six-component temperature uses strictly prior 60-session midranks; TDengine had no daily-kline rows before 2026-05-12, so the 137-record seed contains 39 warmup nulls. Two isolated retrospective TDengine shadow runs confirmed the requested November 23 ICE and November 25 auction decisions. Evidence and limits: `docs/evidence/shadow-phase26-20261128.md`.
 
 - `[VERIFIED 2026-11-12 — C988 isolated Guardian check]` The candidate default
