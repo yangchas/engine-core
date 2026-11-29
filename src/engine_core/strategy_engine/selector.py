@@ -123,7 +123,10 @@ def _auction_universe(c, prefixes):
 def _auction_result(pool, score, price, top_k=None):
     if top_k is not None:
         pool = pool[:top_k]
-    picks = tuple((_get(c, 'symbol'), score(c), _get(c, price), '竞价') for c in pool)
+    volume = price.replace('ask1_', 'av1_')
+    picks = tuple((_get(c, 'symbol'), score(c), _get(c, price), '竞价') for c in pool
+                  if _number(_get(c, price)) and _get(c, price) > 0
+                  and _number(_get(c, volume)) and _get(c, volume) > 0)
     return SelectionResult((), picks, {'selected': len(picks)}, (), ())
 
 
@@ -137,9 +140,9 @@ class ChiNextIceBigDropSelector:
     def select(self, snapshot):
         pool = [c for c in snapshot.auction_candidates if _auction_universe(c, ('300', '301'))
                 and _get(c, 'in_key_monitoring') is not True and _get(c, 'prev_is_lu') is False
-                and all(_number(_get(c, k)) for k in ('pos20_prev', 'prev_pct_chg', 'amt25_yuan', 'ask1_3005', 'av1_3005'))
+                and all(_number(_get(c, k)) for k in ('pos20_prev', 'prev_pct_chg', 'amt25_yuan'))
                 and _get(c, 'prev_pct_chg') < self.max_relay_pct and _get(c, 'prev_pct_chg') <= self.max_prev_pct
-                and _get(c, 'amt25_yuan') >= self.min_amt25_yuan and _get(c, 'ask1_3005') > 0 and _get(c, 'av1_3005') > 0]
+                and _get(c, 'amt25_yuan') >= self.min_amt25_yuan]
         pool.sort(key=lambda c: (_get(c, 'pos20_prev'), _get(c, 'symbol')))
         return _auction_result(pool, lambda c: _get(c, 'pos20_prev'), 'ask1_3005', self.top_k)
 

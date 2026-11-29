@@ -58,7 +58,7 @@ def _query(sql, td_config):
         conn.close()
 
 
-def load_preopen_market_history(trade_date, td_config, *, prev_date=None, query_fn=None):
+def load_preopen_market_history(trade_date, td_config, *, prev_date=None, query_fn=None, strict_historical_pit=False):
     day = date.fromisoformat(str(trade_date))
     if prev_date is None:
         calendar = json.loads(CALENDAR.read_text(encoding='utf-8'))
@@ -80,7 +80,7 @@ def load_preopen_market_history(trade_date, td_config, *, prev_date=None, query_
         if not symbol or not start or not end or not first:
             continue
         start, end, first = (date.fromisoformat(str(v)) for v in (start, end, first))
-        if first < day:
+        if first < day or (not strict_historical_pit and first == day):
             if start <= day <= end:
                 active.add(str(symbol))
             if start == prev:

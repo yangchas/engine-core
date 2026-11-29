@@ -280,6 +280,7 @@ def load_live_c6_preopen_inputs(trade_date, td_config, shadow_dir, stock_static_
     from math import isfinite
     from pathlib import Path
     from .engine import RegimeHistoryStore
+    from .market_history import read_preopen_market_history_artifact
 
     day = date.fromisoformat(trade_date)
     history = RegimeHistoryStore(Path(shadow_dir) / 'macro_regime_history.jsonl').before(trade_date)
@@ -308,8 +309,10 @@ def load_live_c6_preopen_inputs(trade_date, td_config, shadow_dir, stock_static_
             row['prev_pct_chg'] = float((Decimal(str(bar['close'])) / Decimal(str(bar['pre_close'])) - 1) * 100)
         px = ticks[row['symbol']].get('px_milli')
         row['price25'] = px / 1000 if isinstance(px, (int, float)) and isfinite(px) and px > 0 else None
+    artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
+    monitored = set((artifact or {}).get('active_monitoring_symbols') or ())
     result['candidates'] = sorted((r for r in rows
-        if r['symbol'].startswith(('300', '301')) and r.get('name')
+        if r['symbol'] not in monitored and r['symbol'].startswith(('300', '301')) and r.get('name')
         and 'ST' not in r['name'].upper() and '退' not in r['name']
         and r['prev_is_lu'] is False and r['prev_pct_chg'] is not None and r['prev_pct_chg'] <= -5.0
         and isinstance(r['amt25_yuan'], (int, float)) and isfinite(r['amt25_yuan']) and r['amt25_yuan'] >= 10_000_000

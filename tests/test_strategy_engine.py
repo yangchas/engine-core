@@ -566,6 +566,12 @@ def test_c6_preopen_selection_and_mail(tmp_path, monkeypatch, capsys):
     payload = adapters.load_live_c6_preopen_inputs(day.isoformat(), 'cfg', tmp_path)
     assert payload['macro_as_of'] == '2026-11-20'
     assert [r['symbol'] for r in payload['candidates']] == [f'300{i:03d}' for i in range(5)]
+    from engine_core.strategy_engine.market_history import write_preopen_market_history_artifact
+    write_preopen_market_history_artifact(
+        {'trade_date': day.isoformat(), 'prev_date': '2026-11-20', 'active_monitoring_symbols': ['300000']},
+        tmp_path / 'preopen_market_history')
+    assert [r['symbol'] for r in adapters.load_live_c6_preopen_inputs(day.isoformat(), 'cfg', tmp_path)['candidates']] == [f'300{i:03d}' for i in range(1, 5)] + ['301001']
+    (tmp_path / 'preopen_market_history' / f'{day}.json').unlink()
     sent = []
     def send(msg):
         sent.append(msg)
@@ -625,13 +631,16 @@ def test_preopen_market_history_pit():
     def query(sql, config):
         assert 'stock_market_history_2026.' in sql
         return rows if 'key_monitoring' in sql else [{'row_count': 2}]
-    def load():
-        return load_preopen_market_history('2026-11-27', 'cfg', prev_date='2026-11-26', query_fn=query)
+    def load(**kwargs):
+        return load_preopen_market_history('2026-11-27', 'cfg', prev_date='2026-11-26', query_fn=query, **kwargs)
     result = load()
-    assert result['active_monitoring_symbols'] == ['a', 'b', 'c']
+    assert result['active_monitoring_symbols'] == ['a', 'b', 'c', 'future']
+    assert load(strict_historical_pit=True)['active_monitoring_symbols'] == ['a', 'b', 'c']
     assert result['regulatory_regime'] == 'HIGH_PRESSURE' and result['status'] == 'ready'
     rows[:] = [row('a'), row('future', first='2026-11-27')]
     assert load()['regulatory_regime'] == 'NORMAL'
+    assert load()['active_monitoring_symbols'] == ['a', 'future']
+    assert load(strict_historical_pit=True)['active_monitoring_symbols'] == ['a']
     rows.append(row('new', start='2026-11-26', end='2026-11-26'))
     result = load()
     assert result['newly_monitored_symbols'] == ['new'] and result['regulatory_regime'] == 'HIGH_PRESSURE'
@@ -696,3 +705,17 @@ def test_dt_email_recap(tmp_path):
     assert '盘前监管与龙虎榜提示' in msg.get_body(preferencelist=('plain',)).get_content() and '机构买入' in msg.get_body(preferencelist=('plain',)).get_content()
     msg = build_eod_shadow_email('2026-11-25', marks, recipients=['412826313@qq.com'], intraday_decisions={'dt_s3_seat_follow': decision}, shadow_dir=tmp_path)
     assert '盘前监管与龙虎榜复盘摘要' in msg.get_body(preferencelist=('plain',)).get_content() and 'dt_s3_seat_follow' in msg.get_body(preferencelist=('plain',)).get_content()
+
+
+def test_c6_ranks_before_fillability_without_replacement():
+    from engine_core.strategy_engine.selector import ChiNextIceBigDropSelector, DragonTigerSeatSelector
+    base = dict(name='公司', prev_is_lu=False, in_key_monitoring=False, prev_pct_chg=-6,
+                amt25_yuan=20_000_000, ask1_3005=10, av1_3005=1,
+                has_premium_buy=True, has_toxic_buy=False, has_lhasa_buy=False, p25=0)
+    rows = [dict(base, symbol=f'30000{i}', pos20_prev=i, dt_net_buy_ratio=10-i) for i in range(6)]
+    rows[0]['ask1_3005'] = 0
+    rows[1]['av1_3005'] = 0
+    rows[2]['ask1_3005'] = None
+    snap = snapshot(auction_candidates=rows)
+    assert [p[0] for p in ChiNextIceBigDropSelector().select(snap).picks] == ['300003', '300004']
+    assert DragonTigerSeatSelector().select(snap).picks == ()
