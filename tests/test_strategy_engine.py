@@ -601,3 +601,49 @@ def test_c6_preopen_non_ice_and_missing_temperature(tmp_path, monkeypatch, capsy
     path.write_text(json.dumps({'trade_date': '2026-11-20', 'eod_temp': None}))
     with pytest.raises(ValueError, match='missing prior eod_temp'):
         adapters.load_live_c6_preopen_inputs('2026-11-23', 'cfg', tmp_path)
+
+
+def test_market_history_sync_offline():
+    from types import SimpleNamespace
+    from engine_core.strategy_engine.market_history import run_market_history_sync
+    calls = []
+    def runner(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0, stdout='log\n{"stage":"fetch","n":1}\n{"stage":"apply","n":2}\n', stderr='')
+    assert run_market_history_sync(runner=runner)['apply']['n'] == 2
+    run_market_history_sync(verify_only=True, from_date='2026-11-01', through_date='2026-11-27', runner=runner)
+    assert calls[-1][0][2:] == ['--verify-only', '--from', '2026-11-01', '--through', '2026-11-27']
+    with pytest.raises(RuntimeError, match='exit 7'):
+        run_market_history_sync(runner=lambda *a, **k: SimpleNamespace(returncode=7, stdout='', stderr='bad'))
+
+
+def test_preopen_market_history_pit():
+    from engine_core.strategy_engine.market_history import load_preopen_market_history
+    def row(symbol, start='2026-11-20', end='2026-12-01', first='2026-11-26'):
+        return dict(symbol=symbol, period_start_date=start, period_end_date=end, first_request_date=first)
+    rows = [row('a'), row('b'), row('c'), row('future', first='2026-11-27'), row('later', first='2026-11-28'), row('a')]
+    def query(sql, config):
+        assert 'stock_market_history_2026.' in sql
+        return rows if 'key_monitoring' in sql else [{'row_count': 2}]
+    def load():
+        return load_preopen_market_history('2026-11-27', 'cfg', prev_date='2026-11-26', query_fn=query)
+    result = load()
+    assert result['active_monitoring_symbols'] == ['a', 'b', 'c']
+    assert result['regulatory_regime'] == 'HIGH_PRESSURE' and result['status'] == 'ready'
+    rows[:] = [row('a'), row('future', first='2026-11-27')]
+    assert load()['regulatory_regime'] == 'NORMAL'
+    rows.append(row('new', start='2026-11-26', end='2026-11-26'))
+    result = load()
+    assert result['newly_monitored_symbols'] == ['new'] and result['regulatory_regime'] == 'HIGH_PRESSURE'
+
+
+def test_guardian_preopen_market_history(tmp_path, monkeypatch, capsys):
+    import io
+    from engine_core.strategy_engine import cli
+    monkeypatch.setattr(cli, 'load_preopen_market_history', lambda day, cfg: {'trade_date': day, 'status': 'degraded'})
+    monkeypatch.setattr('sys.stdin', io.StringIO('{"trade_date":"2026-11-27"}'))
+    assert cli.main(['guardian-run', '--mode', 'preopen-market-history', '--td-config', 'cfg', '--out-dir', str(tmp_path)]) == 0
+    response = json.loads(capsys.readouterr().out)
+    assert response['contract'] == 1 and response['status'] == 'ok' and response['retryable'] is False
+    assert json.loads((tmp_path / '2026-11-27.json').read_text()) == response['detail']['snapshot']
+    assert response['artifacts'] == [str(tmp_path / '2026-11-27.json')]

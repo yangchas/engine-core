@@ -12,6 +12,7 @@ from .engine import RegimeHistoryStore, StrategyEngine, default_strategy_specs, 
 from .ledger import SingleAccountLedger
 from .mailer import build_intraday_shadow_email, build_eod_shadow_email, build_daily_summary_payload, render_daily_summary_md, send_shadow_email, build_c6_preopen_email
 from dataclasses import asdict
+from .market_history import run_market_history_sync, load_preopen_market_history, write_preopen_market_history_artifact
 
 
 def _simulate(snapshots, spec, cost, omit=None):
@@ -157,6 +158,16 @@ def _c6_preopen(args, trade_date):
     return response
 
 
+def _preopen_market_history(args, trade_date):
+    sync = run_market_history_sync(verify_only=args.verify_only) if args.sync or args.verify_only else None
+    snapshot = load_preopen_market_history(trade_date, args.td_config)
+    path = write_preopen_market_history_artifact(snapshot, args.out_dir)
+    detail = {'snapshot': snapshot}
+    if sync is not None:
+        detail['sync'] = sync
+    return {'contract': 1, 'status': 'ok', 'retryable': False, 'artifacts': [str(path)], 'detail': detail}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='python -m engine_core.strategy_engine')
     sub = parser.add_subparsers(dest='command', required=True)
@@ -185,15 +196,23 @@ def main(argv=None):
     eod.add_argument('--td-config', required=True)
     eod.add_argument('--shadow-dir', required=True)
     guardian = sub.add_parser('guardian-run')
-    guardian.add_argument('--mode', required=True, choices=('intraday', 'eod', 'c6-preopen'))
+    guardian.add_argument('--mode', required=True, choices=('intraday', 'eod', 'c6-preopen', 'preopen-market-history'))
     guardian.add_argument('--td-config', required=True)
-    guardian.add_argument('--shadow-dir', required=True)
+    guardian.add_argument('--shadow-dir')
+    guardian.add_argument('--trade-date')
     guardian.add_argument('--stock-static')
     preopen = sub.add_parser('c6-preopen')
     preopen.add_argument('--trade-date', required=True)
     preopen.add_argument('--td-config', required=True)
     preopen.add_argument('--shadow-dir', required=True)
     preopen.add_argument('--stock-static')
+    market = sub.add_parser('preopen-market-history')
+    market.add_argument('--trade-date', required=True)
+    market.add_argument('--td-config', required=True)
+    for command_parser in (market, guardian):
+        command_parser.add_argument('--out-dir', default='/home/exedev/core-data/shadow_strategies/preopen_market_history')
+        command_parser.add_argument('--sync', action='store_true')
+        command_parser.add_argument('--verify-only', action='store_true')
     for command_parser in (shadow, eod, guardian, preopen):
         command_parser.add_argument('--email-to')
         command_parser.add_argument('--subject-prefix')
@@ -201,8 +220,14 @@ def main(argv=None):
     if args.command == 'guardian-run':
         try:
             request = json.load(sys.stdin)
-            trade_date = request.get('trade_date') or request.get('date') or datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
+            trade_date = args.trade_date or request.get('trade_date') or request.get('date') or datetime.now(ZoneInfo('Asia/Shanghai')).date().isoformat()
             date.fromisoformat(trade_date)
+            if args.mode == 'preopen-market-history':
+                response = _preopen_market_history(args, trade_date)
+                print(json.dumps(response, ensure_ascii=False, allow_nan=False))
+                return 0
+            if not args.shadow_dir:
+                raise ValueError('--shadow-dir is required for this mode')
             if args.mode == 'c6-preopen':
                 response = _c6_preopen(args, trade_date)
                 print(json.dumps(response, ensure_ascii=False, allow_nan=False))
@@ -231,6 +256,17 @@ def main(argv=None):
             response = {'contract': 1, 'status': 'failed', 'error_code': 'SHADOW_ERROR',
                         'retryable': True, 'artifacts': [], 'detail': str(exc),
                         'email_status': 'error' if args.email_to else 'skipped'}
+            if args.mode == 'preopen-market-history':
+                response['detail'] = {'error': str(exc)}
+            code = 1
+        print(json.dumps(response, ensure_ascii=False, allow_nan=False))
+        return code
+    if args.command == 'preopen-market-history':
+        try:
+            response = _preopen_market_history(args, args.trade_date)
+            code = 0
+        except Exception as exc:
+            response = {'contract': 1, 'status': 'failed', 'retryable': True, 'artifacts': [], 'detail': {'error': str(exc)}}
             code = 1
         print(json.dumps(response, ensure_ascii=False, allow_nan=False))
         return code
