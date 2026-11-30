@@ -124,6 +124,30 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
     return _message(subject, lines, recipients, _page(body_html))
 
 
+def build_v1_open_email(trade_date, payload, *, recipients, subject_prefix='[V1 09:32 开盘买票]'):
+    picks = payload.get('picks') or []
+    if picks:
+        brief = '/'.join(f"{p['symbol']}{p.get('name', '')}" for p in picks[:3])
+        subject = f"{subject_prefix} {trade_date} 触发{len(picks)}只 | {brief}"
+    else:
+        subject = f"{subject_prefix} {trade_date} 无买点(0只)"
+    headers = ['序号', '代码', '名称', '09:32价格', '09:25涨幅%', '09:32涨幅%', '09:25竞价额(万)']
+    rows = []
+    for i, p in enumerate(picks, 1):
+        amt_w = (p['amt25_yuan'] / 10000) if isinstance(p.get('amt25_yuan'), (int, float)) else None
+        rows.append([str(i), p['symbol'], p.get('name') or '未知', _num(p.get('price32')),
+                     _num(p.get('p25'), signed=True), _num(p.get('p32'), signed=True), _num(amt_w)])
+    instruction = '策略 v1_h3_cont_2m：09:32:05 卖一挂单等权买入，次日 09:31:30 退出。'
+    lines = [subject, ' | '.join(headers), *(' | '.join(r) for r in rows), instruction]
+    body_html = f'<h2>{_esc(subject)}</h2>'
+    if rows:
+        body_html += _table(headers, [[_esc(c) for c in r] for r in rows])
+    else:
+        body_html += '<p>今日 09:30-09:32 连续竞价动量扫描完成，无符合条件标的，空仓观望。</p>'
+    body_html += f'<p>{_esc(instruction)}</p>'
+    return _message(subject, lines, recipients, _page(body_html))
+
+
 def _comparison(value, threshold, unit, digits=2):
     if not isinstance(value, (int, float)):
         return f'未知 vs {threshold:.{digits}f}{unit}'

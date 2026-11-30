@@ -7,10 +7,10 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from .adapters import load_dataset, extract_regime_history, load_backtest_snapshots, load_live_shadow_snapshot, update_macro_regime_history, load_live_c6_preopen_inputs, load_live_auction_preopen_inputs
+from .adapters import load_dataset, extract_regime_history, load_backtest_snapshots, load_live_shadow_snapshot, update_macro_regime_history, load_live_c6_preopen_inputs, load_live_auction_preopen_inputs, load_live_v1_open_inputs
 from .engine import RegimeHistoryStore, StrategyEngine, default_strategy_specs, resolve_strategy_specs
 from .ledger import SingleAccountLedger
-from .mailer import build_intraday_shadow_email, build_eod_shadow_email, build_daily_summary_payload, render_daily_summary_md, send_shadow_email, build_c6_preopen_email, build_auction_preopen_email
+from .mailer import build_intraday_shadow_email, build_eod_shadow_email, build_daily_summary_payload, render_daily_summary_md, send_shadow_email, build_c6_preopen_email, build_auction_preopen_email, build_v1_open_email
 from dataclasses import asdict
 from .market_history import run_market_history_sync, load_preopen_market_history, write_preopen_market_history_artifact
 
@@ -173,6 +173,20 @@ def _auction_preopen(args, trade_date):
     return response
 
 
+def _v1_open(args, trade_date):
+    payload = load_live_v1_open_inputs(trade_date, args.td_config, args.shadow_dir, args.stock_static)
+    response = {'contract': 1, 'status': 'ok', 'artifacts': [], **payload}
+    if not args.email_to:
+        response.update(detail='v1_open completed (no email)', email_status='skipped')
+        return response
+    options = {'recipients': [x.strip() for x in args.email_to.split(',')]}
+    if args.subject_prefix is not None:
+        options['subject_prefix'] = args.subject_prefix
+    receipt = send_shadow_email(build_v1_open_email(trade_date, payload, **options))
+    response.update(detail=f"v1_open completed ({payload['total_picks']} picks)", email_status=receipt.status, email_receipt=asdict(receipt))
+    return response
+
+
 def _preopen_market_history(args, trade_date):
     sync = run_market_history_sync(verify_only=args.verify_only) if args.sync or args.verify_only else None
     snapshot = load_preopen_market_history(trade_date, args.td_config)
@@ -211,7 +225,7 @@ def main(argv=None):
     eod.add_argument('--td-config', required=True)
     eod.add_argument('--shadow-dir', required=True)
     guardian = sub.add_parser('guardian-run')
-    guardian.add_argument('--mode', required=True, choices=('intraday', 'eod', 'c6-preopen', 'auction-preopen', 'preopen-market-history'))
+    guardian.add_argument('--mode', required=True, choices=('intraday', 'eod', 'c6-preopen', 'auction-preopen', 'v1-open', 'preopen-market-history'))
     guardian.add_argument('--td-config', required=True)
     guardian.add_argument('--shadow-dir')
     guardian.add_argument('--trade-date')
@@ -226,6 +240,11 @@ def main(argv=None):
     auc_preopen.add_argument('--td-config', required=True)
     auc_preopen.add_argument('--shadow-dir', required=True)
     auc_preopen.add_argument('--stock-static')
+    v1_open = sub.add_parser('v1-open')
+    v1_open.add_argument('--trade-date', required=True)
+    v1_open.add_argument('--td-config', required=True)
+    v1_open.add_argument('--shadow-dir', required=True)
+    v1_open.add_argument('--stock-static')
     market = sub.add_parser('preopen-market-history')
     market.add_argument('--trade-date', required=True)
     market.add_argument('--td-config', required=True)
@@ -233,7 +252,7 @@ def main(argv=None):
         command_parser.add_argument('--out-dir', default='/home/exedev/core-data/shadow_strategies/preopen_market_history')
         command_parser.add_argument('--sync', action='store_true')
         command_parser.add_argument('--verify-only', action='store_true')
-    for command_parser in (shadow, eod, guardian, preopen, auc_preopen):
+    for command_parser in (shadow, eod, guardian, preopen, auc_preopen, v1_open):
         command_parser.add_argument('--email-to')
         command_parser.add_argument('--subject-prefix')
     args = parser.parse_args(argv)
@@ -254,6 +273,10 @@ def main(argv=None):
                 return 0
             if args.mode == 'auction-preopen':
                 response = _auction_preopen(args, trade_date)
+                print(json.dumps(response, ensure_ascii=False, allow_nan=False))
+                return 0
+            if args.mode == 'v1-open':
+                response = _v1_open(args, trade_date)
                 print(json.dumps(response, ensure_ascii=False, allow_nan=False))
                 return 0
             command = ['shadow-run' if args.mode == 'intraday' else 'shadow-eod',

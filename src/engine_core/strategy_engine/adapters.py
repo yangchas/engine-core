@@ -415,6 +415,66 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
         'total_picks': total_picks,
     }
 
+
+def load_live_v1_open_inputs(trade_date, td_config, shadow_dir, stock_static_path=None):
+    from datetime import date, timedelta
+    from math import isfinite
+    from pathlib import Path
+    from engine_core.sentiment_review.adapters.td_reader import TDReader
+    from .engine import resolve_strategy_specs
+    from .market_history import read_preopen_market_history_artifact
+
+    day = date.fromisoformat(trade_date)
+    root = Path(shadow_dir)
+    reader = TDReader(config=td_config)
+    bars = _bars(reader, (day - timedelta(days=90)).isoformat(), (day - timedelta(days=1)).isoformat())
+    dates = sorted(d for d in bars if d < trade_date)
+    if not dates:
+        raise ValueError('missing prior daily bars')
+    t25 = _ticks(reader, trade_date, '09:25:00')
+    t32 = _ticks(reader, trade_date, '09:32:00')
+    t3205 = _ticks_after(reader, trade_date, '09:32:05', '09:31:59')
+    prev_t25 = _ticks(reader, dates[-1], '09:25:00')
+    if not t25 or not t32:
+        raise ValueError('missing 09:25 or 09:32 ticks')
+    names = _read_names(stock_static_path)
+    auction = _auction_candidates(bars, dates, names, t25, t32, {}, t3205, prev_t25)
+    artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
+    snapshot = MarketSnapshot(
+        trade_date=trade_date,
+        prior_trade_date=dates[-1],
+        asof_ts=f'{trade_date}T09:32:05+08:00',
+        themes=(),
+        candidates=(),
+        quotes_0945={},
+        regime_raw={'preopen_market_history': artifact},
+        source_metadata={'mode': 'v1_open'},
+        auction_candidates=tuple(auction),
+        quotes_093205=t3205,
+    )
+    specs = [s for s in resolve_strategy_specs(root / 'strategies.json') if s.name == 'v1_h3_cont_2m']
+    if not specs:
+        return {'trade_date': trade_date, 'enabled': False, 'picks': [], 'total_picks': 0}
+    spec = specs[0]
+    selection = spec.selector.select(snapshot)
+    auction_by_sym = {c['symbol']: c for c in auction}
+    picks = []
+    for pick in selection.picks:
+        sym = pick[0]
+        meta = auction_by_sym.get(sym, {})
+        px32 = t32.get(sym, {}).get('px_milli')
+        price32 = (pick[2] if len(pick) > 2 and pick[2] else (px32 / 1000 if isinstance(px32, (int, float)) and isfinite(px32) and px32 > 0 else None))
+        picks.append({
+            'symbol': sym,
+            'name': meta.get('name') or names.get(sym) or '未知',
+            'price32': price32,
+            'p25': meta.get('p25'),
+            'p32': meta.get('p32'),
+            'amt25_yuan': meta.get('amt25_yuan'),
+            'tag': pick[3] if len(pick) > 3 else '竞价',
+        })
+    return {'trade_date': trade_date, 'enabled': True, 'picks': picks, 'total_picks': len(picks)}
+
 def _cache_available_by(records, cutoff):
     from datetime import datetime
     def available(record):
