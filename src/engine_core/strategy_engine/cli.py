@@ -8,7 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from .adapters import load_dataset, extract_regime_history, load_backtest_snapshots, load_live_shadow_snapshot, update_macro_regime_history, load_live_c6_preopen_inputs, load_live_auction_preopen_inputs, load_live_v1_open_inputs
-from .engine import RegimeHistoryStore, StrategyEngine, default_strategy_specs, resolve_strategy_specs
+from .engine import RegimeHistoryStore, StrategyEngine, all_strategy_specs, default_strategy_specs, resolve_strategy_specs
 from .ledger import SingleAccountLedger
 from .mailer import build_intraday_shadow_email, build_eod_shadow_email, build_daily_summary_payload, render_daily_summary_md, send_shadow_email, build_c6_preopen_email, build_auction_preopen_email, build_v1_open_email
 from dataclasses import asdict
@@ -28,10 +28,16 @@ def _simulate(snapshots, spec, cost, omit=None):
         active = index >= 10 and not settlement
         if active and regime.target_exposure > 0:
             signals += 1
-        intents = spec.policy.plan(snapshot, regime, selection, ledger.positions)
+        from dataclasses import replace
+        buy_quotes = getattr(snapshot, spec.buy_quotes_attr) or snapshot.quotes_0945
+        sell_quotes = getattr(snapshot, spec.sell_quotes_attr)
+        if sell_quotes is None:
+            sell_quotes = snapshot.quotes_0945
+        policy_snapshot = replace(snapshot, quotes_0945=sell_quotes)
+        intents = spec.policy.plan(policy_snapshot, regime, selection, ledger.positions)
         if not active or snapshot.trade_date == omit:
             intents = tuple(i for i in intents if i.side == 'SELL')
-        result = ledger.execute_intraday(snapshot.trade_date, intents, snapshot.quotes_0945)
+        result = ledger.execute_intraday(snapshot.trade_date, intents, snapshot.quotes_0945, buy_quotes=buy_quotes, sell_quotes=sell_quotes, buy_before_sell=spec.buy_before_sell)
         bought = False
         for trade in result['trades']:
             batch = trade['batch_id']
@@ -208,12 +214,14 @@ def main(argv=None):
     macro.add_argument('--out', required=True)
     macro.add_argument('--start', default='2026-05-12')
     macro.add_argument('--end', required=True)
-    back = sub.add_parser('backtest')
+    back = sub.add_parser('backtest', aliases=['simulate'])
     back.add_argument('--dataset', required=True)
     back.add_argument('--td-config', required=True)
     back.add_argument('--kaipan-cache', required=True)
     back.add_argument('--stock-static')
     back.add_argument('--cost-bps', default='20,50')
+    back.add_argument('--cache-dir')
+    back.add_argument('--strategies', default='default')
     shadow = sub.add_parser('shadow-run')
     shadow.add_argument('--trade-date', required=True)
     shadow.add_argument('--td-config', required=True)
@@ -423,13 +431,27 @@ def main(argv=None):
         if args.email_to:
             return _send_from_logs(root, args, intraday=False)
         return
-    snapshots = load_backtest_snapshots(args.dataset, args.td_config, args.kaipan_cache, args.stock_static)
+    all_specs = all_strategy_specs()
+    if args.strategies == 'all':
+        specs = all_specs
+    elif args.strategies == 'default':
+        specs = default_strategy_specs()
+    elif args.strategies in ('macro', 'auction', 'intraday'):
+        specs = tuple(s for s in all_specs if s.category == args.strategies)
+    else:
+        names = args.strategies.split(',')
+        known = {s.name: s for s in all_specs}
+        unknown = [name for name in names if name not in known]
+        if unknown:
+            parser.error('unknown strategies: ' + ', '.join(unknown))
+        specs = tuple(known[name] for name in names)
+    snapshots = load_backtest_snapshots(args.dataset, args.td_config, args.kaipan_cache, args.stock_static, cache_dir=args.cache_dir)
     print('RETROSPECTIVE_BACKFILL: latest plate membership, static names and historical Kaipan cohorts; historical visibility is unverified.')
     print(f'Signal dates: {snapshots[10].trade_date} .. {snapshots[-2].trade_date}; settlement: {snapshots[-1].trade_date}')
     print('| Strategy | Cost bps | Net Return % | EOD MDD % | Return/MDD | Buys/Signals | Avg Invested % | Sell Lockups | Ex-Best-Batch Return % |')
     print('|---|---:|---:|---:|---:|---:|---:|---:|---:|')
     for cost in (float(x) for x in args.cost_bps.split(',')):
-        for spec in default_strategy_specs():
+        for spec in specs:
             r = _simulate(snapshots, spec, cost)
             without = _simulate(snapshots, spec, cost, r['best'])['return'] if r['best'] else r['return']
             ratio = f"{r['return']/r['mdd']:.2f}" if r['mdd'] else 'NA'

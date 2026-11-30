@@ -100,6 +100,40 @@ def _ticks(reader, day, cut):
     return rows
 
 
+
+def _backtest_quotes(rows):
+    result = {}
+    for symbol, source in rows.items():
+        row = dict(source)
+        price = row.get('px_milli')
+        if price is None and row.get('px') is not None:
+            price = row['px'] * 1000
+        for side in ('ap', 'bp'):
+            if row.get(side + '1_milli') is None and row.get(side + '1') is None:
+                row[side + '1_milli'] = price
+        for side in ('av1', 'bv1'):
+            if row.get(side) is None:
+                row[side] = row.get('vol_units') if row.get('vol_units') is not None else 100
+        result[symbol] = row
+    return result
+
+
+def _cached_backtest_ticks(cache_dir, day, cut):
+    from pathlib import Path
+    path = Path(cache_dir) / (day + '_' + cut.replace(':', '') + '.pkl.gz')
+    if not path.is_file():
+        return None
+    with gzip.open(path, 'rb') as stream:
+        records = pickle.load(stream)
+    rows = {}
+    for row in records:
+        symbol, stamp = str(row.get('symbol') or ''), str(row.get('ts') or '')
+        if symbol and stamp[:10] == day and stamp[11:19] <= cut:
+            if symbol in rows:
+                raise ValueError(f'duplicate tick: {day} {symbol}')
+            rows[symbol] = row
+    return _backtest_quotes(rows)
+
 def _candidates(members, names, ticks25, ticks45, cohorts, themes):
     from engine_core.sentiment_review.adapters.real_loader import _tick
     from engine_core.sentiment_review.factors._common import pct
@@ -182,7 +216,7 @@ def _kline_cohorts(bars, dates):
             'streak_valid': streak_valid, 'broken_valid': broken_valid}
 
 
-def load_backtest_snapshots(dataset_path, td_config, kaipan_cache_dir, stock_static_path=None):
+def load_backtest_snapshots(dataset_path, td_config, kaipan_cache_dir, stock_static_path=None, cache_dir=None):
     from datetime import date, timedelta
     from engine_core.sentiment_review.adapters.td_reader import TDReader
     from engine_core.sentiment_review.adapters.kaipan_cache import load_kaipan_cache
@@ -200,6 +234,13 @@ def load_backtest_snapshots(dataset_path, td_config, kaipan_cache_dir, stock_sta
         raise ValueError('missing next trading day for settlement')
     members, member_names = _members(reader.read_members(None, True))
     names = {**member_names, **{k: v for k, v in _read_names(stock_static_path).items() if v}}
+    from statistics import median
+    from .regime import compute_macro_b1_series
+    from .resonance import build_resonance_candidates
+    macro = {r['trade_date']: r for r in compute_macro_b1_series(bars)}
+    def ticks(day, cut):
+        cached = _cached_backtest_ticks(cache_dir, day, cut) if cache_dir else None
+        return cached if cached is not None else _backtest_quotes(_ticks(reader, day, cut))
     snapshots = []
     for day in days:
         d = day['trade_date']
@@ -207,14 +248,45 @@ def load_backtest_snapshots(dataset_path, td_config, kaipan_cache_dir, stock_sta
         if not prior: raise ValueError(f'missing prior daily bars for {d}')
         prev = prior[-1]
         p = next(p for p in day['timepoints'] if p['time'] == '09:45')
-        t25, t45 = _ticks(reader, d, '09:25:00'), _ticks(reader, d, '09:45:30')
+        t25, t45 = ticks(d, '09:25:00'), ticks(d, '09:45:30')
+        t3005, t3130 = ticks(d, '09:30:05'), ticks(d, '09:31:30')
+        t32, t3205 = ticks(d, '09:32:00'), ticks(d, '09:32:05')
+        t4500, prev_t25 = ticks(d, '09:45:00'), ticks(prev, '09:25:00')
         if not t25 or not t45 or not bars.get(d): raise ValueError(f'missing quotes or close for {d}')
-        themes = [r for r in p['factors']['auction_themes_5d']['features'] if r.get('n', 0) >= 5 and r.get('p45') is not None]
-        snapshots.append(MarketSnapshot(d, prev, d+'T09:45:30+08:00', raw_from_point(p), themes,
-            _candidates(members, names, t25, t45, _cohorts(cache, prev), themes), t45,
-            {s: r.get('close') for s, r in bars[d].items()}))
+        themes = [dict(r) for r in p['factors']['auction_themes_5d']['features'] if r.get('n', 0) >= 5 and r.get('p45') is not None]
+        prior_macro = macro.get(prev, {})
+        raw = raw_from_point(p)
+        raw.update(macro_state=prior_macro.get('macro_state'), macro_as_of=prev if prior_macro else None,
+                   macro_above_ma20_pct=prior_macro.get('above_ma20_pct'), macro_idx=prior_macro.get('mkt_ew_idx'),
+                   macro_ma20=prior_macro.get('mkt_ma20'), prev_eod_temp=prior_macro.get('eod_temp'))
+        candidates = _candidates(members, names, t25, t45, _cohorts(cache, prev, d+'T09:25:00+08:00'), themes)
+        auction = _auction_candidates(bars, prior, names, t25, t32, t3005, t3205, prev_t25)
+        from math import isfinite
+        def position(symbol):
+            window = [bars[date].get(symbol, {}) for date in prior[-20:]]
+            highs, lows = [r.get('high') for r in window], [r.get('low') for r in window]
+            close = bars[prev].get(symbol, {}).get('close')
+            valid = lambda x: isinstance(x, (int, float)) and isfinite(x) and x > 0
+            if len(window) == 20 and valid(close) and all(valid(x) for x in highs + lows) and max(highs) > min(lows):
+                return 100 * (close - min(lows)) / (max(highs) - min(lows))
+            return None
+        positions = {symbol: position(symbol) for symbols in members.values() for symbol in symbols}
+        for candidate in candidates:
+            candidate['pos20_prev'] = positions.get(candidate['symbol'])
+        for theme in themes:
+            group = [c for c in candidates if c['theme'] == theme.get('theme')]
+            values = [c['pos20_prev'] for c in group if c['pos20_prev'] is not None]
+            returns = [c['ret_45'] for c in group if c['ret_45'] is not None]
+            theme['pos20_prev'] = median(values) if values else None
+            theme['up45'] = 100 * sum(x > 0 for x in returns) / len(returns) if returns else None
+            theme['members'] = len(members.get(theme.get('theme'), ()))
+        resonance = build_resonance_candidates(bars, prior, _cache_available_by(cache, d+'T09:25:00+08:00'),
+                                               {c['symbol']: c for c in auction})
+        snapshots.append(MarketSnapshot(d, prev, d+'T09:45:30+08:00', raw, themes, candidates, t45,
+            {s: r.get('close') for s, r in bars[d].items()}, quotes_093005=t3005, quotes_093130=t3130,
+            quotes_093205=t3205, quotes_094500=t4500, auction_candidates=auction, resonance_candidates=resonance))
     d = later[0]
-    snapshots.append(MarketSnapshot(d, last, d+'T09:45:30+08:00', {}, [], [], _ticks(reader, d, '09:45:30'),
+    snapshots.append(MarketSnapshot(d, last, d+'T09:45:30+08:00', {}, [], [], ticks(d, '09:45:30'),
         {s: r.get('close') for s, r in bars[d].items()}))
     if not snapshots[-1].quotes_0945: raise ValueError('missing settlement quotes')
     return snapshots
