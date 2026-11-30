@@ -21,6 +21,7 @@ STRATEGY_DISPLAY_NAMES = {
     'dt_s3_seat_follow': '龙虎榜优质席位跟随(09:30买)',
     'v1_h3_cont_2m': '高位竞价开盘2分续强(09:32买)',
     'sym_3b_res_auc_pos': '3B龙头共生首板高开(09:30买)',
+    'sym_succ_auc_pos': '题材身位继承与卡位共振(09:30买)',
     'sym_vol_clean_res': '3B龙头缩量首板共振(09:30买)',
 }
 

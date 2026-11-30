@@ -806,12 +806,22 @@ def test_retrospective_backtest_real_cache_boundary(monkeypatch):
     cohorts = parse_historical_cohorts(previous)
     from engine_core.strategy_engine import resonance
     build = resonance.build_resonance_candidates
-    def checked_build(bars, dates, records, auction):
+    def checked_build(bars, dates, records, auction, **kwargs):
         assert records and all(r.get('trade_date') in dates for r in records)
-        return build(bars, dates, records, auction)
+        return build(bars, dates, records, auction, **kwargs)
     monkeypatch.setattr(resonance, 'build_resonance_candidates', checked_build)
     snap = adapters.load_backtest_snapshots(dataset, config, cache, cache_dir=ticks)[0]
     assert any(c['prev_streak'] and c['prev_streak'] == cohorts['official_streaks'].get(c['symbol']) for c in snap.candidates)
     assert any(c['prev_broken'] == 1 and c['symbol'] in cohorts['official_broken_symbols'] for c in snap.candidates)
     assert snap.resonance_candidates
+    assert all('active_leader' in c and 'second_leader' in c and 'theme_follower' in c
+               for c in snap.resonance_candidates)
+    from engine_core.strategy_engine.resonance import ThemeSuccessionResonanceSelector
+    selection = ThemeSuccessionResonanceSelector().select(snap)
+    by_symbol = {c['symbol']: c for c in snap.resonance_candidates}
+    for symbol, *_ in selection.picks:
+        c = by_symbol[symbol]
+        assert c['leader_auc_gap'] is None or c['leader_auc_gap'] > -9
+        assert c['p25'] > 0 and c['amt25_yuan'] > c['prev_amt25_yuan'] > 0
+    print(f"succession_candidates={sum(bool(c['is_succession']) for c in snap.resonance_candidates)} selected={len(selection.picks)}")
     print(f"real_window={snap.trade_date} previous={snap.prior_trade_date} streak_candidates={sum(bool(c['prev_streak']) for c in snap.candidates)} broken_candidates={sum(c['prev_broken'] == 1 for c in snap.candidates)} resonance_candidates={len(snap.resonance_candidates)}")

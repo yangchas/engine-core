@@ -290,7 +290,7 @@ def load_backtest_snapshots(dataset_path, td_config, kaipan_cache_dir, stock_sta
             theme['up45'] = 100 * sum(x > 0 for x in returns) / len(returns) if returns else None
             theme['members'] = len(members.get(theme.get('theme'), ()))
         resonance = build_resonance_candidates(bars, prior, [r for r in cache if r.get('trade_date') and r['trade_date'] in prior],
-                                               {c['symbol']: c for c in auction})
+                                               {c['symbol']: c for c in auction}, include_theme_followers=True)
         snapshots.append(MarketSnapshot(d, prev, d+'T09:45:30+08:00', raw, themes, candidates, t45,
             {s: r.get('close') for s, r in bars[d].items()}, quotes_093005=t3005, quotes_093130=t3130,
             quotes_093205=t3205, quotes_094500=t4500, auction_candidates=auction, resonance_candidates=resonance))
@@ -341,7 +341,7 @@ def _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25):
         ap3005, ap3205 = q3005.get('ap1_milli'), q3205.get('ap1_milli')
         amount = prev_t25.get(symbol, {}).get('amt_yuan')
         result.append({'symbol': symbol, 'name': names.get(symbol), 'pos20_prev': pos,
-                       'prev_pct_chg': prev_pct, 'prev_is_lu': is_lu, 'amt25_yuan': tick.get('amt_yuan'),
+                       'prev_pct_chg': prev_pct, 'prev_is_lu': is_lu, 'amt25_yuan': tick.get('amt_yuan'), 'prev_amt25_yuan': amount,
                        'p25': percent(tick), 'p32': percent(t32.get(symbol, {})),
                        'prev_auc_rank': ranks.get(amount) if number(amount) else None,
                        'ask1_3005': ap3005 / 1000 if number(ap3005) else None, 'av1_3005': q3005.get('av1'),
@@ -428,7 +428,7 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     if not ticks:
         raise ValueError('missing 09:25 ticks')
     names = _read_names(stock_static_path)
-    auction = _auction_candidates(bars, dates, names, ticks, {}, {}, {}, {})
+    auction = _auction_candidates(bars, dates, names, ticks, {}, {}, {}, _ticks(reader, dates[-1], '09:25:00'))
     for row in auction:
         px = ticks.get(row['symbol'], {}).get('px_milli')
         row['price25'] = px / 1000 if isinstance(px, (int, float)) and isfinite(px) and px > 0 else None
@@ -438,7 +438,7 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.exists() else {}
     cache_dir = cfg.get('kaipan_cache_dir') if isinstance(cfg, dict) else None
     cache = load_kaipan_cache(cache_dir) if cache_dir else []
-    resonance = build_resonance_candidates(bars, dates, _cache_available_by(cache, trade_date + 'T09:25:00+08:00'), {c['symbol']: c for c in auction})
+    resonance = build_resonance_candidates(bars, dates, _cache_available_by(cache, trade_date + 'T09:25:00+08:00'), {c['symbol']: c for c in auction}, include_theme_followers=True)
     regime_raw = {'prev_eod_temp': temp, 'macro_as_of': last.get('trade_date'), 'preopen_market_history': artifact}
     snapshot = MarketSnapshot(
         trade_date=trade_date,
@@ -453,7 +453,7 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
         resonance_candidates=tuple(resonance),
         quotes_093005=ticks,
     )
-    preopen_names = {'c6_300_ice_pos20_top5', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_vol_clean_res'}
+    preopen_names = {'c6_300_ice_pos20_top5', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res'}
     auction_by_sym = {c['symbol']: c for c in auction}
     strategies = []
     total_picks = 0
@@ -603,7 +603,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     from .engine import resolve_strategy_specs
     from pathlib import Path
     enabled = {spec.name for spec in resolve_strategy_specs(Path(shadow_dir) / 'strategies.json' if shadow_dir else None)}
-    if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_vol_clean_res'}:
+    if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res'}:
         t3005 = _ticks_after(reader, trade_date, '09:30:05', '09:25:00')
         t3130 = _ticks_after(reader, trade_date, '09:31:30', '09:30:00')
         t32 = _ticks_after(reader, trade_date, '09:32:00', '09:30:00')
@@ -657,7 +657,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if artifact and artifact.get('prev_date') != prev:
         artifact = None
     raw['preopen_market_history'] = artifact
-    auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25) if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_vol_clean_res'} else []
+    auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25) if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res'} else []
     for c in auction:
         symbol = c['symbol']
         c['in_key_monitoring'] = symbol in artifact['active_monitoring_symbols'] if artifact and isinstance(artifact.get('active_monitoring_symbols'), list) else None
@@ -665,7 +665,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
         c.update(tag)
         c['dt_net_buy_ratio'] = tag.get('net_buy_ratio')
     from .resonance import build_resonance_candidates
-    resonance = build_resonance_candidates(bars, dates, _cache_available_by(cache, trade_date + 'T09:25:00+08:00'), {c['symbol']: c for c in auction}) if enabled & {'sym_3b_res_auc_pos', 'sym_vol_clean_res'} else []
+    resonance = build_resonance_candidates(bars, dates, _cache_available_by(cache, trade_date + 'T09:25:00+08:00'), {c['symbol']: c for c in auction}, include_theme_followers=True) if enabled & {'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res'} else []
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
                           quotes_094500=_ticks_after(reader, trade_date, '09:45:00', '09:43:59') if enabled & {'dt_s3_seat_follow', 'sym_vol_clean_res'} else None,
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,
