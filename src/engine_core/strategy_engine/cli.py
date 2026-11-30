@@ -321,7 +321,7 @@ def main(argv=None):
             with log.open('a', encoding='utf-8') as out:
                 out.write(json.dumps(decision, ensure_ascii=False, allow_nan=False)+'\n')
             _write_json(state, {**(saved or {}), 'last_trade_date': args.trade_date, 'ledger': ledger.to_dict(), 'stock_names': decision['stock_names']})
-            print(json.dumps(decision, ensure_ascii=False, allow_nan=False))
+            print(json.dumps({'strategy': spec.name, 'regime': decision['regime']['label'], 'trades': len(decision['execution']['trades'])}, ensure_ascii=False))
         _write_daily_summary(root, args.trade_date)
         if args.email_to:
             return _send_from_logs(root, args, intraday=True)
@@ -359,7 +359,7 @@ def main(argv=None):
             with (root / (spec.name + '.eod.jsonl')).open('a', encoding='utf-8') as out:
                 out.write(json.dumps(mark, ensure_ascii=False, allow_nan=False) + '\n')
             _write_json(state, {**saved, 'last_eod_date': args.trade_date, 'ledger': ledger.to_dict()})
-            print(json.dumps(mark, ensure_ascii=False, allow_nan=False))
+            print(json.dumps({'strategy': spec.name, 'nav': mark['nav'], 'cash': mark['cash']}, ensure_ascii=False))
         update_macro_regime_history(args.td_config, root / 'macro_regime_history.jsonl', end_date=args.trade_date)
         _write_daily_summary(root, args.trade_date)
         if args.email_to:

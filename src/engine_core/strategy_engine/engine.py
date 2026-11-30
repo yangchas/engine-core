@@ -24,15 +24,20 @@ class RegimeHistoryStore:
                         records[item['trade_date']] = item
         return [records[d] for d in sorted(records)]
 
-    def append(self, record):
+    def append(self, record, overwrite=False):
         date = record['trade_date']
         if self.path.exists():
-            for line in self.path.read_text(encoding='utf-8').splitlines():
+            lines = self.path.read_text(encoding='utf-8').splitlines()
+            for idx, line in enumerate(lines):
                 if line.strip():
                     previous = json.loads(line)
                     if previous['trade_date'] == date:
-                        if previous != record:
+                        if previous == record:
+                            return
+                        if not overwrite:
                             raise ValueError('conflicting history for trade date')
+                        lines[idx] = json.dumps(record, ensure_ascii=False, allow_nan=False)
+                        self.path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
                         return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open('a', encoding='utf-8') as stream:
@@ -69,7 +74,7 @@ class StrategyEngine:
         intents = self.spec.policy.plan(policy_snapshot, regime, selection, self.ledger.positions)
         executed = self.ledger.execute_intraday(snapshot.trade_date, intents, snapshot.quotes_0945, buy_quotes=buy_quotes, sell_quotes=sell_quotes, buy_before_sell=self.spec.buy_before_sell)
         if self.history_store:
-            self.history_store.append({**snapshot.regime_raw, 'trade_date': snapshot.trade_date, 'time': '09:45'})
+            self.history_store.append({**snapshot.regime_raw, 'trade_date': snapshot.trade_date, 'time': '09:45'}, overwrite=True)
         names = {}
         for candidate in (*snapshot.candidates, *snapshot.auction_candidates):
             symbol = candidate.get('symbol') if isinstance(candidate, dict) else candidate.symbol
