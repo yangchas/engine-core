@@ -348,7 +348,7 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix='[å½
 class _LocalMailState:
     """Atomic, expiring mail claims without accessing Redis."""
     def __init__(self):
-        root = Path(os.environ['CORE_DATA_ROOT']) / 'shadow_mail'
+        root = Path(os.environ.get('CORE_DATA_ROOT', '/home/exedev/core-data')).expanduser() / 'shadow_mail'
         root.mkdir(parents=True, exist_ok=True)
         self.path = root / 'delivery.sqlite3'
         with sqlite3.connect(self.path) as db:
