@@ -2,6 +2,8 @@
 from collections import defaultdict
 from datetime import datetime, time, timedelta
 from pathlib import Path
+import gzip
+import pickle
 
 from .kaipan_cache import available_kaipan_plates, load_kaipan_cache, parse_historical_cohorts
 from .td_reader import TDReader
@@ -19,7 +21,10 @@ def _tick(row):
                          ('high', 'h_milli'), ('low', 'l_milli'), ('bid_price', 'bp1_milli'),
                          ('ask_price', 'ap1_milli')]:
         value = row.get(source)
-        result[dest] = value / 1000 if value is not None else None
+        result[dest] = value / 1000 if value is not None and (dest not in ('open', 'high', 'low') or value != 0) else None
+    for key in ('open', 'high', 'low'):
+        if result[key] is None:
+            result[key] = result['px']
     result.update(amount_yuan=row.get('amt_yuan'), bid_volume=row.get('bv1'), ask_volume=row.get('av1'))
     return result
 
@@ -30,13 +35,30 @@ def _close(row):
             'amount_yuan': row.get('amount_yuan')}
 
 
-def build_from_td_and_cache(td_config, kaipan_cache, kaipan_live_root, *, allow_retrospective=True, reader=None):
+def build_from_td_and_cache(td_config, kaipan_cache, kaipan_live_root, *, allow_retrospective=True, reader=None, cuts=None, cache_dir=None):
     """Build an offline dataset; historical source availability is explicitly labelled.
 
     A reader supplies read(dataset, start, end), read_ticks(day, cutoff), and
     read_members(asof, retrospective). All TD calls are reads.
     """
     reader = reader or TDReader(config=str(td_config))
+    cuts = tuple(cuts) if cuts is not None else (('09:25', '09:25:05'), ('09:35', '09:35:00'), ('09:45', '09:45:30'))
+    if any(cut == '15:00' for cut, _ in cuts):
+        raise ValueError('15:00 must use daily kline, not ticks')
+    def ticks(day, clock):
+        if cache_dir is None:
+            return reader.read_ticks(day, clock)
+        path = Path(cache_dir) / f"{day}_{clock.replace(':', '')}.pkl.gz"
+        if path.exists():
+            with gzip.open(path, 'rb') as source:
+                return pickle.load(source)
+        rows = reader.read_ticks(day, clock)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + '.tmp')
+        with gzip.open(tmp, 'wb') as output:
+            pickle.dump(rows, output, protocol=pickle.HIGHEST_PROTOCOL)
+        tmp.rename(path)
+        return rows
     history = load_kaipan_cache(kaipan_cache)
     dates = sorted({str(r['trade_date']) for r in history if r.get('trade_date') and r.get('his_plates') is not None})
     if not dates:
@@ -105,8 +127,8 @@ def build_from_td_and_cache(td_config, kaipan_cache, kaipan_live_root, *, allow_
             return amount / (turnover / 100) if amount is not None and turnover is not None and amount > 0 and turnover > 0 else None
         caps = {symbol: float_cap(k) for symbol, k in tables['daily_kline'].get(prev, {}).items()} if prev else {}
         snapshots = {}
-        for cut, clock in [('09:25', '09:25:00'), ('09:35', '09:35:00'), ('09:45', '09:45:30')]:
-            rows = reader.read_ticks(day, clock)
+        for cut, clock in cuts:
+            rows = ticks(day, clock)
             normalized = {}
             for row in rows:
                 try:
@@ -117,7 +139,10 @@ def build_from_td_and_cache(td_config, kaipan_cache, kaipan_live_root, *, allow_
                     continue
                 symbol = str(row.get('symbol') or '')
                 if symbol:
-                    normalized[symbol] = {**_tick(row), 'float_cap': caps.get(symbol), **{k: v for k, v in prior.get(symbol, {}).items() if k in ('ma20', 'chip_profit_ratio', 'pos20')}}
+                    tick = _tick(row)
+                    if tick['pc'] is None:
+                        tick['pc'] = tables['daily_kline'].get(day, {}).get(symbol, {}).get('pre_close')
+                    normalized[symbol] = {**tick, 'float_cap': caps.get(symbol), **{k: v for k, v in prior.get(symbol, {}).items() if k in ('ma20', 'chip_profit_ratio', 'pos20')}}
             if normalized:
                 snapshots[cut] = normalized
         close_rows = {}
@@ -151,7 +176,7 @@ def build_from_td_and_cache(td_config, kaipan_cache, kaipan_live_root, *, allow_
                     hot['prev_close'] = available_kaipan_plates(matching, prev, '9999-12-31T23:59:59+08:00')
             else:
                 hot['prev_close'] = available_kaipan_plates(history, prev, day + 'T09:25:00+08:00')
-        for cut, clock in [('09:25', '09:25:00'), ('09:35', '09:35:00'), ('09:45', '09:45:30')]:
+        for cut, clock in cuts:
             hot[cut] = available_kaipan_plates(live, day, day + 'T' + clock)
         today_hist = next ( (r for r in history if r.get('trade_date') == day), None)
         if today_hist:
@@ -164,12 +189,12 @@ def build_from_td_and_cache(td_config, kaipan_cache, kaipan_live_root, *, allow_
     # skip missing dates and silently claim a later observation is D+1.
     next_day = (datetime.fromisoformat(dates[-1]) + timedelta(days=1)).date().isoformat()
     next_open = {}
-    for row in reader.read_ticks(next_day, '09:25:00'):
+    for row in ticks(next_day, '09:25:05'):
         try:
             stamp = datetime.fromisoformat(str(row.get('ts')))
         except ValueError:
             continue
-        if stamp.date().isoformat() == next_day and stamp.time() <= time(9, 25) and row.get('symbol'):
+        if stamp.date().isoformat() == next_day and stamp.time() <= time(9, 25, 5) and row.get('symbol'):
             next_open[str(row['symbol'])] = _tick(row)
     data = build_timeseries_dataset(days)
     # Close is used internally only to form the next day's cohorts, never a morning feature.

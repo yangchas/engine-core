@@ -21,6 +21,7 @@ def main(argv=None):
     real.add_argument('--td-config', required=True); real.add_argument('--kaipan-cache', required=True)
     real.add_argument('--kaipan-live-root', required=True); real.add_argument('--out', required=True)
     real.add_argument('--strict-capture-time', action='store_true')
+    real.add_argument('--cuts'); real.add_argument('--cache-dir')
     inspect = sub.add_parser('inspect', help='print one day from a dataset')
     inspect.add_argument('dataset'); inspect.add_argument('date')
     audit = sub.add_parser('audit', help='check dataset chronology and feature/outcome separation')
@@ -31,7 +32,16 @@ def main(argv=None):
         Path(args.output).write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)+'\n', encoding='utf-8')
     elif args.command == 'build-real':
         from .adapters.real_loader import build_from_td_and_cache
-        data = build_from_td_and_cache(args.td_config, args.kaipan_cache, args.kaipan_live_root, allow_retrospective=not args.strict_capture_time)
+        kwargs = {'allow_retrospective': not args.strict_capture_time}
+        if args.cuts is not None:
+            clocks = {'09:25': '09:25:05', '09:30': '09:30:00', '09:31': '09:31:00', '09:32': '09:32:00', '09:35': '09:35:00', '09:45': '09:45:30'}
+            selected = list(clocks) if args.cuts == 'all' else args.cuts.split(',')
+            if len(set(selected)) != len(selected) or any(cut not in clocks for cut in selected):
+                parser.error('invalid or duplicate cuts')
+            kwargs['cuts'] = tuple((cut, clocks[cut]) for cut in selected)
+        if args.cache_dir is not None:
+            kwargs['cache_dir'] = args.cache_dir
+        data = build_from_td_and_cache(args.td_config, args.kaipan_cache, args.kaipan_live_root, **kwargs)
         with gzip.open(args.out, 'wb') as out:
             pickle.dump(data, out, protocol=pickle.HIGHEST_PROTOCOL)
         print(json.dumps(data['meta'], ensure_ascii=False))
