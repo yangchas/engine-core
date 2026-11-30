@@ -79,10 +79,8 @@ def _read_day_records(root, trade_date, suffix):
             continue
         matches = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()
                    if line.strip() and json.loads(line).get('trade_date') == trade_date]
-        if len(matches) == 1:
-            records[spec.name] = matches[0]
-        elif len(matches) > 1:
-            raise ValueError(f'duplicate shadow record: {spec.name} {trade_date}')
+        if matches:
+            records[spec.name] = matches[-1]
     return records
 
 
@@ -110,7 +108,9 @@ def _write_daily_summary(root, trade_date):
     summary_dir.mkdir(parents=True, exist_ok=True)
     _write_json(summary_dir / f'{trade_date}.json', build_daily_summary_payload(trade_date, intraday, eod, macro))
     path = summary_dir / f'{trade_date}.md'
-    path.write_text(render_daily_summary_md(trade_date, intraday or None, eod or None, macro), encoding='utf-8')
+    temp = summary_dir / f'{trade_date}.md.tmp'
+    temp.write_text(render_daily_summary_md(trade_date, intraday or None, eod or None, macro), encoding='utf-8')
+    temp.replace(path)
     return path
 
 
@@ -122,9 +122,9 @@ def _send_from_logs(root, args, *, intraday):
             continue
         matches = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()
                    if line.strip() and json.loads(line).get('trade_date') == args.trade_date]
-        if len(matches) != 1:
-            raise ValueError(f'missing or duplicate shadow record: {spec.name} {args.trade_date}')
-        records[spec.name] = matches[0]
+        if not matches:
+            raise ValueError(f'missing shadow record: {spec.name} {args.trade_date}')
+        records[spec.name] = matches[-1]
     if not records:
         return None
     builder = build_intraday_shadow_email if intraday else build_eod_shadow_email
@@ -318,8 +318,9 @@ def main(argv=None):
             decision['source_metadata'] = snapshot.source_metadata
             decision['regime_raw'] = snapshot.regime_raw
             decision['positions'] = ledger.to_dict()['positions']
-            with log.open('a', encoding='utf-8') as out:
-                out.write(json.dumps(decision, ensure_ascii=False, allow_nan=False)+'\n')
+            lines = [l for l in log.read_text(encoding='utf-8').splitlines() if l.strip() and json.loads(l).get('trade_date') != args.trade_date] if log.exists() else []
+            lines.append(json.dumps(decision, ensure_ascii=False, allow_nan=False))
+            log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
             _write_json(state, {**(saved or {}), 'last_trade_date': args.trade_date, 'ledger': ledger.to_dict(), 'stock_names': decision['stock_names']})
             print(json.dumps({'strategy': spec.name, 'regime': decision['regime']['label'], 'trades': len(decision['execution']['trades'])}, ensure_ascii=False))
         _write_daily_summary(root, args.trade_date)
@@ -356,8 +357,10 @@ def main(argv=None):
             mark['strategy'] = spec.name
             mark['positions'] = ledger.to_dict()['positions']
             mark['stock_names'] = saved.get('stock_names', {})
-            with (root / (spec.name + '.eod.jsonl')).open('a', encoding='utf-8') as out:
-                out.write(json.dumps(mark, ensure_ascii=False, allow_nan=False) + '\n')
+            eod_log = root / (spec.name + '.eod.jsonl')
+            lines = [l for l in eod_log.read_text(encoding='utf-8').splitlines() if l.strip() and json.loads(l).get('trade_date') != args.trade_date] if eod_log.exists() else []
+            lines.append(json.dumps(mark, ensure_ascii=False, allow_nan=False))
+            eod_log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
             _write_json(state, {**saved, 'last_eod_date': args.trade_date, 'ledger': ledger.to_dict()})
             print(json.dumps({'strategy': spec.name, 'nav': mark['nav'], 'cash': mark['cash']}, ensure_ascii=False))
         update_macro_regime_history(args.td_config, root / 'macro_regime_history.jsonl', end_date=args.trade_date)
