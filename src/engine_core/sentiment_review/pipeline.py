@@ -114,6 +114,7 @@ def build_timeseries_dataset(days, *, min_periods=None, min_history=10):
             # Never treat an older close as the immediately preceding session.
             streaks, prior_broken, prior_rotten, prior_rows = {}, set(), set(), {}
         intraday.append({'trade_date': day, 'previous_date': previous_date, 'has_intraday_ticks': has_ticks,
+                         'prior_limit_up_themes': record.get('prior_limit_up_themes', {}),
                          'cohort_cross_check': {'daily_kline_v1': cross_check,
                            'kaipan_hist_cache': {'limit_up': len(cohorts['official_streaks']) if cohorts.get('official_streaks') is not None else None,
                            'broken': len(cohorts['official_broken_symbols']) if cohorts.get('official_broken_symbols') is not None else None,
