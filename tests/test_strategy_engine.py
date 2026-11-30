@@ -135,6 +135,27 @@ def test_shadow_run_persists_and_is_idempotent(tmp_path, monkeypatch):
     assert len((tmp_path/'regime_history.jsonl').read_text().splitlines()) == 1
 
 
+def test_shadow_run_resilient_to_duplicate_and_interrupted_retries(tmp_path, monkeypatch):
+    from engine_core.strategy_engine import cli
+    snap = snapshot(candidates=[candidate('600001')], quotes_0945={'600001': {'ap1_milli': 10000, 'av1': 100, 'px_milli': 10000}})
+    monkeypatch.setattr(cli, 'load_live_shadow_snapshot', lambda *args, **kwargs: snap)
+    args = ['shadow-run', '--trade-date', snap.trade_date, '--td-config', 'unused', '--shadow-dir', str(tmp_path)]
+    cli.main(args)
+    # Simulate an interrupted crash and re-run appending duplicate lines
+    spec_name = default_strategy_specs()[0].name
+    log_file = tmp_path / f'{spec_name}.jsonl'
+    duplicate_line = log_file.read_text().strip() + '\n'
+    log_file.write_text(duplicate_line + duplicate_line)
+    assert len(log_file.read_text().splitlines()) == 2
+    # Verify _read_day_records tolerates duplicates without crashing
+    records = cli._read_day_records(tmp_path, snap.trade_date, '.jsonl')
+    assert spec_name in records
+    # Verify re-running shadow-run cleanly deduplicates the log in-place
+    (tmp_path / f'{spec_name}.json').unlink()
+    cli.main(args)
+    assert len(log_file.read_text().splitlines()) == 1
+
+
 def test_shadow_adapter_uses_prior_bars_and_membership_fallback(monkeypatch):
     from engine_core.strategy_engine import adapters
     from engine_core.sentiment_review.adapters import td_reader
