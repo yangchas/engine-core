@@ -12,6 +12,22 @@ from engine_core import report_mailer
 
 RECIPIENT = '412826313@qq.com'
 NAMES = ('main_a_p2', 'main_a_p2_lu_hold', 'baseline_pos20')
+STRATEGY_DISPLAY_NAMES = {
+    'b1_low_pos20': '牛市低位板块(09:45买)',
+    'b1_dual_green': '牛熊双模快打(09:45买)',
+    'baseline_low_pos20': '无门控低位对照(09:45买)',
+    'r2_b1_ice25_s6': '牛市+极冰抄底(09:45买)',
+    'c6_300_ice_pos20_top5': '冰点20cm大跌抄底(09:30买)',
+    'dt_s3_seat_follow': '龙虎榜优质席位跟随(09:30买)',
+    'v1_h3_cont_2m': '高位竞价开盘2分续强(09:32买)',
+    'sym_3b_res_auc_pos': '3B龙头共生首板高开(09:30买)',
+    'sym_vol_clean_res': '3B龙头缩量首板共振(09:30买)',
+}
+
+
+def _display_name(name):
+    cn = STRATEGY_DISPLAY_NAMES.get(name)
+    return f'{cn} [{name}]' if cn else name
 
 
 def _message(subject, lines, recipients, markup):
@@ -106,12 +122,13 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
     for s in strategies:
         picks = s.get('picks') or []
         summary = ', '.join(f"{p['symbol']}({p.get('name', '')})" for p in picks) if picks else '无'
-        strat_rows.append([s['name'], s.get('status', ''), s.get('reason', ''), summary])
+        cname = _display_name(s['name'])
+        strat_rows.append([cname, s.get('status', ''), s.get('reason', ''), summary])
         for p in picks:
             amt_w = (p['amt25_yuan'] / 10000) if isinstance(p.get('amt25_yuan'), (int, float)) else None
-            pick_rows.append([s['name'], p['symbol'], p.get('name') or '未知', _num(p.get('price25')),
+            pick_rows.append([cname, p['symbol'], p.get('name') or '未知', _num(p.get('price25')),
                               _num(p.get('p25'), signed=True), _num(amt_w), p.get('tag') or ''])
-    note = '注：v1_h3_cont_2m 需等待 09:30-09:32 连续竞价动量确认，将于 09:46 影子汇总邮件中报告。'
+    note = '注：高位竞价开盘2分续强(09:32买) 需等待 09:30-09:32 连续竞价动量确认，将于 09:32 单独发送开盘买票邮件。'
     lines = [subject, meta_line, ' | '.join(strat_headers), *(' | '.join(r) for r in strat_rows)]
     if pick_rows:
         lines.extend(['', ' | '.join(pick_headers), *(' | '.join(r) for r in pick_rows)])
@@ -137,7 +154,7 @@ def build_v1_open_email(trade_date, payload, *, recipients, subject_prefix='[V1 
         amt_w = (p['amt25_yuan'] / 10000) if isinstance(p.get('amt25_yuan'), (int, float)) else None
         rows.append([str(i), p['symbol'], p.get('name') or '未知', _num(p.get('price32')),
                      _num(p.get('p25'), signed=True), _num(p.get('p32'), signed=True), _num(amt_w)])
-    instruction = '策略 v1_h3_cont_2m：09:32:05 卖一挂单等权买入，次日 09:31:30 退出。'
+    instruction = '策略 高位竞价开盘2分续强(09:32买)：09:32:05 卖一挂单等权买入，次日 09:31:30 退出。'
     lines = [subject, ' | '.join(headers), *(' | '.join(r) for r in rows), instruction]
     body_html = f'<h2>{_esc(subject)}</h2>'
     if rows:
@@ -370,17 +387,19 @@ def _legacy_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix='[
         mark = records[name]
         positions = _positions(mark.get('positions', []), mark.get('stock_names', {}))
         ret = (mark['nav']-1)*100
-        lines.append(f"\n{name}: NAV={mark['nav']:.4f} 累计收益%={ret:+.2f} MDD%={mark['max_drawdown']*100:.2f} 现金={mark['cash']:.2f} 持仓市值={mark['equity']-mark['cash']:.2f}")
+        cname = _display_name(name)
+        lines.append(f"\n{cname}: NAV={mark['nav']:.4f} 累计收益%={ret:+.2f} MDD%={mark['max_drawdown']*100:.2f} 现金={mark['cash']:.2f} 持仓市值={mark['equity']-mark['cash']:.2f}")
         lines.append('持仓：' + positions)
-        rows.append([f"<strong>{_esc(name)}</strong>", _esc(_num(mark['nav'], digits=4)), f'<strong style="color:{_color(ret)}">{_esc(_num(ret, "%", True))}</strong>', _esc(_num(mark['max_drawdown']*100, '%')), _esc(_wan(mark['cash'])), _esc(_wan(mark['equity']-mark['cash'])), _esc(positions)])
+        rows.append([f"<strong>{_esc(cname)}</strong>", _esc(_num(mark['nav'], digits=4)), f'<strong style="color:{_color(ret)}">{_esc(_num(ret, "%", True))}</strong>', _esc(_num(mark['max_drawdown']*100, '%')), _esc(_wan(mark['cash'])), _esc(_wan(mark['equity']-mark['cash'])), _esc(positions)])
     sections.append(_section('2. 多策略收盘盯市与净值' if macro_record else '收盘盯市与净值', _table(['策略', 'NAV', '累计收益%', '最大回撤 MDD%', '现金', '持仓市值', '当前持仓'], rows)))
     if intraday_decisions:
         trace_rows = []
         lines.append('\n今日多策略触发信号与理由链路：')
         for name, rec in _by_name(intraday_decisions).items():
             t = _trace_summary(rec)
-            lines.append(f"- {name}: {t['chain']} | 板块={t['themes']} | 买卖={t['trades']}")
-            trace_rows.append([f"<strong>{_esc(name)}</strong>", _esc(t['label']), _esc(t['exp']), _esc(t['chain']), _esc(t['themes']), _esc(t['trades'])])
+            cname = _display_name(name)
+            lines.append(f"- {cname}: {t['chain']} | 板块={t['themes']} | 买卖={t['trades']}")
+            trace_rows.append([f"<strong>{_esc(cname)}</strong>", _esc(t['label']), _esc(t['exp']), _esc(t['chain']), _esc(t['themes']), _esc(t['trades'])])
         sections.append(_section('3. 今日触发信号与理由路径复盘', _table(['策略', '判定', '目标仓位', '触发理由链路', '选中板块', '今日买卖'], trace_rows)))
     sections.append('<div style="color:#9ca3af;font-size:11px;padding-top:6px">只读影子验证，不构成交易指令</div>')
     return _message(subject, lines, recipients, _page(''.join(sections)))
@@ -396,10 +415,10 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix='[�
     lines = _summary_lines(payload)
     first = payload['strategies'][0]
     tag = f" | 明日宏观:{macro_record['macro_state']}" if macro_record and macro_record.get('macro_state') else ''
-    subject = f"{subject_prefix} {trade_date}{tag} | {first['name']} NAV={_num(first['nav'], digits=4)} ({_num(first['ret_pct'], '%', True)})"
+    subject = f"{subject_prefix} {trade_date}{tag} | {_display_name(first['name'])} NAV={_num(first['nav'], digits=4)} ({_num(first['ret_pct'], '%', True)})"
     rows = []
     for name, mark in _by_name(marks).items():
-        rows.append([_esc(name), _esc(_num(mark.get('nav'), digits=4)), _esc(_num(mark.get('max_drawdown', 0)*100, '%')), _esc(_positions(mark.get('positions', []), mark.get('stock_names', {})))])
+        rows.append([_esc(_display_name(name)), _esc(_num(mark.get('nav'), digits=4)), _esc(_num(mark.get('max_drawdown', 0)*100, '%')), _esc(_positions(mark.get('positions', []), mark.get('stock_names', {})))])
     if recap: lines.extend(['盘前监管与龙虎榜复盘摘要', *recap])
     markup = _page('<h2>多策略推导线与仓位</h2>' + ''.join(f'<div>{_esc(line)}</div>' for line in lines) + _section('收盘盯市与净值', _table(['策略', 'NAV', '最大回撤 MDD%', '当前持仓'], rows)))
     return _message(subject, lines, recipients, markup)
