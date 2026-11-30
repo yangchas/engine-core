@@ -224,6 +224,7 @@ def _kline_cohorts(bars, dates):
 
 
 def load_backtest_snapshots(dataset_path, td_config, kaipan_cache_dir, stock_static_path=None, cache_dir=None):
+    """Load RETROSPECTIVE_BACKFILL inputs; this does not establish live availability."""
     from datetime import date, timedelta
     from engine_core.sentiment_review.adapters.td_reader import TDReader
     from engine_core.sentiment_review.adapters.kaipan_cache import load_kaipan_cache
@@ -267,7 +268,7 @@ def load_backtest_snapshots(dataset_path, td_config, kaipan_cache_dir, stock_sta
         raw.update(macro_state=prior_macro.get('macro_state'), macro_as_of=prev if prior_macro else None,
                    macro_above_ma20_pct=prior_macro.get('above_ma20_pct'), macro_idx=prior_macro.get('mkt_ew_idx'),
                    macro_ma20=prior_macro.get('mkt_ma20'), prev_eod_temp=prior_macro.get('eod_temp'))
-        candidates = _candidates(members, names, t25, t45, _cohorts(cache, prev, d+'T09:25:00+08:00'), themes)
+        candidates = _candidates(members, names, t25, t45, _cohorts(cache, prev), themes)
         auction = _auction_candidates(bars, prior, names, t25, t32, t3005, t3205, prev_t25)
         from math import isfinite
         def position(symbol):
@@ -288,7 +289,7 @@ def load_backtest_snapshots(dataset_path, td_config, kaipan_cache_dir, stock_sta
             theme['pos20_prev'] = median(values) if values else None
             theme['up45'] = 100 * sum(x > 0 for x in returns) / len(returns) if returns else None
             theme['members'] = len(members.get(theme.get('theme'), ()))
-        resonance = build_resonance_candidates(bars, prior, _cache_available_by(cache, d+'T09:25:00+08:00'),
+        resonance = build_resonance_candidates(bars, prior, [r for r in cache if r.get('trade_date') and r['trade_date'] in prior],
                                                {c['symbol']: c for c in auction})
         snapshots.append(MarketSnapshot(d, prev, d+'T09:45:30+08:00', raw, themes, candidates, t45,
             {s: r.get('close') for s, r in bars[d].items()}, quotes_093005=t3005, quotes_093130=t3130,
