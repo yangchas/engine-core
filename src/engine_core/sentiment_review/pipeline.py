@@ -87,7 +87,7 @@ def build_timeseries_dataset(days, *, min_periods=None, min_history=10):
                 amounts = [r['amount_yuan'] for r in present if r.get('amount_yuan') is not None]
                 kaipan['prev_hot_member_perf'] = {'avg_pct': mean(vals), 'red_pct': ratio(sum(v > 0 for v in vals), len(vals)), 'tot_amt_yi': sum(amounts)/1e8 if amounts else None, 'n_symbols': len(vals)} if symbols else None
             competition = (compute_theme_competition_factor(themes['features'], kaipan['prev_close'], time=cut, open_0925_leader_theme=open_leader_theme)
-                           if cut != '15:00' else None)
+                           if cut in ('09:25', '09:35', '09:45') else None)
             if cut == '09:25':
                 open_leader_theme = competition['leader_theme']
             clean_ext = {k:v for k,v in ext.items() if k != 'sets'}

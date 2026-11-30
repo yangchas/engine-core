@@ -352,3 +352,31 @@ def test_score_pipeline_future_invariance():
     factors = before['intraday'][2]['timepoints'][0]['factors']
     assert factors['sentiment_score']['pillars']['high_minus_low_pp'] is not None
     assert factors['sentiment_score']['pillars']['yw_pp'] is not None
+
+
+def test_real_tick_intermediate_cut_and_price_fallback():
+    from pathlib import Path
+    from engine_core.sentiment_review.adapters.real_loader import _tick
+    fixture = json.loads((Path(__file__).parent / 'fixtures/real/td_stock_tick_2026-11-10_688827_092500_092503_1619.json').read_text())
+    raw = dict(zip(fixture['columns'], fixture['rows'][0]))
+    normalized = _tick(raw)
+    assert normalized['open'] == normalized['high'] == normalized['low'] == normalized['px']
+    data = build_timeseries_dataset({'2026-11-10': {'snapshots': {'09:30': {raw['symbol']: normalized}}}})
+    assert data['intraday'][0]['timepoints'][0]['factors']['theme_competition'] is None
+
+
+def test_build_real_cli_all_cuts(monkeypatch, tmp_path):
+    from engine_core.sentiment_review import cli
+    from engine_core.sentiment_review.adapters import real_loader
+    calls = []
+    def build(*args, **kwargs):
+        calls.append(kwargs)
+        return {'meta': {}}
+    monkeypatch.setattr(real_loader, 'build_from_td_and_cache', build)
+    assert cli.main(['build-real', '--td-config', 'cfg', '--kaipan-cache', 'cache',
+                     '--kaipan-live-root', 'live', '--out', str(tmp_path / 'out.pkl.gz'),
+                     '--cuts', 'all', '--cache-dir', 'cache-dir']) == 0
+    assert calls[0]['cuts'] == (('09:25', '09:25:05'), ('09:30', '09:30:00'),
+                                ('09:31', '09:31:00'), ('09:32', '09:32:00'),
+                                ('09:35', '09:35:00'), ('09:45', '09:45:30'))
+    assert calls[0]['cache_dir'] == 'cache-dir'
