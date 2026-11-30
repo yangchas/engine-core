@@ -740,3 +740,16 @@ def test_c6_ranks_before_fillability_without_replacement():
     snap = snapshot(auction_candidates=rows)
     assert [p[0] for p in ChiNextIceBigDropSelector().select(snap).picks] == ['300003', '300004']
     assert DragonTigerSeatSelector().select(snap).picks == ()
+
+
+def test_backtest_real_trade_only_cache_quotes():
+    from pathlib import Path
+    from engine_core.strategy_engine.adapters import _cached_backtest_ticks
+    root = Path('/home/exedev/.gemini/antigravity-cli/brain/f89032ec-0e19-4db7-8677-dc3be54da3f1/scratch/loader_cache')
+    if not root.is_dir():
+        pytest.skip('C1583 real cache unavailable')
+    rows = _cached_backtest_ticks(root, '2026-09-03', '09:45:30')
+    assert rows
+    row = next(r for r in rows.values() if r.get('px_milli') and r.get('vol_units'))
+    assert row['ap1_milli'] == row['px_milli'] and row['bp1_milli'] == row['px_milli']
+    assert row['av1'] == row['vol_units'] and row['bv1'] == row['vol_units']
