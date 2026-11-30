@@ -35,7 +35,7 @@ def _open(bar):
     return op / pre - 1 if _number(op) and _number(pre) and op > 0 and pre > 0 else None
 
 
-def build_resonance_candidates(bars, dates, cache, auction):
+def build_resonance_candidates(bars, dates, cache, auction, include_theme_followers=False):
     """Build T associations from observations available before T+1; dates end at T."""
     if len(dates) < 7 or not cache:
         return []
@@ -79,10 +79,52 @@ def build_resonance_candidates(bars, dates, cache, auction):
             ratio = vol / (sum(volumes) / 5) if _number(vol) and vol >= 0 and all(_number(v) and v > 0 for v in volumes) else None
             candidate = {**follower, **auction.get(symbol, {}), 'leader': leader, 'leader_streak': k + 1,
                          'theme': birth_theme, 'vol_ratio_5d': ratio,
-                         'leader_auc_gap': auction.get(leader, {}).get('p25')}
+                         'leader_auc_gap': auction.get(leader, {}).get('p25'), 'strict_resonance': True}
             old = associated.get(symbol)
             if old is None or (-candidate['leader_streak'], leader) < (-old['leader_streak'], old['leader']):
                 associated[symbol] = candidate
+    # Today's official cohorts are yesterday's ladder for the auction session.
+    themes = {}
+    for row in today.values():
+        if row['theme'] and isinstance(row['streak'], int) and _auction_universe(row, ('00', '60')):
+            themes.setdefault(row['theme'], []).append(row)
+    for theme, rows in themes.items():
+        ladder = sorted((r for r in rows if r['streak'] >= 2), key=lambda r: (-r['streak'], r['symbol']))
+        if not ladder:
+            continue
+        lead = ladder[0]
+        second = next((r for r in ladder[1:] if r['streak'] < lead['streak']), None)
+        leader = lead['symbol']
+        second_symbol = second['symbol'] if second else None
+        gap = auction.get(leader, {}).get('p25')
+        second_gap = auction.get(second_symbol, {}).get('p25')
+        succession = (_number(second_gap) and second_gap >= 3.0 and
+                      (gap is None or (_number(gap) and -9.0 < gap <= 0 and second_gap > gap)))
+        for follower in rows:
+            symbol = follower['symbol']
+            if follower['streak'] != 1 or symbol == leader:
+                continue
+            existing = associated.get(symbol)
+            if existing is None and not include_theme_followers:
+                continue
+            if existing is not None and existing['leader'] != leader:
+                continue
+            volumes = [bars[d].get(symbol, {}).get('volume_shares') for d in dates[-6:-1]]
+            vol = bars[t].get(symbol, {}).get('volume_shares')
+            ratio = vol / (sum(volumes) / 5) if _number(vol) and vol >= 0 and all(_number(v) and v > 0 for v in volumes) else None
+            candidate = existing or {**follower, **auction.get(symbol, {}), 'leader': leader,
+                                     'leader_streak': lead['streak'], 'vol_ratio_5d': ratio,
+                                     'strict_resonance': False}
+            candidate.update(leader_auc_gap=gap, second_leader=second_symbol, second_auc_gap=second_gap,
+                             active_leader=second_symbol if succession else leader,
+                             is_succession=bool(succession), theme_follower=True)
+            associated[symbol] = candidate
+    for candidate in associated.values():
+        candidate.setdefault('second_leader', None)
+        candidate.setdefault('second_auc_gap', None)
+        candidate.setdefault('active_leader', candidate['leader'])
+        candidate.setdefault('is_succession', False)
+        candidate.setdefault('theme_follower', False)
     return list(associated.values())
 
 
@@ -91,7 +133,7 @@ class SymbioticResonanceSelector:
         self.three_board = three_board
 
     def select(self, snapshot):
-        pool = [c for c in snapshot.resonance_candidates if c.get('in_key_monitoring') is not True
+        pool = [c for c in snapshot.resonance_candidates if c.get('strict_resonance', True) and c.get('in_key_monitoring') is not True
                 and _number(c.get('ask1_3005')) and c['ask1_3005'] > 0
                 and _number(c.get('av1_3005')) and c['av1_3005'] > 0
                 and _number(c.get('leader_auc_gap')) and c['leader_auc_gap'] > 0
@@ -99,3 +141,24 @@ class SymbioticResonanceSelector:
                      _number(c.get('vol_ratio_5d')) and c['vol_ratio_5d'] <= 1.0)]
         pool.sort(key=lambda c: (c['vol_ratio_5d'] if _number(c.get('vol_ratio_5d')) else float('inf'), c['symbol']))
         return _auction_result(pool, lambda c: c.get('vol_ratio_5d'), 'ask1_3005', 3)
+
+
+class ThemeSuccessionResonanceSelector:
+    def __init__(self, top_k=3):
+        self.top_k = top_k
+
+    def select(self, snapshot):
+        def strength(c):
+            return c.get('second_auc_gap') if c.get('is_succession') else c.get('leader_auc_gap')
+        pool = [c for c in snapshot.resonance_candidates if c.get('theme_follower')
+                and c.get('in_key_monitoring') is not True
+                and (c.get('leader_auc_gap') is None or
+                     (_number(c.get('leader_auc_gap')) and c['leader_auc_gap'] > -9))
+                and _number(strength(c)) and strength(c) > 0
+                and _number(c.get('p25')) and c['p25'] > 0
+                and _number(c.get('amt25_yuan')) and _number(c.get('prev_amt25_yuan'))
+                and c['prev_amt25_yuan'] > 0 and c['amt25_yuan'] > c['prev_amt25_yuan']
+                and _number(c.get('ask1_3005')) and c['ask1_3005'] > 0
+                and _number(c.get('av1_3005')) and c['av1_3005'] > 0]
+        pool.sort(key=lambda c: (-strength(c), -c['p25'], c['symbol']))
+        return _auction_result(pool, strength, 'ask1_3005', self.top_k)
