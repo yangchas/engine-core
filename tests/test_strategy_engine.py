@@ -753,3 +753,30 @@ def test_backtest_real_trade_only_cache_quotes():
     row = next(r for r in rows.values() if r.get('px_milli') and r.get('vol_units'))
     assert row['ap1_milli'] == row['px_milli'] and row['bp1_milli'] == row['px_milli']
     assert row['av1'] == row['vol_units'] and row['bv1'] == row['vol_units']
+
+
+@pytest.mark.parametrize('cut,target', [
+    ('09:25:00', '092505'), ('09:25:05', '092505'),
+    ('09:30:00', '093000'), ('09:30:05', '093000'),
+    ('09:31:00', '093100'), ('09:31:30', '093100'),
+    ('09:32:00', '093200'), ('09:32:05', '093200'),
+    ('09:35:00', '093500'), ('09:45:00', '094530'), ('09:45:30', '094530'),
+])
+def test_backtest_real_cache_cut_mapping(cut, target):
+    from pathlib import Path
+    from engine_core.strategy_engine.adapters import _cached_backtest_ticks
+    root = Path('/home/exedev/.gemini/antigravity-cli/brain/f89032ec-0e19-4db7-8677-dc3be54da3f1/scratch/loader_cache')
+    if not root.is_dir():
+        pytest.skip('C1584 real cache unavailable')
+    rows = _cached_backtest_ticks(root, '2026-09-03', cut)
+    expected = _cached_backtest_ticks(root, '2026-09-03', f'{target[:2]}:{target[2:4]}:{target[4:]}')
+    assert rows and rows == expected
+    row = next(r for r in rows.values() if r.get('px_milli') and r.get('vol_units'))
+    assert row['ap1_milli'] == row['bp1_milli'] == row['px_milli']
+    assert row['av1'] == row['bv1'] == row['vol_units']
+
+
+def test_backtest_missing_cache_fails_closed(tmp_path):
+    from engine_core.strategy_engine.adapters import _cached_backtest_ticks
+    with pytest.raises(FileNotFoundError, match='2026-10-08_092505'):
+        _cached_backtest_ticks(tmp_path, '2026-10-08', '09:25:00')

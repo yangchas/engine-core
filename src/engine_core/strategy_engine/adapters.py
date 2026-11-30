@@ -120,15 +120,22 @@ def _backtest_quotes(rows):
 
 def _cached_backtest_ticks(cache_dir, day, cut):
     from pathlib import Path
-    path = Path(cache_dir) / (day + '_' + cut.replace(':', '') + '.pkl.gz')
+    targets = {'09:25:00': '092505', '09:25:05': '092505',
+               '09:30:00': '093000', '09:30:05': '093000',
+               '09:31:00': '093100', '09:31:30': '093100',
+               '09:32:00': '093200', '09:32:05': '093200',
+               '09:35:00': '093500', '09:45:00': '094530', '09:45:30': '094530'}
+    if cut not in targets:
+        raise ValueError(f'unsupported backtest cache cutoff: {cut}')
+    path = Path(cache_dir) / (day + '_' + targets[cut] + '.pkl.gz')
     if not path.is_file():
-        return None
+        raise FileNotFoundError(f'backtest cache slice missing: {path}')
     with gzip.open(path, 'rb') as stream:
         records = pickle.load(stream)
     rows = {}
     for row in records:
         symbol, stamp = str(row.get('symbol') or ''), str(row.get('ts') or '')
-        if symbol and stamp[:10] == day and stamp[11:19] <= cut:
+        if symbol and stamp[:10] == day:
             if symbol in rows:
                 raise ValueError(f'duplicate tick: {day} {symbol}')
             rows[symbol] = row
@@ -239,8 +246,9 @@ def load_backtest_snapshots(dataset_path, td_config, kaipan_cache_dir, stock_sta
     from .resonance import build_resonance_candidates
     macro = {r['trade_date']: r for r in compute_macro_b1_series(bars)}
     def ticks(day, cut):
-        cached = _cached_backtest_ticks(cache_dir, day, cut) if cache_dir else None
-        return cached if cached is not None else _backtest_quotes(_ticks(reader, day, cut))
+        if cache_dir is not None:
+            return _cached_backtest_ticks(cache_dir, day, cut)
+        return _backtest_quotes(_ticks(reader, day, cut))
     snapshots = []
     for day in days:
         d = day['trade_date']
