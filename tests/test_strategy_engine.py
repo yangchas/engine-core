@@ -780,3 +780,38 @@ def test_backtest_missing_cache_fails_closed(tmp_path):
     from engine_core.strategy_engine.adapters import _cached_backtest_ticks
     with pytest.raises(FileNotFoundError, match='2026-10-08_092505'):
         _cached_backtest_ticks(tmp_path, '2026-10-08', '09:25:00')
+
+
+@pytest.mark.live
+def test_retrospective_backtest_real_cache_boundary(monkeypatch):
+    """C1585: archived observations are usable only in retrospective backfills."""
+    import os
+    from pathlib import Path
+    from engine_core.strategy_engine import adapters
+    from engine_core.sentiment_review.adapters.kaipan_cache import load_kaipan_cache, parse_historical_cohorts
+
+    root = Path('/home/exedev/.gemini/antigravity-cli/brain/f89032ec-0e19-4db7-8677-dc3be54da3f1/scratch')
+    dataset = root / 'sentiment_review_real_129d_v3_pit.pkl.gz'
+    cache = root / 'kaipan_hist_cache'
+    ticks = root / 'loader_cache'
+    config = os.environ.get('TD_CONFIG')
+    if not (dataset.is_file() and cache.is_dir() and ticks.is_dir() and config):
+        pytest.skip('C1585 real inputs or TD_CONFIG unavailable')
+    data = adapters.load_dataset(dataset)
+    day = next(row for row in data['intraday'] if row['trade_date'] == '2026-07-01')
+    monkeypatch.setattr(adapters, 'load_dataset', lambda _: {'intraday': [day]})
+    records = load_kaipan_cache(cache)
+    previous = next(r for r in records if r['trade_date'] == '2026-06-30' and r.get('his_bans'))
+    assert previous not in adapters._cache_available_by([previous], '2026-07-01T09:25:00+08:00')
+    cohorts = parse_historical_cohorts(previous)
+    from engine_core.strategy_engine import resonance
+    build = resonance.build_resonance_candidates
+    def checked_build(bars, dates, records, auction):
+        assert records and all(r.get('trade_date') in dates for r in records)
+        return build(bars, dates, records, auction)
+    monkeypatch.setattr(resonance, 'build_resonance_candidates', checked_build)
+    snap = adapters.load_backtest_snapshots(dataset, config, cache, cache_dir=ticks)[0]
+    assert any(c['prev_streak'] and c['prev_streak'] == cohorts['official_streaks'].get(c['symbol']) for c in snap.candidates)
+    assert any(c['prev_broken'] == 1 and c['symbol'] in cohorts['official_broken_symbols'] for c in snap.candidates)
+    assert snap.resonance_candidates
+    print(f"real_window={snap.trade_date} previous={snap.prior_trade_date} streak_candidates={sum(bool(c['prev_streak']) for c in snap.candidates)} broken_candidates={sum(c['prev_broken'] == 1 for c in snap.candidates)} resonance_candidates={len(snap.resonance_candidates)}")
