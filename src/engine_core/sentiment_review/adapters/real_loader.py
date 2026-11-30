@@ -1,11 +1,13 @@
 """Read-only bridge from TD and captured Kaipan data to research timelines."""
 from collections import defaultdict
+import csv
 from datetime import datetime, time, timedelta
 from pathlib import Path
 import gzip
 import pickle
 
 from .kaipan_cache import available_kaipan_plates, load_kaipan_cache, parse_historical_cohorts
+from .pit_themes import PITLimitUpThemeTracker
 from .td_reader import TDReader
 from ..pipeline import build_timeseries_dataset
 from ..factors._common import mean, pct
@@ -33,6 +35,27 @@ def _close(row):
     return {'px': row.get('close'), 'pc': row.get('pre_close'), 'open': row.get('open'),
             'high': row.get('high'), 'low': row.get('low'), 'pct': row.get('pct_chg'),
             'amount_yuan': row.get('amount_yuan')}
+
+
+def _classic_members():
+    root = Path(__file__).resolve().parents[4] / 'plate' / 'data'
+    with (root / 'plate_registry.csv').open(encoding='utf-8', newline='') as source:
+        names = {r['plate_code']: r['name'] for r in csv.DictReader(source)}
+    members = defaultdict(list)
+    with (root / 'stock_plate_membership.csv').open(encoding='utf-8', newline='') as source:
+        for row in csv.DictReader(source):
+            name = names.get(row['plate_code'])
+            if name and row['symbol']:
+                members[name].append(row['symbol'])
+    return dict(members)
+
+
+def _apply_pit_themes(members, pit_themes):
+    overrides = {s: t['primary_theme'] for s, t in pit_themes.items() if t.get('primary_theme')}
+    result = {name: [s for s in symbols if s not in overrides] for name, symbols in members.items()}
+    for symbol, name in overrides.items():
+        result.setdefault(name, []).append(symbol)
+    return result
 
 
 def build_from_td_and_cache(td_config, kaipan_cache, kaipan_live_root, *, allow_retrospective=True, reader=None, cuts=None, cache_dir=None):
@@ -82,7 +105,8 @@ def build_from_td_and_cache(td_config, kaipan_cache, kaipan_live_root, *, allow_
         if row.get('symbol'):
             tables['daily_kline'][_day(row)][str(row['symbol'])] = row
     bar_dates = sorted(tables['daily_kline'])
-    latest_members = reader.read_members(None, True) if allow_retrospective else None
+    latest_members = None
+    tracker = PITLimitUpThemeTracker(history) if allow_retrospective else None
     def hot_mapping(snapshot):
         mapping = defaultdict(list)
         for r in (snapshot or {}).get('rows', []):
@@ -90,7 +114,7 @@ def build_from_td_and_cache(td_config, kaipan_cache, kaipan_live_root, *, allow_
             if label and r.get('symbol'):
                 mapping[label].append(str(r['symbol']))
         return mapping
-    shared_members = hot_mapping(latest_members)
+    shared_members = _classic_members() if allow_retrospective else None
     days = {}
     for i, day in enumerate(dates):
         preceding = [d for d in bar_dates if d < day]
@@ -183,8 +207,13 @@ def build_from_td_and_cache(td_config, kaipan_cache, kaipan_live_root, *, allow_
             hot['15:00'] = parse_historical_cohorts(today_hist)['official_hot_plates'] if allow_retrospective else available_kaipan_plates([today_hist], day, day + 'T15:00:00+08:00')
         matching = next((r for r in history if r.get('trade_date') == prev), None)
         cohorts = parse_historical_cohorts(matching) if matching and allow_retrospective else None
+        pit_themes = {symbol: theme for symbol in (cohorts or {}).get('official_streaks', {}) or {}
+                      if (theme := tracker.get_theme_asof(symbol, day))} if tracker else {}
+        if pit_themes:
+            members = _apply_pit_themes(members, pit_themes)
         days[day] = {'snapshots': snapshots, 'members': members, 'prior_features': prior, 'kaipan': hot,
-                     'prior_official_cohorts': cohorts, 'hot_members': hot_mapping(member_snapshot)}
+                     'prior_official_cohorts': cohorts, 'hot_members': members if allow_retrospective else hot_mapping(member_snapshot),
+                     'prior_limit_up_themes': pit_themes}
     # The final calendar day's next-day auction is an outcome only.  Do not
     # skip missing dates and silently claim a later observation is D+1.
     next_day = (datetime.fromisoformat(dates[-1]) + timedelta(days=1)).date().isoformat()
@@ -219,5 +248,5 @@ def build_from_td_and_cache(td_config, kaipan_cache, kaipan_live_root, *, allow_
         day['outcomes'] = {'close': close, 'next_open': following, 'theme_outcomes': theme_outcomes}
     data['meta'].update(provenance='RETROSPECTIVE_BACKFILL' if allow_retrospective else 'STRICT_CAPTURE_TIME',
                         source_dates={'first': dates[0], 'last': dates[-1]},
-                        membership={k: v for k, v in (latest_members or {}).items() if k != 'rows'})
+                        membership={'source': 'classic_static_csv', 'historical_availability': 'UNKNOWN'} if allow_retrospective else {})
     return data

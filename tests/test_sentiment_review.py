@@ -13,6 +13,23 @@ from engine_core.sentiment_review.adapters import load_kaipan_cache, TDReader
 from engine_core.sentiment_review.adapters.kaipan_cache import available_kaipan_plates
 
 
+def test_pit_limit_up_theme_tracker_future_invariance():
+    from engine_core.sentiment_review.adapters.pit_themes import PITLimitUpThemeTracker
+    cache = '/home/exedev/.gemini/antigravity-cli/brain/f89032ec-0e19-4db7-8677-dc3be54da3f1/scratch/kaipan_hist_cache'
+    records = load_kaipan_cache(cache)
+    before = PITLimitUpThemeTracker([r for r in records if r['trade_date'] < '2026-08-28'])
+    tracker = PITLimitUpThemeTracker(records)
+    assert tracker.get_theme_asof('603007', '2026-05-12') is None
+    for day, theme in [('2026-05-13', '芯片'), ('2026-06-01', '通信'), ('2026-09-01', '机器人概念')]:
+        assert tracker.get_theme_asof('603007', day)['primary_theme'] == theme
+    for day in ('2026-05-12', '2026-05-13', '2026-06-01'):
+        assert tracker.get_theme_asof('603007', day) == before.get_theme_asof('603007', day)
+    from engine_core.sentiment_review.adapters.real_loader import _apply_pit_themes, _classic_members
+    members = _apply_pit_themes(_classic_members(), {'603007': tracker.get_theme_asof('603007', '2026-05-13')})
+    assert '603007' in members['芯片']
+    assert all('603007' not in symbols for name, symbols in members.items() if name != '芯片')
+
+
 def row(pct, amount=100_000_000, **kw):
     return {'pct': pct, 'px': 10*(1+pct/100), 'pc': 10, 'high': 11,
             'amount_yuan': amount, **kw}
@@ -148,7 +165,8 @@ def test_real_loader_causality_and_retrospective(tmp_path):
     data = build_from_td_and_cache('', cache, live, reader=Reader())
     assert data['meta']['provenance'] == 'RETROSPECTIVE_BACKFILL'
     assert '801001' not in data['intraday'][1]['outcomes']['theme_outcomes']
-    assert '机器人' in data['intraday'][1]['outcomes']['theme_outcomes']
+    assert '机器人概念' in data['intraday'][1]['outcomes']['theme_outcomes']
+    assert '机器人' not in data['intraday'][1]['outcomes']['theme_outcomes']
     day = data['intraday'][1]
     assert [p['time'] for p in day['timepoints']] == ['09:25', '09:35', '09:45']
     assert day['timepoints'][0]['factors']['kaipan_hot']['prev_close'] == ['A']
