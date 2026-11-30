@@ -88,6 +88,42 @@ def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix='[
     return _message(subject, lines, recipients, markup)
 
 
+def build_auction_preopen_email(trade_date, payload, *, recipients, subject_prefix='[竞价买票 09:26]'):
+    total = payload.get('total_picks', 0)
+    temp = payload.get('prev_eod_temp', 0.0)
+    strategies = payload.get('strategies') or []
+    if total > 0:
+        first_picks = [f"{p['symbol']}{p.get('name', '')}" for s in strategies for p in s.get('picks', [])][:3]
+        subject = f"{subject_prefix} {trade_date} 触发{total}只 | {'/'.join(first_picks)} | 温度{temp:.1f}°"
+    else:
+        subject = f"{subject_prefix} {trade_date} 无买点(0只) | 温度{temp:.1f}°"
+    meta_line = (f"昨日温度={temp:.1f}°（{'冰点' if payload.get('is_ice') else '非冰点'}） | "
+                 f"监管={payload.get('regulatory_regime', '未知')} | 重点监控={payload.get('active_monitoring_count', 0)}只")
+    strat_headers = ['策略', '状态', '说明', '09:30:05 候选标的']
+    strat_rows = []
+    pick_headers = ['策略', '代码', '名称', '09:25开盘价', '09:25涨幅%', '09:25竞价额(万)', '标签']
+    pick_rows = []
+    for s in strategies:
+        picks = s.get('picks') or []
+        summary = ', '.join(f"{p['symbol']}({p.get('name', '')})" for p in picks) if picks else '无'
+        strat_rows.append([s['name'], s.get('status', ''), s.get('reason', ''), summary])
+        for p in picks:
+            amt_w = (p['amt25_yuan'] / 10000) if isinstance(p.get('amt25_yuan'), (int, float)) else None
+            pick_rows.append([s['name'], p['symbol'], p.get('name') or '未知', _num(p.get('price25')),
+                              _num(p.get('p25'), signed=True), _num(amt_w), p.get('tag') or ''])
+    note = '注：v1_h3_cont_2m 需等待 09:30-09:32 连续竞价动量确认，将于 09:46 影子汇总邮件中报告。'
+    lines = [subject, meta_line, ' | '.join(strat_headers), *(' | '.join(r) for r in strat_rows)]
+    if pick_rows:
+        lines.extend(['', ' | '.join(pick_headers), *(' | '.join(r) for r in pick_rows)])
+    lines.append(note)
+    body_html = f'<h2>{_esc(subject)}</h2><p>{_esc(meta_line)}</p>'
+    body_html += _section('09:26 竞价策略扫描总览', _table(strat_headers, [[_esc(c) for c in r] for r in strat_rows]))
+    if pick_rows:
+        body_html += _section('触发买入明细（09:30:05 卖一挂单）', _table(pick_headers, [[_esc(c) for c in r] for r in pick_rows]))
+    body_html += f'<p>{_esc(note)}</p>'
+    return _message(subject, lines, recipients, _page(body_html))
+
+
 def _comparison(value, threshold, unit, digits=2):
     if not isinstance(value, (int, float)):
         return f'未知 vs {threshold:.{digits}f}{unit}'

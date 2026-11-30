@@ -319,6 +319,102 @@ def load_live_c6_preopen_inputs(trade_date, td_config, shadow_dir, stock_static_
         and r['pos20_prev'] is not None), key=lambda r: (r['pos20_prev'], r['symbol']))[:5]
     return result
 
+
+def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_static_path=None):
+    import json
+    from datetime import date, timedelta
+    from math import isfinite
+    from pathlib import Path
+    from engine_core.sentiment_review.adapters.td_reader import TDReader
+    from .engine import RegimeHistoryStore, resolve_strategy_specs
+    from .market_history import read_preopen_market_history_artifact
+    from .resonance import build_resonance_candidates
+
+    day = date.fromisoformat(trade_date)
+    root = Path(shadow_dir)
+    history = RegimeHistoryStore(root / 'macro_regime_history.jsonl').before(trade_date)
+    last = history[-1] if history else {}
+    temp = last.get('eod_temp')
+    if not isinstance(temp, (int, float)) or isinstance(temp, bool) or not isfinite(temp):
+        raise ValueError('missing prior eod_temp')
+    is_ice = temp <= 25.0
+    reader = TDReader(config=td_config)
+    bars = _bars(reader, (day - timedelta(days=90)).isoformat(), (day - timedelta(days=1)).isoformat())
+    dates = sorted(d for d in bars if d < trade_date)
+    if not dates:
+        raise ValueError('missing prior daily bars')
+    ticks = _ticks(reader, trade_date, '09:25:00')
+    if not ticks:
+        raise ValueError('missing 09:25 ticks')
+    names = _read_names(stock_static_path)
+    auction = _auction_candidates(bars, dates, names, ticks, {}, {}, {}, {})
+    for row in auction:
+        px = ticks.get(row['symbol'], {}).get('px_milli')
+        row['price25'] = px / 1000 if isinstance(px, (int, float)) and isfinite(px) and px > 0 else None
+    artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
+    from engine_core.sentiment_review.adapters.kaipan_cache import load_kaipan_cache
+    cfg_path = root / 'strategies.json'
+    cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.exists() else {}
+    cache_dir = cfg.get('kaipan_cache_dir') if isinstance(cfg, dict) else None
+    cache = load_kaipan_cache(cache_dir) if cache_dir else []
+    resonance = build_resonance_candidates(bars, dates, _cache_available_by(cache, trade_date + 'T09:25:00+08:00'), {c['symbol']: c for c in auction})
+    regime_raw = {'prev_eod_temp': temp, 'macro_as_of': last.get('trade_date'), 'preopen_market_history': artifact}
+    snapshot = MarketSnapshot(
+        trade_date=trade_date,
+        prior_trade_date=dates[-1],
+        asof_ts=f'{trade_date}T09:25:00+08:00',
+        themes=(),
+        candidates=(),
+        quotes_0945={},
+        regime_raw=regime_raw,
+        source_metadata={'mode': 'auction_preopen'},
+        auction_candidates=tuple(auction),
+        resonance_candidates=tuple(resonance),
+        quotes_093005=ticks,
+    )
+    preopen_names = {'c6_300_ice_pos20_top5', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_vol_clean_res'}
+    auction_by_sym = {c['symbol']: c for c in auction}
+    strategies = []
+    total_picks = 0
+    for spec in resolve_strategy_specs(root / 'strategies.json'):
+        if spec.name not in preopen_names:
+            continue
+        regime = spec.regime.detect(snapshot, [])
+        if regime.target_exposure <= 0:
+            strategies.append({'name': spec.name, 'regime': regime.label, 'status': 'skipped', 'reason': ','.join(regime.reasons) or regime.label, 'picks': []})
+            continue
+        selection = spec.selector.select(snapshot)
+        picks = []
+        for pick in selection.picks:
+            sym = pick[0]
+            meta = auction_by_sym.get(sym, {})
+            picks.append({
+                'symbol': sym,
+                'name': meta.get('name') or names.get(sym) or '未知',
+                'price25': meta.get('price25') or (pick[2] if len(pick) > 2 else None),
+                'p25': meta.get('p25'),
+                'amt25_yuan': meta.get('amt25_yuan'),
+                'tag': pick[3] if len(pick) > 3 else '',
+            })
+        total_picks += len(picks)
+        strategies.append({
+            'name': spec.name,
+            'regime': regime.label,
+            'status': 'buy' if picks else 'empty',
+            'reason': f'选出{len(picks)}只' if picks else '无符合条件标的',
+            'picks': picks,
+        })
+    return {
+        'trade_date': trade_date,
+        'prev_eod_temp': temp,
+        'prev_date': last.get('trade_date'),
+        'is_ice': is_ice,
+        'regulatory_regime': (artifact or {}).get('regulatory_regime', '未知'),
+        'active_monitoring_count': (artifact or {}).get('active_monitoring_count', 0),
+        'strategies': strategies,
+        'total_picks': total_picks,
+    }
+
 def _cache_available_by(records, cutoff):
     from datetime import datetime
     def available(record):
