@@ -64,7 +64,7 @@ def _preopen_deviation(prev, td_config, query_fn):
     )
     empty = {'sev_pos_trigger_count': 0, 'sev_pos_trigger_symbols': [],
              'high_board_crowd_alert': None, 'deviation_benchmark_mode': None,
-             'prev_daily_kline_count': 0}
+             'prev_daily_kline_count': 0, 'near_severe_symbols': [], 'near_severe_rooms': {}}
     start = prev - timedelta(days=65)
     try:
         if query_fn is None:
@@ -92,7 +92,8 @@ def _preopen_deviation(prev, td_config, query_fn):
         if len(prev_symbols) < 3000 or prev.isoformat() not in bars:
             return empty
         result = compute_abnormal_deviation_series(bars)[prev.isoformat()]
-        return {key: result[key] for key in ('sev_pos_trigger_count', 'sev_pos_trigger_symbols', 'high_board_crowd_alert')} | {'deviation_benchmark_mode': result['benchmark_mode'], 'prev_daily_kline_count': len(prev_symbols)}
+        near = sorted(((row['sev_pos_room_10d_pct'], sym) for sym, row in result.get('symbols', {}).items() if row.get('sev_pos_triggered') is not True and isinstance(row.get('sev_pos_room_10d_pct'), (int, float)) and 0 < row['sev_pos_room_10d_pct'] <= 12), key=lambda item: (item[0], item[1]))[:5]
+        return {'near_severe_symbols': [sym for _, sym in near], 'near_severe_rooms': {sym: room for room, sym in near}} | {key: result[key] for key in ('sev_pos_trigger_count', 'sev_pos_trigger_symbols', 'high_board_crowd_alert')} | {'deviation_benchmark_mode': result['benchmark_mode'], 'prev_daily_kline_count': len(prev_symbols)}
     except Exception:
         return empty
 
@@ -159,7 +160,7 @@ def load_preopen_market_history(trade_date, td_config, *, prev_date=None, query_
             'newly_monitored_symbols': sorted(newly),
             'regulatory_regime': 'HIGH_PRESSURE' if len(active) >= 3 or newly or deviation['high_board_crowd_alert'] is True else 'NORMAL',
             'monitoring_windows': monitoring_windows,
-            'sev_pos_trigger_times': {sym: monitoring_windows.get(sym, prev.strftime('%m-%d')) for sym in deviation['sev_pos_trigger_symbols']},
+            'sev_pos_trigger_times': {sym: prev.strftime('%m-%d') for sym in deviation['sev_pos_trigger_symbols']},
             **deviation, 'dt_seat_tags': tags, 'dragon_tiger_prev_count': count, 'status': 'ready' if count > 0 and deviation['prev_daily_kline_count'] >= 3000 else 'degraded'}
 
 
