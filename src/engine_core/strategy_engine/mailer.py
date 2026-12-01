@@ -33,6 +33,8 @@ _SHORT_NAMES = {
     'sym_succ_auc_pos': '身位卡位', 'solo_shd_break_pos': '独秀突破',
     'sym_vol_clean_res': '3B缩量', 'b1_low_pos20': '牛市低位',
     'b1_dual_green': '双模绿灯', 'r2_b1_ice25_s6': '极冰抄底',
+    'baseline_low_pos20': '无门控', 'main_a_p2': '主线A2',
+    'main_a_p2_lu_hold': '主线A2锁', 'baseline_pos20': '基线20',
 }
 
 
@@ -392,31 +394,38 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     sources = main.get('source_metadata') or {}
     provenance = '；'.join(f'{k}={sources.get(k, "未知")}' for k in ('membership', 'kaipan', 'stock_names'))
     lines.append('\n数据来源：' + provenance + '；只读影子策略，不构成交易指令。')
-    header = _compact_header('09:46', trade_date, sum(len(picks) for _, picks in groups), regime['label'])
+    header = _compact_header('09:46', trade_date, sum(len(picks) for _, picks in groups), f"{regime['label']} {badge[0]}")
     buy_cards = []
     scans = []
     for strategy_name, record in records.items():
         buys_for_strategy = [t for t in record['execution']['trades'] if t['side'] == 'BUY']
         short = _SHORT_NAMES.get(strategy_name, STRATEGY_DISPLAY_NAMES.get(strategy_name, strategy_name).split('(')[0])
         status = 'buy' if buys_for_strategy else 'empty'
-        scans.append(f'<div class="compact-col" style="box-sizing:border-box;flex:1 1 48%;width:48%;padding:3px;background:#f8fafc">{_esc(short)} {_badge(status)}</div>')
+        scans.append(f'<div class="compact-col" style="box-sizing:border-box;flex:1 1 48%;width:48%;padding:3px 5px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:5px"><strong>{_esc(short)}</strong> {_badge(status)}</div>')
         for trade in buys_for_strategy:
             symbol = trade['symbol']
             name = (record.get('stock_names') or {}).get(symbol) or '未知'
             evidence = next((e for e in record['selection'].get('evidence', []) if e.get('symbol') == symbol), {})
             detail = f"价格 {_num(trade.get('price'))} / 涨幅 {_num(evidence.get('ret_45'), '%', True)} / 竞价额 {_wan(evidence.get('amt25_yuan'))}"
             reason = '、'.join(record['regime'].get('reasons') or []) or '策略条件满足'
-            buy_cards.append(_compact_card(f'<strong>{_esc(symbol)} {_esc(name)}</strong> {_badge(short)}<br>{_esc(detail)}<br>买入原因：{_esc(reason)}；退出时钟：未知'))
+            buy_cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(symbol)} {_esc(name)}</strong> {_badge(short)}<br>{_esc(detail)}<br>买入原因：{_esc(reason)}'))
+    cand_cards = ''.join(_compact_card(
+        f"<strong>#{row[0]}</strong> {row[1]} {_badge(row[2])}<br>"
+        f"09:25→09:45 {row[3]} ｜ 归一化分 {row[4]} ｜ 09:45成交额 {row[6]} ｜ 卖一 {row[7]} ｜ 昨日基因 {row[9]}"
+    ) for row in rows) if rows else '<div style="color:#6b7280">暂无通过护栏的候选</div>'
+    compare_cards = ''.join(_compact_card(
+        f"<strong>{_esc(_SHORT_NAMES.get(r_name, r_name))}</strong> {_badge(c_row[1])}<br>"
+        f"买卖：{c_row[2]} ｜ 现金：{c_row[3]}<br>持仓：{c_row[4]}"
+    ) for r_name, c_row in zip(records, compare))
     markup = _compact_page(
         header
         + _compact_warning(market_history)
         + (''.join(buy_cards) or _empty_picks())
-        + '<div>策略扫描状态</div><div class="strategy-grid" style="display:flex;flex-wrap:wrap;gap:4px">' + ''.join(scans) + '</div>'
-        + _section('1. 大盘环境', env_html)
-        + _section('2. 板块分析（B1 Top3 + 漏斗）', f'<div>{pills}</div>{funnel_html}')
-        + _section('3. 买点触发 · 买入仓位与金额', trigger_line + evidence_table)
-        + _section('4. 持仓与 3 策略对照', ''.join(_compact_card('<br>'.join(f'{_esc(label)}：{cell}' for label, cell in zip(['策略', '判定', '今日买卖(金额)', '现金', '当前持仓'], row))) for row in compare))
-        + f'<div style="color:#9ca3af;font-size:14px;padding-top:6px;border-top:1px solid #eef2f7">来源：{_esc(provenance)} ｜ 只读影子验证，不构成交易指令</div>'
+        + '<div style="font-weight:700;margin:5px 0 3px">策略扫描状态</div><div class="strategy-grid" style="display:flex;flex-wrap:wrap;gap:4px">' + ''.join(scans) + '</div>'
+        + _section('大盘与板块', env_html + f'<div style="margin-top:4px">{pills}</div>{funnel_html}')
+        + _section('候选观察', trigger_line + cand_cards)
+        + _section('持仓对照', compare_cards)
+        + f'<div style="color:#9ca3af;font-size:12px;padding-top:6px;border-top:1px solid #eef2f7">来源：{_esc(provenance)} ｜ 只读影子验证，不构成交易指令</div>'
     )
     return _message(subject, lines, recipients, markup)
 
@@ -506,44 +515,57 @@ def render_daily_summary_md(trade_date, intraday_decisions=None, eod_marks=None,
     return '\n'.join([f'# {trade_date} 多策略推导线与仓位', '', *_summary_lines(payload), ''])
 
 
-def _legacy_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix='[影子策略 18:10复盘]', intraday_decisions=None, macro_record=None):
+def _eod_subject(trade_date, first_name, nav, ret_pct, macro_record=None, prefix=None):
+    short = _SHORT_NAMES.get(first_name, first_name)
+    macro_tag = f" | 明日宏观:{macro_record['macro_state']}" if macro_record and macro_record.get('macro_state') else ''
+    subject = f"盘后复盘 {trade_date[5:]}{macro_tag} | {short} NAV={_num(nav, digits=4)} ({_num(ret_pct, '%', True)})"
+    return f'{prefix} {subject}' if prefix else subject
+
+
+def _eod_macro_card(macro_record):
+    if not macro_record:
+        return ''
+    m_state = macro_record.get('macro_state', '未知')
+    m_ret = macro_record.get('mkt_ew_ret') * 100 if isinstance(macro_record.get('mkt_ew_ret'), (int, float)) else None
+    m_color = '#d93025' if m_state == 'BULL' else '#188038'
+    return (f'<div style="background:#f8fafc;border:1px solid #e5e7eb;border-radius:6px;padding:6px 8px;margin:5px 0">'
+            f'明日宏观 <strong style="color:{m_color}">{_esc(m_state)}</strong> ｜ '
+            f'全市场 <strong style="color:{_color(m_ret)}">{_esc(_num(m_ret, "%", True))}</strong> ｜ '
+            f'指数 {_esc(_num(macro_record.get("mkt_ew_idx"), digits=4))} vs MA20 {_esc(_num(macro_record.get("mkt_ma20"), digits=4))} ｜ '
+            f'站上MA20 {_esc(_num(macro_record.get("above_ma20_pct"), "%"))}</div>')
+
+
+def _legacy_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None, intraday_decisions=None, macro_record=None):
     records = _by_name(marks)
     first = next(iter(records))
     nav = records[first]['nav']
-    macro_tag = f" | 明日宏观:{macro_record['macro_state']}" if macro_record and macro_record.get('macro_state') else ''
-    subject = f'{subject_prefix} {trade_date}{macro_tag} | {first} NAV={nav:.4f} ({(nav-1)*100:+.2f}%)'
-    lines, rows = [f'影子策略复盘 {trade_date}'], []
-    sections = [f'<div style="font-size:15px;font-weight:700;color:#111827;padding-bottom:6px">影子策略每日复盘汇总 · {_esc(trade_date)}</div>']
+    subject = _eod_subject(trade_date, first, nav, (nav - 1) * 100, macro_record, subject_prefix)
+    lines, cards = [f'影子策略复盘 {trade_date}'], []
     if macro_record:
         m_state = macro_record.get('macro_state', '未知')
         m_ret = macro_record.get('mkt_ew_ret') * 100 if isinstance(macro_record.get('mkt_ew_ret'), (int, float)) else None
-        m_line = f"明日宏观状态={m_state} | 全市场等权={_num(m_ret, '%', True)} | 指数={_num(macro_record.get('mkt_ew_idx'), digits=4)} vs MA20={_num(macro_record.get('mkt_ma20'), digits=4)} | 站上MA20={_num(macro_record.get('above_ma20_pct'), '%')}"
-        lines.append(m_line)
-        m_color = '#d93025' if m_state == 'BULL' else '#188038'
-        sections.append(_section('1. 明日宏观牛熊底座（截至今日收盘）', f'<div style="background:#f9fafb;border:1px solid #eef2f7;border-radius:6px;padding:6px 8px">状态 <strong style="color:{m_color}">{_esc(m_state)}</strong> ｜ 全市场等权 <strong style="color:{_color(m_ret)}">{_esc(_num(m_ret, "%", True))}</strong> ｜ 指数 <strong>{_esc(_num(macro_record.get("mkt_ew_idx"), digits=4))}</strong> vs MA20 <strong>{_esc(_num(macro_record.get("mkt_ma20"), digits=4))}</strong> ｜ 站上 MA20 <strong>{_esc(_num(macro_record.get("above_ma20_pct"), "%"))}</strong></div>'))
+        lines.append(f"明日宏观状态={m_state} | 全市场等权={_num(m_ret, '%', True)} | 指数={_num(macro_record.get('mkt_ew_idx'), digits=4)} vs MA20={_num(macro_record.get('mkt_ma20'), digits=4)} | 站上MA20={_num(macro_record.get('above_ma20_pct'), '%')}")
     for name in records:
         mark = records[name]
         positions = _positions(mark.get('positions', []), mark.get('stock_names', {}))
-        ret = (mark['nav']-1)*100
+        ret = (mark['nav'] - 1) * 100
         cname = _display_name(name)
+        short = _SHORT_NAMES.get(name, name)
         lines.append(f"\n{cname}: NAV={mark['nav']:.4f} 累计收益%={ret:+.2f} MDD%={mark['max_drawdown']*100:.2f} 现金={mark['cash']:.2f} 持仓市值={mark['equity']-mark['cash']:.2f}")
         lines.append('持仓：' + positions)
-        rows.append([f"<strong>{_esc(cname)}</strong>", _esc(_num(mark['nav'], digits=4)), f'<strong style="color:{_color(ret)}">{_esc(_num(ret, "%", True))}</strong>', _esc(_num(mark['max_drawdown']*100, '%')), _esc(_wan(mark['cash'])), _esc(_wan(mark['equity']-mark['cash'])), _esc(positions)])
-    sections.append(_section('2. 多策略收盘盯市与净值' if macro_record else '收盘盯市与净值', _table(['策略', 'NAV', '累计收益%', '最大回撤 MDD%', '现金', '持仓市值', '当前持仓'], rows)))
-    if intraday_decisions:
-        trace_rows = []
-        lines.append('\n今日多策略触发信号与理由链路：')
-        for name, rec in _by_name(intraday_decisions).items():
-            t = _trace_summary(rec)
-            cname = _display_name(name)
-            lines.append(f"- {cname}: {t['chain']} | 板块={t['themes']} | 买卖={t['trades']}")
-            trace_rows.append([f"<strong>{_esc(cname)}</strong>", _esc(t['label']), _esc(t['exp']), _esc(t['chain']), _esc(t['themes']), _esc(t['trades'])])
-        sections.append(_section('3. 今日触发信号与理由路径复盘', _table(['策略', '判定', '目标仓位', '触发理由链路', '选中板块', '今日买卖'], trace_rows)))
-    sections.append('<div style="color:#9ca3af;font-size:14px;padding-top:6px">只读影子验证，不构成交易指令</div>')
-    return _message(subject, lines, recipients, _page(''.join(sections)))
+        nav_badge = _badge(f"NAV {_num(mark.get('nav'), digits=4)}")
+        cards.append(_compact_card(
+            f'<strong style="font-size:16px">{_esc(short)}</strong> {nav_badge} '
+            f'<strong style="color:{_color(ret)}">{_esc(_num(ret, "%", True))}</strong><br>'
+            f'最大回撤 MDD% {_esc(_num(mark["max_drawdown"]*100, "%"))} ｜ 现金 {_esc(_wan(mark["cash"]))} ｜ 持仓市值 {_esc(_wan(mark["equity"]-mark["cash"]))}<br>'
+            f'持仓：{_esc(positions)}'
+        ))
+    header = _compact_header('18:10', trade_date, len(records), '盘后复盘')
+    footer = '<div style="color:#9ca3af;font-size:12px;padding-top:6px;border-top:1px solid #eef2f7">只读影子验证，不构成交易指令</div>'
+    return _message(subject, lines, recipients, _compact_page(header + _eod_macro_card(macro_record) + ''.join(cards) + footer))
 
 
-def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix='[影子策略 18:10复盘]', intraday_decisions=None, macro_record=None, shadow_dir=None):
+def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None, intraday_decisions=None, macro_record=None, shadow_dir=None):
     from .market_history import read_preopen_market_history_artifact
     artifact = read_preopen_market_history_artifact(shadow_dir, trade_date) if shadow_dir else None
     recap = _preopen_summary(artifact, _by_name(intraday_decisions or {}))
@@ -552,14 +574,29 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix='[�
     payload = build_daily_summary_payload(trade_date, intraday_decisions, marks, macro_record)
     lines = _summary_lines(payload)
     first = payload['strategies'][0]
-    tag = f" | 明日宏观:{macro_record['macro_state']}" if macro_record and macro_record.get('macro_state') else ''
-    subject = f"{subject_prefix} {trade_date}{tag} | {_display_name(first['name'])} NAV={_num(first['nav'], digits=4)} ({_num(first['ret_pct'], '%', True)})"
-    rows = []
-    for name, mark in _by_name(marks).items():
-        rows.append([_esc(_display_name(name)), _esc(_num(mark.get('nav'), digits=4)), _esc(_num(mark.get('max_drawdown', 0)*100, '%')), _esc(_positions(mark.get('positions', []), mark.get('stock_names', {})))])
-    if recap: lines.extend(['盘前监管与龙虎榜复盘摘要', *recap])
-    markup = _page('<h2>多策略推导线与仓位</h2>' + ''.join(f'<div>{_esc(line)}</div>' for line in lines) + _section('收盘盯市与净值', _table(['策略', 'NAV', '最大回撤 MDD%', '当前持仓'], rows)))
-    return _message(subject, lines, recipients, markup)
+    subject = _eod_subject(trade_date, first['name'], first['nav'], first['ret_pct'], macro_record, subject_prefix)
+    by_name_marks = _by_name(marks)
+    deriv_by_name = {item['name']: item for item in payload['strategies']}
+    cards = []
+    for name, mark in by_name_marks.items():
+        item = deriv_by_name.get(name, {})
+        short = _SHORT_NAMES.get(name, name)
+        ret = item.get('ret_pct')
+        positions = _positions(mark.get('positions', []), mark.get('stock_names', {}))
+        deriv = item.get('derivation') or '未知'
+        nav_badge = _badge(f"NAV {_num(mark.get('nav'), digits=4)}")
+        cards.append(_compact_card(
+            f'<strong style="font-size:16px">{_esc(short)}</strong> {nav_badge} '
+            f'<strong style="color:{_color(ret)}">{_esc(_num(ret, "%", True))}</strong><br>'
+            f'推导：{_esc(deriv)}<br>'
+            f'MDD {_esc(_num(mark.get("max_drawdown", 0)*100, "%"))} ｜ 持仓：{_esc(positions)}'
+        ))
+    if recap:
+        lines.extend(['盘前监管与龙虎榜复盘摘要', *recap])
+    recap_html = _compact_warning(artifact) if artifact else ''
+    header = _compact_header('18:10', trade_date, len(by_name_marks), '多策略推导线与仓位')
+    footer = '<div style="color:#9ca3af;font-size:12px;padding-top:6px;border-top:1px solid #eef2f7">只读影子验证，不构成交易指令</div>'
+    return _message(subject, lines, recipients, _compact_page(header + _eod_macro_card(macro_record) + recap_html + ''.join(cards) + footer))
 
 
 class _LocalMailState:

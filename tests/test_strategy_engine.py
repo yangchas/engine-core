@@ -307,12 +307,12 @@ def test_shadow_email_rendering():
     assert all(x in rendered for x in ('今日候补观察（未买入）', '测试公司', '+3.50%', '09:25→09:45', '归一化分', '09:45成交额', '昨日基因', '板块池', '精选 Top5', '创业板 0只'))
     mark = {'nav': 1.02, 'max_drawdown': .03, 'cash': 900, 'equity': 1020, 'positions': decision['positions']}
     msg = build_eod_shadow_email('2026-01-12', {n: mark for n in names}, recipients=['412826313@qq.com'])
-    assert str(msg['Subject']) == '[影子策略 18:10复盘] 2026-01-12 | b1_low_pos20 NAV=1.0200 (+2.00%)'
+    assert str(msg['Subject']) == '盘后复盘 01-12 | 牛市低位 NAV=1.0200 (+2.00%)'
     body = msg.get_body(preferencelist=('plain',)).get_content()
     assert all(x in body for x in ('MDD%=3.00', '持仓市值=120.00', '600001', *names))
     mark['stock_names'] = {'600001': '测试公司'}
     rendered = build_eod_shadow_email('2026-01-12', {n: mark for n in names}, recipients=['412826313@qq.com']).get_body(preferencelist=('html',)).get_content()
-    assert '<pre>' not in rendered and all(x in rendered for x in ('<table', '最大回撤 MDD%', '持仓市值', '测试公司'))
+    assert '<pre>' not in rendered and '<table' not in rendered and all(x in rendered for x in ('最大回撤 MDD%', '持仓市值', '测试公司'))
     with pytest.raises(ValueError, match='recipient'):
         build_eod_shadow_email('2026-01-12', {n: mark for n in names}, recipients=['other@example.com'])
 
