@@ -112,7 +112,7 @@ def load_preopen_market_history(trade_date, td_config, *, prev_date=None, query_
     query = query_fn or _query
     rows = query('SELECT symbol, period_start_date, period_end_date, first_request_date '
                  'FROM stock_market_history_2026.key_monitoring_period_v1', td_config)
-    active, newly = set(), set()
+    active, newly, monitoring_windows = set(), set(), {}
     for row in rows:
         symbol = row['symbol']
         start, end, first = (row.get(k) for k in ('period_start_date', 'period_end_date', 'first_request_date'))
@@ -122,6 +122,7 @@ def load_preopen_market_history(trade_date, td_config, *, prev_date=None, query_
         if first < day or (not strict_historical_pit and first == day):
             if start <= day <= end:
                 active.add(str(symbol))
+                monitoring_windows[str(symbol)] = f"{start:%m-%d}~{end:%m-%d}"
             if start == prev:
                 newly.add(str(symbol))
     next_day = prev + timedelta(days=1)
@@ -157,6 +158,8 @@ def load_preopen_market_history(trade_date, td_config, *, prev_date=None, query_
             'active_monitoring_symbols': sorted(active), 'active_monitoring_count': len(active),
             'newly_monitored_symbols': sorted(newly),
             'regulatory_regime': 'HIGH_PRESSURE' if len(active) >= 3 or newly or deviation['high_board_crowd_alert'] is True else 'NORMAL',
+            'monitoring_windows': monitoring_windows,
+            'sev_pos_trigger_times': {sym: monitoring_windows.get(sym, prev.strftime('%m-%d')) for sym in deviation['sev_pos_trigger_symbols']},
             **deviation, 'dt_seat_tags': tags, 'dragon_tiger_prev_count': count, 'status': 'ready' if count > 0 and deviation['prev_daily_kline_count'] >= 3000 else 'degraded'}
 
 

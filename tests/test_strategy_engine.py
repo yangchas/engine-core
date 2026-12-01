@@ -656,6 +656,8 @@ def test_preopen_market_history_pit():
         return load_preopen_market_history('2026-11-27', 'cfg', prev_date='2026-11-26', query_fn=query, **kwargs)
     result = load()
     assert result['active_monitoring_symbols'] == ['a', 'b', 'c', 'future']
+    assert result['monitoring_windows']['a'] == '11-20~12-01'
+    assert 'later' not in result['monitoring_windows']
     assert load(strict_historical_pit=True)['active_monitoring_symbols'] == ['a', 'b', 'c']
     assert result['regulatory_regime'] == 'HIGH_PRESSURE' and result['status'] == 'degraded'
     rows[:] = [row('a'), row('future', first='2026-11-27')]
@@ -886,6 +888,7 @@ def test_preopen_deviation_integration_real_fixture(monkeypatch):
     assert result['prev_daily_kline_count'] == len({bar['symbol'] for bar in bars}) >= 3000
     assert seen == ['2026-10-23']
     assert result['sev_pos_trigger_count'] == 3 and result['high_board_crowd_alert'] is True
+    assert result['sev_pos_trigger_times'] == {'300001': '10-23', '302132': '10-23', '689009': '10-23'}
     assert result['regulatory_regime'] == 'HIGH_PRESSURE'
     from engine_core.strategy_engine.mailer import _preopen_summary
     summary = '\n'.join(_preopen_summary(result, {}))
@@ -932,12 +935,12 @@ def test_preopen_and_open_email_brake_alert():
     msg = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT])
     for text in (str(msg['Subject']), msg.get_body(preferencelist=('plain',)).get_content(),
                  msg.get_body(preferencelist=('html',)).get_content()):
-        assert '监管偏离撞线: 4家' in text
+        assert '监管偏离 4家' in text
         assert '刹车片预警' in text
     assert '600001' in msg.get_body(preferencelist=('plain',)).get_content()
     msg = build_v1_open_email('2026-12-01', payload, recipients=[RECIPIENT])
     for part in ('plain', 'html'):
-        assert '【刹车片已生效】' in msg.get_body(preferencelist=(part,)).get_content()
+        assert '刹车片预警' in msg.get_body(preferencelist=(part,)).get_content()
 
 
 def test_preopen_email_brake_no_alert_and_missing_count():
@@ -946,7 +949,7 @@ def test_preopen_email_brake_no_alert_and_missing_count():
         return build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT]).get_body(preferencelist=('plain',)).get_content()
     assert '监管偏离撞线: 0家 -> 无预警' in body({'sev_pos_trigger_count': 0, 'high_board_crowd_alert': False})
     assert '预警状态未知' in body({'sev_pos_trigger_count': 0})
-    assert '监管偏离撞线: 未知' in body({'high_board_crowd_alert': True})
+    assert '监管偏离 未知' in body({'high_board_crowd_alert': True})
     assert '监管偏离撞线' not in body({})
 
 
@@ -956,7 +959,8 @@ def test_live_email_inputs_forward_brake_fields(monkeypatch, tmp_path, enabled):
     from engine_core.strategy_engine import adapters, engine, market_history, resonance
     from engine_core.sentiment_review.adapters import td_reader
     artifact = {'newly_monitored_symbols': ['600001'], 'sev_pos_trigger_count': 4,
-                'sev_pos_trigger_symbols': ['600002'], 'high_board_crowd_alert': True}
+                'sev_pos_trigger_symbols': ['600002'], 'high_board_crowd_alert': True,
+                'sev_pos_trigger_times': {'600002': '11-30'}, 'monitoring_windows': {'600001': '12-01~12-14'}}
     monkeypatch.setattr(td_reader, 'TDReader', lambda **kwargs: object())
     monkeypatch.setattr(adapters, '_bars', lambda *args: {'2026-11-30': {}})
     monkeypatch.setattr(adapters, '_ticks', lambda *args: {'600001': {}})
@@ -973,6 +977,8 @@ def test_live_email_inputs_forward_brake_fields(monkeypatch, tmp_path, enabled):
     opening = adapters.load_live_v1_open_inputs('2026-12-01', 'cfg', tmp_path)
     assert opening['enabled'] is enabled
     assert opening['sev_pos_trigger_count'] == 4 and opening['high_board_crowd_alert'] is True
+    assert opening['sev_pos_trigger_times'] == artifact['sev_pos_trigger_times']
+    assert opening['monitoring_windows'] == artifact['monitoring_windows']
     assert auction['symbol_names']['600002'] == opening['symbol_names']['600002'] == '名称二'
     assert auction['symbol_names']['600001'] == opening['symbol_names']['600001'] == '名称一'
 
@@ -1005,7 +1011,7 @@ def test_c1596_c6_and_v1_cards():
         assert '301316 慧博云通' in body and 'font-size:15px' in body and '<table' not in body
         assert '买入' in body and '退出' in body
     assert '昨温20.0°' in str(c6['Subject']) and str(c6['Subject']) not in c6.get_body(preferencelist=('html',)).get_content()
-    assert '【刹车片已生效】' in v1.get_body(preferencelist=('html',)).get_content()
+    assert '刹车片预警' in v1.get_body(preferencelist=('html',)).get_content()
 
 
 def test_c1597_compact_email_layout():
@@ -1026,3 +1032,35 @@ def test_c1597_compact_email_layout():
                 build_v1_open_email('2026-12-01', {'picks': [pick]}, recipients=[RECIPIENT])):
         content = msg.get_body(preferencelist=('html',)).get_content()
         assert '@media' in content and '002771 真视通' in content and '买入' in content and '退出' in content
+
+
+def test_c1598_brake_time_labels():
+    from engine_core.strategy_engine.mailer import build_auction_preopen_email, build_v1_open_email, RECIPIENT
+    payload = {'prev_date': '2026-11-30', 'sev_pos_trigger_count': 4,
+               'sev_pos_trigger_symbols': ['002771', '600001', '600002'],
+               'symbol_names': {'002771': '真视通', '600001': '名称一', '600002': '名称二'},
+               'sev_pos_trigger_times': {'002771': '12-01~12-14'},
+               'monitoring_windows': {'002771': '12-02~12-15', '600001': '12-01~12-14'},
+               'high_board_crowd_alert': True}
+    for part in ('plain', 'html'):
+        text = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT]).get_body(preferencelist=(part,)).get_content()
+        for expected in ('刹车片预警', '监管偏离 4家', '002771 真视通 12-01~12-14', '600001 名称一 12-01~12-14', '600002 名称二 11-30'):
+            assert expected in text
+        assert '高标退潮' not in text and '高位接力自动缩容' not in text
+        text = build_v1_open_email('2026-12-01', payload, recipients=[RECIPIENT]).get_body(preferencelist=(part,)).get_content()
+        assert '刹车片预警 · 监管偏离 4家 (缩容Top-1)' in text
+
+
+def test_c1598_monitoring_window_precedes_trigger_date(monkeypatch):
+    from engine_core.strategy_engine import market_history
+    monkeypatch.setattr(market_history, '_preopen_deviation', lambda *args: {
+        'sev_pos_trigger_count': 2, 'sev_pos_trigger_symbols': ['002771', '600001'],
+        'high_board_crowd_alert': True, 'prev_daily_kline_count': 3000})
+    def query(sql, config):
+        if 'key_monitoring' in sql:
+            return [{'symbol': '002771', 'period_start_date': '2026-12-01',
+                     'period_end_date': '2026-12-14', 'first_request_date': '2026-11-30'}]
+        return [{'row_count': 1}] if 'count(*)' in sql else []
+    result = market_history.load_preopen_market_history('2026-12-01', 'cfg', prev_date='2026-11-30', query_fn=query)
+    assert result['monitoring_windows'] == {'002771': '12-01~12-14'}
+    assert result['sev_pos_trigger_times'] == {'002771': '12-01~12-14', '600001': '11-30'}

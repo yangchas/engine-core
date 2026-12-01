@@ -129,12 +129,19 @@ def _empty_picks():
     return '<div style="border:1px dashed #cbd5e1;border-radius:6px;padding:6px;margin:5px 0;color:#64748b">📌 无买点 ｜ 策略未触发</div>'
 
 
+def _brake_labels(payload):
+    names = payload.get('symbol_names') or {}
+    times = payload.get('sev_pos_trigger_times') or {}
+    windows = payload.get('monitoring_windows') or {}
+    prev = (payload.get('prev_date') or '')[5:] or '未知'
+    return [f"{symbol} {names.get(symbol) or '未知'} {times.get(symbol) or windows.get(symbol) or prev}"
+            for symbol in payload.get('sev_pos_trigger_symbols') or []]
+
+
 def _compact_warning(payload, warning):
     if payload.get('high_board_crowd_alert') is True:
-        symbols = payload.get('sev_pos_trigger_symbols') or []
-        names = payload.get('symbol_names') or {}
-        pills = ' '.join(f'<span style="display:inline-block;background:#fff;border-radius:10px;padding:1px 6px;margin:2px">{_esc(str(symbol) + " " + str(names.get(symbol, "")))}</span>' for symbol in symbols)
-        return f'<div style="background:#fff1e8;color:#9a3412;border:1px solid #fed7aa;border-radius:6px;padding:6px">⚠️ 刹车片预警 · {_esc(warning)}<br>{pills}<br>🔻 高位竞价接力自动缩容至 Top-1</div>'
+        pills = ' '.join(f'<span style="display:inline-block;background:#fff;border-radius:10px;padding:1px 6px;margin:2px">{_esc(label)}</span>' for label in _brake_labels(payload))
+        return f'<div style="background:#fff1e8;color:#9a3412;border:1px solid #fed7aa;border-radius:6px;padding:6px">{_esc(warning)}{("<br>" + pills) if pills else ""}</div>'
     state = '无预警' if payload.get('high_board_crowd_alert') is False else '预警状态未知'
     return f'<div style="background:#f0fdf4;color:#166534;border:1px solid #dcfce7;border-radius:6px;padding:6px">监管状态 · {_esc(state)}</div>'
 
@@ -150,7 +157,7 @@ def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix='[
         name = f"{p['symbol']} {p.get('name') or '未知'}"
         lines.extend([name + ' ' + detail, instruction])
         cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(name)}</strong><br>{_esc(detail)}<br>{_esc(instruction)}'))
-    return _message(subject, lines, recipients, _compact_page(_compact_header('09:26', trade_date, len(picks), f'🌡️ 昨温{_num(payload.get("prev_eod_temp"), "°", digits=1)}') + (_compact_warning(payload, '高位接力自动缩容至 Top-1') if payload.get('high_board_crowd_alert') is True else '') + (''.join(cards) or _empty_picks())))
+    return _message(subject, lines, recipients, _compact_page(_compact_header('09:26', trade_date, len(picks), f'🌡️ 昨温{_num(payload.get("prev_eod_temp"), "°", digits=1)}') + (_compact_warning(payload, f"⚠️ 刹车片预警 · 监管偏离 {payload.get('sev_pos_trigger_count') if payload.get('sev_pos_trigger_count') is not None else '未知'}家") if payload.get('high_board_crowd_alert') is True else '') + (''.join(cards) or _empty_picks())))
 
 
 def build_auction_preopen_email(trade_date, payload, *, recipients, subject_prefix='[竞价 09:26]'):
@@ -167,8 +174,8 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
         count_text = f'{count}家' if count is not None else '未知'
         warning = f'监管偏离撞线: {count_text}'
         if alert:
-            warning = f"【刹车片预警】{warning} [{_named_symbols(payload, 'sev_pos_trigger_symbols')}] -> 高标退潮预警（高位接力自动缩容至 Top-1）"
-            subject += f' | 高压预警 【刹车片预警】监管偏离撞线: {count_text}'
+            warning = f"⚠️ 刹车片预警 · 监管偏离 {count_text}"
+            subject += f" | {warning}"
         elif payload.get('high_board_crowd_alert') is False:
             warning += ' -> 无预警'
         else:
@@ -179,6 +186,8 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
     risk = _esc(meta)
     if warning:
         lines.append(warning)
+        if alert:
+            lines.extend(_brake_labels(payload))
         risk += f'<br><strong style="color:#b91c1c">{_esc(warning)}</strong>'
     cards, scans = [], []
     for strategy in strategies:
@@ -215,7 +224,8 @@ def build_v1_open_email(trade_date, payload, *, recipients, subject_prefix='[V1 
     brief = '/'.join(f"{p['symbol']}{p.get('name', '')}" for p in picks[:3])
     subject = f"{subject_prefix} {trade_date} " + (f'触发{len(picks)}只 | {brief}' if picks else '无买点(0只)')
     instruction = '高位竞价开盘2分续强：09:32:05 卖一挂单等权买入，次日 09:31:30 退出。'
-    warning = '【刹车片已生效】昨日监管撞线>=3家，高位接力已自动缩容至Top-1' if payload.get('high_board_crowd_alert') is True else ''
+    count = payload.get('sev_pos_trigger_count')
+    warning = f"⚠️ 刹车片预警 · 监管偏离 {count if count is not None else '未知'}家 (缩容Top-1)" if payload.get('high_board_crowd_alert') is True else ''
     lines = [subject, warning, instruction]
     cards = []
     for p in picks:
