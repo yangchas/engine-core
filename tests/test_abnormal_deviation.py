@@ -45,3 +45,8 @@ def test_crowd_alert_and_proxy():
     assert result['11']['high_board_crowd_alert'] is True
     assert compute_abnormal_deviation_series(data)['11']['benchmark_mode'] == 'board_ew_proxy'
     assert build_board_ew_proxy_index(data)['main']['02'] == pytest.approx(100 * (1.1+1.1+0)/3 + 100)
+
+
+def test_growth_full_prefix_ranges():
+    assert board_rule_for_symbol('302132').board == 'growth'
+    assert board_rule_for_symbol('689009').board == 'growth'

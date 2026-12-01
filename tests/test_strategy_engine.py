@@ -859,3 +859,33 @@ def test_solo_upper_shadow_breakout_selector():
     assert res.picks[0][0] == '600549'
     assert res.picks[0][1] == 4.5
 
+
+
+def test_preopen_deviation_integration_real_fixture(monkeypatch):
+    import gzip
+    import json
+    from pathlib import Path
+    from engine_core.sentiment_review.factors import abnormal_deviation
+    from engine_core.strategy_engine.market_history import load_preopen_market_history
+    fixture = Path('tests/fixtures/real/core_artifacts/c522/daily_kline/2026-10-23/formal/rows.jsonl.gz')
+    with gzip.open(fixture, 'rt') as stream:
+        bar = json.loads(next(stream))
+    seen = []
+    def query(sql, config):
+        if 'daily_kline' in sql:
+            assert "2026-10-24" in sql
+            return [dict(bar, ts='2026-10-23 00:00:00'), dict(bar, ts='2026-10-24 00:00:00')]
+        if 'count(*)' in sql:
+            return [{'row_count': 1}]
+        return []
+    def compute(bars):
+        seen.extend(bars)
+        return {'2026-10-23': {'sev_pos_trigger_count': 3, 'sev_pos_trigger_symbols': ['300001', '302132', '689009'], 'high_board_crowd_alert': True, 'benchmark_mode': 'board_ew_proxy'}}
+    monkeypatch.setattr(abnormal_deviation, 'compute_abnormal_deviation_series', compute)
+    result = load_preopen_market_history('2026-10-26', 'cfg', prev_date='2026-10-23', query_fn=query)
+    assert seen == ['2026-10-23']
+    assert result['sev_pos_trigger_count'] == 3 and result['high_board_crowd_alert'] is True
+    assert result['regulatory_regime'] == 'HIGH_PRESSURE'
+    from engine_core.strategy_engine.mailer import _preopen_summary
+    summary = '\n'.join(_preopen_summary(result, {}))
+    assert '3家' in summary and '302132' in summary and '高标退潮预警' in summary

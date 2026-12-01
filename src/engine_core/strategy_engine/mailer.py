@@ -178,6 +178,11 @@ def _preopen_summary(artifact, records):
     if not isinstance(artifact, dict):
         return []
     lines = [f"监管={artifact.get('regulatory_regime', '未知')} | 重点监控={artifact.get('active_monitoring_count', '未知')} | 新增={', '.join(artifact.get('newly_monitored_symbols') or []) or '无'}"]
+    if 'sev_pos_trigger_count' in artifact:
+        alert = artifact.get('high_board_crowd_alert')
+        status = '高标退潮预警' if alert is True else '无预警' if alert is False else '预警状态未知'
+        names = ', '.join(artifact.get('sev_pos_trigger_symbols') or []) or '无'
+        lines.append(f"监管偏离撞线: {artifact['sev_pos_trigger_count']}家 [{names}] -> {status}")
     symbols = set()
     for record in records.values():
         symbols.update(p.get('symbol') for p in record.get('positions', []))
