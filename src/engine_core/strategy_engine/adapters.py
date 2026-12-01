@@ -515,6 +515,8 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
         'newly_monitored_symbols': (artifact or {}).get('newly_monitored_symbols') or [],
         'sev_pos_trigger_count': (artifact or {}).get('sev_pos_trigger_count'),
         'sev_pos_trigger_symbols': (artifact or {}).get('sev_pos_trigger_symbols') or [],
+        'sev_pos_trigger_times': (artifact or {}).get('sev_pos_trigger_times') or {},
+        'monitoring_windows': (artifact or {}).get('monitoring_windows') or {},
         'high_board_crowd_alert': (artifact or {}).get('high_board_crowd_alert'),
         'strategies': strategies,
         'total_picks': total_picks,
@@ -559,7 +561,9 @@ def load_live_v1_open_inputs(trade_date, td_config, shadow_dir, stock_static_pat
     )
     specs = [s for s in resolve_strategy_specs(root / 'strategies.json') if s.name == 'v1_h3_cont_2m']
     alert_fields = {**_regulatory_names(artifact, names), 'high_board_crowd_alert': (artifact or {}).get('high_board_crowd_alert'),
-                    'sev_pos_trigger_count': (artifact or {}).get('sev_pos_trigger_count')}
+                    'sev_pos_trigger_count': (artifact or {}).get('sev_pos_trigger_count'),
+                    'sev_pos_trigger_times': (artifact or {}).get('sev_pos_trigger_times') or {},
+                    'monitoring_windows': (artifact or {}).get('monitoring_windows') or {}}
     if not specs:
         return {'trade_date': trade_date, 'enabled': False, 'picks': [], 'total_picks': 0, **alert_fields}
     spec = specs[0]
