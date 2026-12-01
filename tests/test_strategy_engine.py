@@ -933,15 +933,15 @@ def test_preopen_and_open_email_brake_alert():
     payload = {'prev_eod_temp': 30, 'sev_pos_trigger_count': 4,
                'sev_pos_trigger_symbols': ['600001', '600002'], 'high_board_crowd_alert': True}
     msg = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT])
-    assert str(msg['Subject']) == '竞价无买点 | 监管4家'
+    assert str(msg['Subject']) == '竞价无买点'
     for text in (msg.get_body(preferencelist=('plain',)).get_content(),
                  msg.get_body(preferencelist=('html',)).get_content()):
-        assert '监管偏离 4家' in text
-        assert '刹车片预警' in text
+        assert '偏离撞线 4家（本地测算）' in text
+        assert '刹车片' in text
     assert '600001' in msg.get_body(preferencelist=('plain',)).get_content()
     msg = build_v1_open_email('2026-12-01', payload, recipients=[RECIPIENT])
     for part in ('plain', 'html'):
-        assert '刹车片预警' in msg.get_body(preferencelist=(part,)).get_content()
+        assert '刹车片' in msg.get_body(preferencelist=(part,)).get_content()
 
 
 def test_preopen_email_brake_no_alert_and_missing_count():
@@ -950,7 +950,7 @@ def test_preopen_email_brake_no_alert_and_missing_count():
         return build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT]).get_body(preferencelist=('plain',)).get_content()
     assert '监管' not in body({'sev_pos_trigger_count': 0, 'high_board_crowd_alert': False})
     assert '监管' not in body({'sev_pos_trigger_count': 0})
-    assert '监管偏离 未知' in body({'high_board_crowd_alert': True})
+    assert '偏离撞线 未知' in body({'high_board_crowd_alert': True})
     assert '监管偏离撞线' not in body({})
 
 
@@ -961,12 +961,13 @@ def test_live_email_inputs_forward_brake_fields(monkeypatch, tmp_path, enabled):
     from engine_core.sentiment_review.adapters import td_reader
     artifact = {'newly_monitored_symbols': ['600001'], 'sev_pos_trigger_count': 4,
                 'sev_pos_trigger_symbols': ['600002'], 'high_board_crowd_alert': True,
-                'sev_pos_trigger_times': {'600002': '11-30'}, 'monitoring_windows': {'600001': '12-01~12-14'}}
+                'sev_pos_trigger_times': {'600002': '11-30'}, 'monitoring_windows': {'600001': '12-01~12-14'},
+                'near_severe_symbols': ['600003'], 'near_severe_rooms': {'600003': 8.5}}
     monkeypatch.setattr(td_reader, 'TDReader', lambda **kwargs: object())
     monkeypatch.setattr(adapters, '_bars', lambda *args: {'2026-11-30': {}})
     monkeypatch.setattr(adapters, '_ticks', lambda *args: {'600001': {}})
     monkeypatch.setattr(adapters, '_ticks_after', lambda *args: {})
-    monkeypatch.setattr(adapters, '_read_names', lambda *args: {'600001': '名称一', '600002': '名称二'})
+    monkeypatch.setattr(adapters, '_read_names', lambda *args: {'600001': '名称一', '600002': '名称二', '600003': '名称三'})
     monkeypatch.setattr(adapters, '_auction_candidates', lambda *args: [])
     monkeypatch.setattr(resonance, 'build_resonance_candidates', lambda *args, **kwargs: [])
     monkeypatch.setattr(market_history, 'read_preopen_market_history_artifact', lambda *args: artifact)
@@ -980,6 +981,9 @@ def test_live_email_inputs_forward_brake_fields(monkeypatch, tmp_path, enabled):
     assert opening['sev_pos_trigger_count'] == 4 and opening['high_board_crowd_alert'] is True
     assert opening['sev_pos_trigger_times'] == artifact['sev_pos_trigger_times']
     assert opening['monitoring_windows'] == artifact['monitoring_windows']
+    assert opening['near_severe_symbols'] == auction['near_severe_symbols'] == ['600003']
+    assert opening['near_severe_rooms'] == auction['near_severe_rooms'] == {'600003': 8.5}
+    assert opening['symbol_names']['600003'] == auction['symbol_names']['600003'] == '名称三'
     assert auction['symbol_names']['600002'] == opening['symbol_names']['600002'] == '名称二'
     assert auction['symbol_names']['600001'] == opening['symbol_names']['600001'] == '名称一'
 
@@ -993,7 +997,7 @@ def test_c1596_mobile_cards_and_named_regulatory_symbols():
                'price25': 10, 'p25': 2, 'amt25_yuan': 10000}]}]}
     msg = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT])
     body = msg.get_body(preferencelist=('html',)).get_content()
-    assert str(msg['Subject']) == '冰点: 慧博 | 监管1家'
+    assert str(msg['Subject']) == '冰点: 慧博'
     assert str(msg['Subject']) not in body
     assert '002771 真视通' in body
     assert '002771 真视通' in '\n'.join(_preopen_summary(payload, {}))
@@ -1012,7 +1016,7 @@ def test_c1596_c6_and_v1_cards():
         assert '301316 慧博云通' in body and 'font-size:15px' in body and '<table' not in body
         assert '买入' in body and '退出' in body
     assert str(c6['Subject']) == '冰点: 慧博' and str(c6['Subject']) not in c6.get_body(preferencelist=('html',)).get_content()
-    assert '刹车片预警' in v1.get_body(preferencelist=('html',)).get_content()
+    assert '刹车片' in v1.get_body(preferencelist=('html',)).get_content()
 
 
 def test_c1597_compact_email_layout():
@@ -1024,7 +1028,7 @@ def test_c1597_compact_email_layout():
                'symbol_names': {'002771': '真视通'}, 'strategies': [
                    {'name': 'c6_300_ice_pos20_top5', 'status': 'buy', 'reason': '低位', 'picks': [pick]}]}
     body = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT]).get_body(preferencelist=('html',)).get_content()
-    for expected in ('@media', 'display:flex', '冰点门控: 已激活', '刹车片预警', '002771 真视通', '冰点20cm大跌抄底', '触发1只', '09:30-09:32'):
+    for expected in ('@media', 'display:flex', '冰点门控: 已激活', '刹车片', '002771 真视通', '冰点20cm大跌抄底', '触发1只', '09:30-09:32'):
         assert expected in body
     assert 'sender-info' not in body and RECIPIENT not in body
     empty = build_auction_preopen_email('2026-12-01', {}, recipients=[RECIPIENT]).get_body(preferencelist=('html',)).get_content()
@@ -1037,19 +1041,17 @@ def test_c1597_compact_email_layout():
 
 def test_c1598_brake_time_labels():
     from engine_core.strategy_engine.mailer import build_auction_preopen_email, build_v1_open_email, RECIPIENT
-    payload = {'prev_date': '2026-11-30', 'sev_pos_trigger_count': 4,
-               'sev_pos_trigger_symbols': ['002771', '600001', '600002'],
-               'symbol_names': {'002771': '真视通', '600001': '名称一', '600002': '名称二'},
-               'sev_pos_trigger_times': {'002771': '12-01~12-14'},
-               'monitoring_windows': {'002771': '12-02~12-15', '600001': '12-01~12-14'},
-               'high_board_crowd_alert': True}
-    for part in ('plain', 'html'):
-        text = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT]).get_body(preferencelist=(part,)).get_content()
-        for expected in ('刹车片预警', '监管偏离 4家', '002771 真视通 12-01~12-14', '600001 名称一 12-01~12-14', '600002 名称二 11-30'):
-            assert expected in text
-        assert '高标退潮' not in text and '高位接力自动缩容' not in text
-        text = build_v1_open_email('2026-12-01', payload, recipients=[RECIPIENT]).get_body(preferencelist=(part,)).get_content()
-        assert '刹车片预警 · 监管偏离 4家 (缩容Top-1)' in text
+    payload = {'active_monitoring_count': 1, 'active_monitoring_symbols': ['002771'],
+               'sev_pos_trigger_count': 1, 'sev_pos_trigger_symbols': ['002771'],
+               'symbol_names': {'002771': '真视通'}, 'sev_pos_trigger_times': {'002771': '11-30'},
+               'monitoring_windows': {'002771': '12-01~12-14'}, 'high_board_crowd_alert': True}
+    for builder in (build_auction_preopen_email, build_v1_open_email):
+        for part in ('plain', 'html'):
+            text = builder('2026-12-01', payload, recipients=[RECIPIENT]).get_body(preferencelist=(part,)).get_content()
+            assert '真监管 · 重点监控 1只' in text
+            assert '002771 真视通 12-01~12-14' in text
+            assert '偏离撞线 1家（本地测算）' in text
+            assert '002771 真视通 11-30' in text
 
 
 def test_c1598_monitoring_window_precedes_trigger_date(monkeypatch):
@@ -1064,7 +1066,7 @@ def test_c1598_monitoring_window_precedes_trigger_date(monkeypatch):
         return [{'row_count': 1}] if 'count(*)' in sql else []
     result = market_history.load_preopen_market_history('2026-12-01', 'cfg', prev_date='2026-11-30', query_fn=query)
     assert result['monitoring_windows'] == {'002771': '12-01~12-14'}
-    assert result['sev_pos_trigger_times'] == {'002771': '12-01~12-14', '600001': '11-30'}
+    assert result['sev_pos_trigger_times'] == {'002771': '11-30', '600001': '11-30'}
 
 
 def test_c1599_short_subjects_and_preopen_gate():
@@ -1079,5 +1081,18 @@ def test_c1599_short_subjects_and_preopen_gate():
     html = msg.get_body(preferencelist=('html',)).get_content()
     assert '冰点门控: 未触发 (非冰点)' in html and '昨收温度 ·' not in html and '监管状态' not in html
     msg = build_c6_preopen_email('2026-12-01', {'candidates': picks, 'is_ice': True, 'high_board_crowd_alert': True, 'sev_pos_trigger_count': 4}, recipients=[RECIPIENT])
-    assert str(msg['Subject']) == '冰点: 慧博/拓斯 | 监管4家'
+    assert str(msg['Subject']) == '冰点: 慧博/拓斯'
     assert '冰点门控: 已激活' in msg.get_body(preferencelist=('html',)).get_content()
+
+
+def test_c1601_near_severe_and_empty_render():
+    from engine_core.strategy_engine.mailer import build_auction_preopen_email, RECIPIENT
+    payload = {'near_severe_symbols': ['002771'], 'near_severe_rooms': {'002771': 8.5},
+               'symbol_names': {'002771': '真视通'}}
+    msg = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT])
+    body = msg.get_body(preferencelist=('html',)).get_content()
+    assert '临近冲线: 002771 真视通(余+8.5%)' in body
+    assert '真监管 ·' not in body and '偏离撞线' not in body
+    assert '无买点 ｜ 策略未触发' in body
+    empty = build_auction_preopen_email('2026-12-01', {}, recipients=[RECIPIENT]).get_body(preferencelist=('html',)).get_content()
+    assert 'core-block' not in empty and '监管' not in str(build_auction_preopen_email('2026-12-01', {}, recipients=[RECIPIENT])['Subject'])

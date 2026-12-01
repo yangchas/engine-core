@@ -37,26 +37,22 @@ _SHORT_NAMES = {
 
 
 def _alert(payload):
-    count = payload.get('active_monitoring_count')
+    count = payload.get('sev_pos_trigger_count')
     return payload.get('high_board_crowd_alert') is True or (isinstance(count, (int, float)) and count > 0)
 
 
 def _warning_text(payload):
     count = payload.get('sev_pos_trigger_count')
-    if count is None:
-        count = payload.get('active_monitoring_count')
-    return f"⚠️ 刹车片预警 · 监管偏离 {count if count is not None else '未知'}家"
+    return f"⚠️ 刹车片 · 偏离撞线 {count if count is not None else '未知'}家（本地测算）"
 
 
 def _subject(groups, empty, payload, prefix=None):
     parts = [f"{_SHORT_NAMES.get(name, name)}: " + '/'.join((p.get('name') or p['symbol'])[:2] if p.get('name') else p['symbol'] for p in picks)
              for name, picks in groups if picks]
     subject = ' | '.join(parts) or empty
-    if _alert(payload):
-        count = payload.get('sev_pos_trigger_count')
-        if count is None:
-            count = payload.get('active_monitoring_count')
-        subject += f" | 监管{count if count is not None else '未知'}家"
+    count = payload.get('active_monitoring_count')
+    if isinstance(count, (int, float)) and count > 0:
+        subject += f' | 监管{count}家'
     return f'{prefix} {subject}' if prefix else subject
 
 
@@ -149,13 +145,13 @@ def _compact_page(content):
     return ('<!doctype html><html><head><style>@media only screen and (max-width:480px){'
             '.compact-col{width:100% !important;flex-basis:100% !important}}</style></head>'
             '<body style="margin:0;background:#f3f4f6;color:#1f2937;font-family:sans-serif;font-size:15px;line-height:1.35">'
-            '<div style="max-width:600px;margin:0 auto;padding:6px"><div style="background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:8px">'
+            '<div style="max-width:600px;margin:0 auto;padding:6px"><div style="background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:8px;box-shadow:0 2px 10px rgba(0,0,0,.08)">'
             + content + '</div></div></body></html>')
 
 
 def _compact_header(clock, trade_date, count, extra=''):
     result = f'触发{count}只' if count else '无买点'
-    return (f'<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;border-bottom:1px solid #e5e7eb;padding:2px 0 6px">'
+    return (f'<div class="meta-row" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;border-bottom:1px solid #e5e7eb;padding:2px 0 6px">'
             f'<strong>📋 {_esc(clock)} · {_esc(trade_date[5:])}</strong> {_esc(extra)} '
             f'<strong style="color:#b91c1c">{_esc(result)}</strong></div>')
 
@@ -171,18 +167,48 @@ def _empty_picks():
 def _brake_labels(payload):
     names = payload.get('symbol_names') or {}
     times = payload.get('sev_pos_trigger_times') or {}
+    return [f"{symbol} {names.get(symbol) or '未知'} {times.get(symbol) or '未知'}"
+            for symbol in payload.get('sev_pos_trigger_symbols') or []]
+
+
+def _risk_lines(payload):
+    names = payload.get('symbol_names') or {}
     windows = payload.get('monitoring_windows') or {}
-    prev = (payload.get('prev_date') or '')[5:] or '未知'
-    return [f"{symbol} {names.get(symbol) or '未知'} {times.get(symbol) or windows.get(symbol) or prev}"
-            for symbol in payload.get('sev_pos_trigger_symbols') or payload.get('active_monitoring_symbols') or []]
-
-
-def _compact_warning(payload, warning):
+    lines = []
+    count = payload.get('active_monitoring_count')
+    if isinstance(count, (int, float)) and count > 0:
+        lines.append(f'🏛️ 真监管 · 重点监控 {count}只')
+        lines.extend(f"{s} {names.get(s) or '未知'} {windows.get(s) or '未知'}" for s in payload.get('active_monitoring_symbols') or [])
     if _alert(payload):
-        pills = ' '.join(f'<span style="display:inline-block;background:#fff;border-radius:10px;padding:1px 6px;margin:2px">{_esc(label)}</span>' for label in _brake_labels(payload))
-        return f'<div style="background:#fff1e8;color:#9a3412;border:1px solid #fed7aa;border-radius:6px;padding:6px">{_esc(warning)}{("<br>" + pills) if pills else ""}</div>'
-    state = '无预警' if payload.get('high_board_crowd_alert') is False else '预警状态未知'
-    return f'<div style="background:#f0fdf4;color:#166534;border:1px solid #dcfce7;border-radius:6px;padding:6px">监管状态 · {_esc(state)}</div>'
+        lines.extend([_warning_text(payload), *_brake_labels(payload)])
+    rooms = payload.get('near_severe_rooms') or {}
+    near = [f"{s} {names.get(s) or '未知'}(余{_num(rooms.get(s), '%', True, 1)})" for s in payload.get('near_severe_symbols') or []]
+    if near:
+        lines.append('临近冲线: ' + '、'.join(near))
+    return lines
+
+
+def _compact_warning(payload, warning=None):
+    names = payload.get('symbol_names') or {}
+    windows = payload.get('monitoring_windows') or {}
+    count = payload.get('active_monitoring_count')
+    blocks = []
+    def pills(labels):
+        return ' '.join(f'<span style="display:inline-block;background:#fff;border-radius:10px;padding:1px 6px;margin:2px">{_esc(label)}</span>' for label in labels)
+    if isinstance(count, (int, float)) and count > 0:
+        labels = [f"{s} {names.get(s) or '未知'} {windows.get(s) or '未知'}" for s in payload.get('active_monitoring_symbols') or []]
+        blocks.append(f'<div class="core-block" style="background:#fdf2f8;color:#831843;border:1px solid #fbcfe8;border-radius:6px;padding:6px">🏛️ 真监管 · 重点监控 {_esc(count)}只<br>{pills(labels)}</div>')
+    if _alert(payload) or payload.get('near_severe_symbols'):
+        title = _warning_text(payload) if _alert(payload) else '⚠️ 本地偏离风险'
+        rooms = payload.get('near_severe_rooms') or {}
+        near = [f"{s} {names.get(s) or '未知'}(余{_num(rooms.get(s), '%', True, 1)})" for s in payload.get('near_severe_symbols') or []]
+        blocks.append(f'<div class="core-block" style="background:#fff1e8;color:#9a3412;border:1px solid #fed7aa;border-radius:6px;padding:6px">{_esc(title)}<br>{pills(_brake_labels(payload))}' + (f'<div>{_esc("临近冲线: " + "、".join(near))}</div>' if near else '') + '</div>')
+    return ''.join(blocks)
+
+def _single_scan(name, picks):
+    status = 'buy' if picks else 'empty'
+    return f'<div>策略扫描状态</div><div class="strategy-grid" style="display:flex;flex-wrap:wrap;gap:4px"><div class="compact-col" style="width:48%">{_esc(name)} {_badge(status)}</div></div>'
+
 
 def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix=None):
     picks = payload['candidates']
@@ -190,17 +216,16 @@ def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix=No
     instruction = '09:30:05 卖一挂单等权买入（50%资金袖），次日 09:45 卖一退出；若一字涨停买不到直接放弃、不替补'
     cards = []
     lines = [subject, _ice_gate(payload)]
-    if _alert(payload):
-        lines.extend([_warning_text(payload), *_brake_labels(payload)])
+    lines.extend(_risk_lines(payload))
     for p in picks:
         detail = (f"pos20 {_num(p.get('pos20_prev'))} | 昨跌% {_num(p.get('prev_pct_chg'), signed=True)} | "
                   f"09:25价 {_num(p.get('price25'))} / 涨幅 {_num(p.get('p25'), '%', True)} / 竞价额 {_wan(p.get('amt25_yuan'))}")
         name = f"{p['symbol']} {p.get('name') or '未知'}"
         lines.extend([name + ' ' + detail, instruction])
-        cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(name)}</strong><br>{_esc(detail)}<br>{_esc(instruction)}'))
+        cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(name)}</strong> {_badge('冰点')}<br>{_esc(detail)}<br>买入原因：冰点低位；{_esc(instruction)}'))
     body = _compact_header('09:26', trade_date, len(picks), _ice_gate(payload))
-    body += _compact_warning(payload, _warning_text(payload)) if _alert(payload) else ''
-    return _message(subject, lines, recipients, _compact_page(body + (''.join(cards) or _empty_picks())))
+    body += _compact_warning(payload)
+    return _message(subject, lines, recipients, _compact_page(body + (''.join(cards) or _empty_picks()) + _single_scan('冰点', picks)))
 
 
 def build_auction_preopen_email(trade_date, payload, *, recipients, subject_prefix=None):
@@ -210,8 +235,7 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
     subject = _subject([(s['name'], s.get('picks') or []) for s in strategies], '竞价无买点', payload, subject_prefix)
     warning = _warning_text(payload) if _alert(payload) else None
     lines = [subject, _ice_gate(payload)]
-    if warning:
-        lines.extend([warning, *_brake_labels(payload)])
+    lines.extend(_risk_lines(payload))
     cards, scans = [], []
     for strategy in strategies:
         cname = _display_name(strategy['name'])
@@ -230,9 +254,9 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
     note = '高位竞价开盘2分续强需等待 09:30-09:32 动量确认，09:32 单独发送。'
     lines.append(note)
     header = _compact_header('09:26', trade_date, total, _ice_gate(payload))
-    risk_cards = _compact_warning(payload, warning) if warning else ''
+    risk_cards = _compact_warning(payload)
     footer = '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;border-top:1px solid #e5e7eb;padding-top:5px;color:#64748b;font-size:12px">⏳ 高位竞价2分续强需等待 · 09:30-09:32 动量确认 · 09:32 单独发送 <span>09:26</span></div>'
-    body = header + risk_cards + (''.join(cards) or _empty_picks()) + '<div style="font-weight:700;margin:5px 0 3px">策略扫描状态</div><div style="display:flex;flex-wrap:wrap;gap:4px">' + ''.join(scans) + '</div>' + footer
+    body = header + risk_cards + (''.join(cards) or _empty_picks()) + '<div style="font-weight:700;margin:5px 0 3px">策略扫描状态</div><div class="strategy-grid" style="display:flex;flex-wrap:wrap;gap:4px">' + ''.join(scans) + '</div>' + footer
     return _message(subject, lines, recipients, _compact_page(body))
 
 
@@ -242,15 +266,15 @@ def build_v1_open_email(trade_date, payload, *, recipients, subject_prefix=None)
     instruction = '高位竞价开盘2分续强：09:32:05 卖一挂单等权买入，次日 09:31:30 退出。'
     count = payload.get('sev_pos_trigger_count')
     warning = _warning_text(payload) + (' (缩容Top-1)' if payload.get('high_board_crowd_alert') is True else '') if _alert(payload) else ''
-    lines = [subject, warning, *(_brake_labels(payload) if warning else []), instruction]
+    lines = [subject, *_risk_lines(payload), instruction]
     cards = []
     for p in picks:
         name = f"{p['symbol']} {p.get('name') or '未知'}"
         detail = f"09:32价 {_num(p.get('price32'))} / 涨幅 {_num(p.get('p32'), '%', True)}；09:25涨幅 {_num(p.get('p25'), '%', True)} / 竞价额 {_wan(p.get('amt25_yuan'))}"
         reason = f"买入原因：开盘2分钟续强 {p.get('tag') or ''}"
         lines.append(f'{name} | {detail} | {reason} | {instruction}')
-        cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(name)}</strong><br>{_esc(detail)}<br>{_esc(reason)}<br>{_esc(instruction)}'))
-    body = _compact_header('09:32', trade_date, len(picks), '开盘抢筹') + (_compact_warning(payload, warning) if warning else '') + (''.join(cards) or _empty_picks())
+        cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(name)}</strong> {_badge('V1')}<br>{_esc(detail)}<br>{_esc(reason)}<br>{_esc(instruction)}'))
+    body = _compact_header('09:32', trade_date, len(picks), '开盘抢筹') + _compact_warning(payload) + (''.join(cards) or _empty_picks()) + _single_scan('V1', picks)
     return _message(subject, lines, recipients, _compact_page(body))
 
 
@@ -363,14 +387,31 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         lines.extend(trade_lines or ['无买卖'])
         compare.append([f"<strong>{_esc(name)}</strong>", _esc(record['regime']['label']), '<br>'.join(_esc(t) for t in compact_trades) or '无', _esc(_wan(execution['cash'])), _esc(positions)])
     preopen_lines = _preopen_summary(raw.get('preopen_market_history'), records)
+    lines.extend(_risk_lines(market_history))
     if preopen_lines: lines.extend(['\n盘前监管与龙虎榜提示', *preopen_lines])
     sources = main.get('source_metadata') or {}
     provenance = '；'.join(f'{k}={sources.get(k, "未知")}' for k in ('membership', 'kaipan', 'stock_names'))
     lines.append('\n数据来源：' + provenance + '；只读影子策略，不构成交易指令。')
     header = _compact_header('09:46', trade_date, sum(len(picks) for _, picks in groups), regime['label'])
+    buy_cards = []
+    scans = []
+    for strategy_name, record in records.items():
+        buys_for_strategy = [t for t in record['execution']['trades'] if t['side'] == 'BUY']
+        short = _SHORT_NAMES.get(strategy_name, STRATEGY_DISPLAY_NAMES.get(strategy_name, strategy_name).split('(')[0])
+        status = 'buy' if buys_for_strategy else 'empty'
+        scans.append(f'<div class="compact-col" style="box-sizing:border-box;flex:1 1 48%;width:48%;padding:3px;background:#f8fafc">{_esc(short)} {_badge(status)}</div>')
+        for trade in buys_for_strategy:
+            symbol = trade['symbol']
+            name = (record.get('stock_names') or {}).get(symbol) or '未知'
+            evidence = next((e for e in record['selection'].get('evidence', []) if e.get('symbol') == symbol), {})
+            detail = f"价格 {_num(trade.get('price'))} / 涨幅 {_num(evidence.get('ret_45'), '%', True)} / 竞价额 {_wan(evidence.get('amt25_yuan'))}"
+            reason = '、'.join(record['regime'].get('reasons') or []) or '策略条件满足'
+            buy_cards.append(_compact_card(f'<strong>{_esc(symbol)} {_esc(name)}</strong> {_badge(short)}<br>{_esc(detail)}<br>买入原因：{_esc(reason)}；退出时钟：未知'))
     markup = _compact_page(
         header
-        + (_section('盘前监管与龙虎榜提示', '<br>'.join(_esc(x) for x in preopen_lines)) if preopen_lines else '')
+        + _compact_warning(market_history)
+        + (''.join(buy_cards) or _empty_picks())
+        + '<div>策略扫描状态</div><div class="strategy-grid" style="display:flex;flex-wrap:wrap;gap:4px">' + ''.join(scans) + '</div>'
         + _section('1. 大盘环境', env_html)
         + _section('2. 板块分析（B1 Top3 + 漏斗）', f'<div>{pills}</div>{funnel_html}')
         + _section('3. 买点触发 · 买入仓位与金额', trigger_line + evidence_table)
