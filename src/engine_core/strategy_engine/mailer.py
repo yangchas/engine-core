@@ -27,6 +27,45 @@ STRATEGY_DISPLAY_NAMES = {
 }
 
 
+_SHORT_NAMES = {
+    'c6_300_ice_pos20_top5': '冰点', 'dt_s3_seat_follow': '龙虎榜',
+    'v1_h3_cont_2m': 'V1', 'sym_3b_res_auc_pos': '3B共生',
+    'sym_succ_auc_pos': '身位卡位', 'solo_shd_break_pos': '独秀突破',
+    'sym_vol_clean_res': '3B缩量', 'b1_low_pos20': '牛市低位',
+    'b1_dual_green': '双模绿灯', 'r2_b1_ice25_s6': '极冰抄底',
+}
+
+
+def _alert(payload):
+    count = payload.get('active_monitoring_count')
+    return payload.get('high_board_crowd_alert') is True or (isinstance(count, (int, float)) and count > 0)
+
+
+def _warning_text(payload):
+    count = payload.get('sev_pos_trigger_count')
+    if count is None:
+        count = payload.get('active_monitoring_count')
+    return f"⚠️ 刹车片预警 · 监管偏离 {count if count is not None else '未知'}家"
+
+
+def _subject(groups, empty, payload, prefix=None):
+    parts = [f"{_SHORT_NAMES.get(name, name)}: " + '/'.join((p.get('name') or p['symbol'])[:2] if p.get('name') else p['symbol'] for p in picks)
+             for name, picks in groups if picks]
+    subject = ' | '.join(parts) or empty
+    if _alert(payload):
+        count = payload.get('sev_pos_trigger_count')
+        if count is None:
+            count = payload.get('active_monitoring_count')
+        subject += f" | 监管{count if count is not None else '未知'}家"
+    return f'{prefix} {subject}' if prefix else subject
+
+
+def _ice_gate(payload):
+    state = payload.get('is_ice')
+    status = '已激活 (<=25°)' if state is True else '未触发 (非冰点)' if state is False else '未知'
+    return f'冰点门控: {status}（昨收温度参考 {_num(payload.get("prev_eod_temp"), "°", digits=1)}）'
+
+
 def _display_name(name):
     cn = STRATEGY_DISPLAY_NAMES.get(name)
     return f'{cn} [{name}]' if cn else name
@@ -135,60 +174,44 @@ def _brake_labels(payload):
     windows = payload.get('monitoring_windows') or {}
     prev = (payload.get('prev_date') or '')[5:] or '未知'
     return [f"{symbol} {names.get(symbol) or '未知'} {times.get(symbol) or windows.get(symbol) or prev}"
-            for symbol in payload.get('sev_pos_trigger_symbols') or []]
+            for symbol in payload.get('sev_pos_trigger_symbols') or payload.get('active_monitoring_symbols') or []]
 
 
 def _compact_warning(payload, warning):
-    if payload.get('high_board_crowd_alert') is True:
+    if _alert(payload):
         pills = ' '.join(f'<span style="display:inline-block;background:#fff;border-radius:10px;padding:1px 6px;margin:2px">{_esc(label)}</span>' for label in _brake_labels(payload))
         return f'<div style="background:#fff1e8;color:#9a3412;border:1px solid #fed7aa;border-radius:6px;padding:6px">{_esc(warning)}{("<br>" + pills) if pills else ""}</div>'
     state = '无预警' if payload.get('high_board_crowd_alert') is False else '预警状态未知'
     return f'<div style="background:#f0fdf4;color:#166534;border:1px solid #dcfce7;border-radius:6px;padding:6px">监管状态 · {_esc(state)}</div>'
 
-def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix='[C6 09:26 冰点实盘信号]'):
+def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix=None):
     picks = payload['candidates']
-    subject = f"{subject_prefix} {trade_date} 昨温{_num(payload.get('prev_eod_temp'), '°', digits=1)} | 选出{len(picks)}只"
+    subject = _subject([('c6_300_ice_pos20_top5', picks)], '冰点无买点', payload, subject_prefix)
     instruction = '09:30:05 卖一挂单等权买入（50%资金袖），次日 09:45 卖一退出；若一字涨停买不到直接放弃、不替补'
     cards = []
-    lines = [subject]
+    lines = [subject, _ice_gate(payload)]
+    if _alert(payload):
+        lines.extend([_warning_text(payload), *_brake_labels(payload)])
     for p in picks:
         detail = (f"pos20 {_num(p.get('pos20_prev'))} | 昨跌% {_num(p.get('prev_pct_chg'), signed=True)} | "
                   f"09:25价 {_num(p.get('price25'))} / 涨幅 {_num(p.get('p25'), '%', True)} / 竞价额 {_wan(p.get('amt25_yuan'))}")
         name = f"{p['symbol']} {p.get('name') or '未知'}"
         lines.extend([name + ' ' + detail, instruction])
         cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(name)}</strong><br>{_esc(detail)}<br>{_esc(instruction)}'))
-    return _message(subject, lines, recipients, _compact_page(_compact_header('09:26', trade_date, len(picks), f'🌡️ 昨温{_num(payload.get("prev_eod_temp"), "°", digits=1)}') + (_compact_warning(payload, f"⚠️ 刹车片预警 · 监管偏离 {payload.get('sev_pos_trigger_count') if payload.get('sev_pos_trigger_count') is not None else '未知'}家") if payload.get('high_board_crowd_alert') is True else '') + (''.join(cards) or _empty_picks())))
+    body = _compact_header('09:26', trade_date, len(picks), _ice_gate(payload))
+    body += _compact_warning(payload, _warning_text(payload)) if _alert(payload) else ''
+    return _message(subject, lines, recipients, _compact_page(body + (''.join(cards) or _empty_picks())))
 
 
-def build_auction_preopen_email(trade_date, payload, *, recipients, subject_prefix='[竞价 09:26]'):
+def build_auction_preopen_email(trade_date, payload, *, recipients, subject_prefix=None):
     total = payload.get('total_picks', 0)
     temp = payload.get('prev_eod_temp')
     strategies = payload.get('strategies') or []
-    first = [f"{p['symbol']}{p.get('name', '')}" for s in strategies for p in s.get('picks', [])][:3]
-    brief = f"买{total}只({'/'.join(first)})" if total else '无买点'
-    subject = f"{subject_prefix} {trade_date[5:]} {brief} | 昨温{_num(temp, '°', digits=1)}"
-    count = payload.get('sev_pos_trigger_count')
-    alert = payload.get('high_board_crowd_alert') is True
-    warning = None
-    if count is not None or alert:
-        count_text = f'{count}家' if count is not None else '未知'
-        warning = f'监管偏离撞线: {count_text}'
-        if alert:
-            warning = f"⚠️ 刹车片预警 · 监管偏离 {count_text}"
-            subject += f" | {warning}"
-        elif payload.get('high_board_crowd_alert') is False:
-            warning += ' -> 无预警'
-        else:
-            warning += ' -> 预警状态未知'
-    ice = '冰点' if payload.get('is_ice') is True else '非冰点' if payload.get('is_ice') is False else '冰点状态未知'
-    meta = f"昨日收盘温度={_num(temp, '°', digits=1)}（{ice}） | 监管={payload.get('regulatory_regime', '未知')} | 重点监控={payload.get('active_monitoring_count', '未知')}只"
-    lines = [subject, meta]
-    risk = _esc(meta)
+    subject = _subject([(s['name'], s.get('picks') or []) for s in strategies], '竞价无买点', payload, subject_prefix)
+    warning = _warning_text(payload) if _alert(payload) else None
+    lines = [subject, _ice_gate(payload)]
     if warning:
-        lines.append(warning)
-        if alert:
-            lines.extend(_brake_labels(payload))
-        risk += f'<br><strong style="color:#b91c1c">{_esc(warning)}</strong>'
+        lines.extend([warning, *_brake_labels(payload)])
     cards, scans = [], []
     for strategy in strategies:
         cname = _display_name(strategy['name'])
@@ -206,27 +229,20 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
             cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(name)}</strong> {_badge(short_name)}<br>{_esc(detail)}<br>{_esc(instruction)}'))
     note = '高位竞价开盘2分续强需等待 09:30-09:32 动量确认，09:32 单独发送。'
     lines.append(note)
-    regime = payload.get('regulatory_regime') or '未知'
-    temp_card = (f'<div style="background:#f8fafc;border:1px solid #e5e7eb;border-radius:6px;padding:6px">'
-                 f'<strong style="font-size:20px">{_esc(_num(temp, "°", digits=1))}</strong> 昨收温度 · {_esc(ice)}<br>'
-                 f'监管 {_esc(regime)} · 监控 {_esc(payload.get("active_monitoring_count", "未知"))}只</div>')
-    risk_cards = (f'<div style="display:flex;flex-wrap:wrap;gap:5px;margin:5px 0">'
-                  f'<div class="compact-col" style="flex:1 1 48%;width:48%">{temp_card}</div>'
-                  f'<div class="compact-col" style="flex:1 1 48%;width:48%">{_compact_warning(payload, warning or "监管偏离撞线: 未知")}</div></div>')
-    header = _compact_header('09:26', trade_date, total, f'🌡️ 昨温{_num(temp, "°", digits=1)} · 监管 {regime}')
+    header = _compact_header('09:26', trade_date, total, _ice_gate(payload))
+    risk_cards = _compact_warning(payload, warning) if warning else ''
     footer = '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;border-top:1px solid #e5e7eb;padding-top:5px;color:#64748b;font-size:12px">⏳ 高位竞价2分续强需等待 · 09:30-09:32 动量确认 · 09:32 单独发送 <span>09:26</span></div>'
     body = header + risk_cards + (''.join(cards) or _empty_picks()) + '<div style="font-weight:700;margin:5px 0 3px">策略扫描状态</div><div style="display:flex;flex-wrap:wrap;gap:4px">' + ''.join(scans) + '</div>' + footer
     return _message(subject, lines, recipients, _compact_page(body))
 
 
-def build_v1_open_email(trade_date, payload, *, recipients, subject_prefix='[V1 09:32 开盘买票]'):
+def build_v1_open_email(trade_date, payload, *, recipients, subject_prefix=None):
     picks = payload.get('picks') or []
-    brief = '/'.join(f"{p['symbol']}{p.get('name', '')}" for p in picks[:3])
-    subject = f"{subject_prefix} {trade_date} " + (f'触发{len(picks)}只 | {brief}' if picks else '无买点(0只)')
+    subject = _subject([('v1_h3_cont_2m', picks)], 'V1无买点', payload, subject_prefix)
     instruction = '高位竞价开盘2分续强：09:32:05 卖一挂单等权买入，次日 09:31:30 退出。'
     count = payload.get('sev_pos_trigger_count')
-    warning = f"⚠️ 刹车片预警 · 监管偏离 {count if count is not None else '未知'}家 (缩容Top-1)" if payload.get('high_board_crowd_alert') is True else ''
-    lines = [subject, warning, instruction]
+    warning = _warning_text(payload) + (' (缩容Top-1)' if payload.get('high_board_crowd_alert') is True else '') if _alert(payload) else ''
+    lines = [subject, warning, *(_brake_labels(payload) if warning else []), instruction]
     cards = []
     for p in picks:
         name = f"{p['symbol']} {p.get('name') or '未知'}"
@@ -272,7 +288,7 @@ def _preopen_summary(artifact, records):
     return lines
 
 
-def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_prefix='[影子策略 09:46]'):
+def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_prefix=None):
     records = _by_name(decisions)
     main = next(iter(records.values()))
     regime, selection = main['regime'], main['selection']
@@ -280,7 +296,9 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     trades = main['execution']['trades']
     buys = sum(t['side'] == 'BUY' for t in trades)
     sells = sum(t['side'] == 'SELL' for t in trades)
-    subject = f"{subject_prefix} {trade_date} {regime['label']} | 买{buys}卖{sells}"
+    groups = [(name, [{'symbol': t['symbol'], 'name': (record.get('stock_names') or {}).get(t['symbol'])} for t in record['execution']['trades'] if t['side'] == 'BUY']) for name, record in records.items()]
+    market_history = raw.get('preopen_market_history') or {}
+    subject = _subject(groups, '早盘无买点', market_history, subject_prefix)
     funnel = selection['funnel_counts']
     keys = ('theme_pool', 'after_universe', 'after_landmine', 'after_buyable', 'after_guardrails', 'selected', 'gem_count')
     labels = ('板块池', '主板/创业板非ST', '剔2板+/炸板', '可买', '护栏', '精选 Top5')
@@ -328,7 +346,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     trigger_line = f'<div style="margin-bottom:5px;color:#374151">{_esc(explain)}</div>'
     if regime['target_exposure'] == 0:
         trigger_line += '<div style="background:#fef2f2;color:#b91c1c;padding:4px 8px;border-radius:4px;margin-bottom:5px">未触发买点，今日空仓观望 · 今日候补观察（未买入）</div>'
-    evidence_table = _table(['#', '标的', '板块/板', '09:25→09:45(加速)', '归一化分', '承接', '09:45成交额', '卖一价', '买入仓位/金额', '昨日基因'], rows) if rows else '<div style="color:#6b7280">暂无通过护栏的候选</div>'
+    evidence_table = ''.join(_compact_card('<br>'.join(f'{_esc(label)}：{cell}' for label, cell in zip(['#', '标的', '板块/板', '09:25→09:45(加速)', '归一化分', '承接', '09:45成交额', '卖一价', '买入仓位/金额', '昨日基因'], row))) for row in rows) if rows else '<div style="color:#6b7280">暂无通过护栏的候选</div>'
     compare = []
     lines = [f'影子策略 {trade_date}', '大盘环境与因子 10：', f"temp45={temp} top100={top} gap={gap} pos20={raw.get('pos20_med')} regime={regime['label']} target_exposure={regime['target_exposure']}", explain, 'B1 Top3 主线板块：' + ', '.join(str(t['theme']) + ' ' + _num(t.get('p45'), '%', True) for t in details), '选股漏斗：' + funnel_text, '漏斗明细：' + ' → '.join(f'{key}={funnel.get(key, "未知")}' for key in keys)]
     if regime['target_exposure'] == 0:
@@ -349,13 +367,14 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     sources = main.get('source_metadata') or {}
     provenance = '；'.join(f'{k}={sources.get(k, "未知")}' for k in ('membership', 'kaipan', 'stock_names'))
     lines.append('\n数据来源：' + provenance + '；只读影子策略，不构成交易指令。')
-    markup = _page(
+    header = _compact_header('09:46', trade_date, sum(len(picks) for _, picks in groups), regime['label'])
+    markup = _compact_page(
         header
         + (_section('盘前监管与龙虎榜提示', '<br>'.join(_esc(x) for x in preopen_lines)) if preopen_lines else '')
         + _section('1. 大盘环境', env_html)
         + _section('2. 板块分析（B1 Top3 + 漏斗）', f'<div>{pills}</div>{funnel_html}')
         + _section('3. 买点触发 · 买入仓位与金额', trigger_line + evidence_table)
-        + _section('4. 持仓与 3 策略对照', _table(['策略', '判定', '今日买卖(金额)', '现金', '当前持仓'], compare))
+        + _section('4. 持仓与 3 策略对照', ''.join(_compact_card('<br>'.join(f'{_esc(label)}：{cell}' for label, cell in zip(['策略', '判定', '今日买卖(金额)', '现金', '当前持仓'], row))) for row in compare))
         + f'<div style="color:#9ca3af;font-size:14px;padding-top:6px;border-top:1px solid #eef2f7">来源：{_esc(provenance)} ｜ 只读影子验证，不构成交易指令</div>'
     )
     return _message(subject, lines, recipients, markup)

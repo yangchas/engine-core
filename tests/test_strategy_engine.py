@@ -293,7 +293,7 @@ def test_shadow_email_rendering():
                 'execution': {'cash': 900, 'trades': [{'side': 'BUY', 'symbol': '600001', 'qty': 10, 'price': 10, 'fee': 1}]},
                 'positions': [{'symbol': '600001', 'qty': 10, 'cost_basis': 10}], 'source_metadata': {'membership': 'as_of', 'kaipan': 'fallback', 'stock_names': 'static'}}
     msg = build_intraday_shadow_email('2026-01-12', {n: decision for n in names}, recipients=['412826313@qq.com'])
-    assert str(msg['Subject']) == '[影子策略 09:46] 2026-01-12 WARM_SOLO | 买1卖0'
+    assert str(msg['Subject']).startswith('牛市低位: 600001')
     body = msg.get_body(preferencelist=('plain',)).get_content()
     assert all(x in body for x in ('temp45=53', 'pos20=40', '芯片', 'after_guardrails=6', '600001', '手续费=1.00', 'membership=as_of', *names))
     assert msg.get_body(preferencelist=('html',)) is not None
@@ -604,7 +604,7 @@ def test_c6_preopen_selection_and_mail(tmp_path, monkeypatch, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result['email_status'] == 'sent' and result['email_receipt']['recipient_count'] == 1
     msg = sent[0]
-    assert str(msg['To']) == '412826313@qq.com' and '选出5只' in str(msg['Subject'])
+    assert str(msg['To']) == '412826313@qq.com' and str(msg['Subject']) == '冰点: 测试/测试/测试/测试/测试'
     for kind in ('plain', 'html'):
         body = msg.get_body(preferencelist=(kind,)).get_content()
         assert '300000' in body and '09:30:05' in body and '不替补' in body
@@ -933,7 +933,8 @@ def test_preopen_and_open_email_brake_alert():
     payload = {'prev_eod_temp': 30, 'sev_pos_trigger_count': 4,
                'sev_pos_trigger_symbols': ['600001', '600002'], 'high_board_crowd_alert': True}
     msg = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT])
-    for text in (str(msg['Subject']), msg.get_body(preferencelist=('plain',)).get_content(),
+    assert str(msg['Subject']) == '竞价无买点 | 监管4家'
+    for text in (msg.get_body(preferencelist=('plain',)).get_content(),
                  msg.get_body(preferencelist=('html',)).get_content()):
         assert '监管偏离 4家' in text
         assert '刹车片预警' in text
@@ -947,8 +948,8 @@ def test_preopen_email_brake_no_alert_and_missing_count():
     from engine_core.strategy_engine.mailer import build_auction_preopen_email, RECIPIENT
     def body(payload):
         return build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT]).get_body(preferencelist=('plain',)).get_content()
-    assert '监管偏离撞线: 0家 -> 无预警' in body({'sev_pos_trigger_count': 0, 'high_board_crowd_alert': False})
-    assert '预警状态未知' in body({'sev_pos_trigger_count': 0})
+    assert '监管' not in body({'sev_pos_trigger_count': 0, 'high_board_crowd_alert': False})
+    assert '监管' not in body({'sev_pos_trigger_count': 0})
     assert '监管偏离 未知' in body({'high_board_crowd_alert': True})
     assert '监管偏离撞线' not in body({})
 
@@ -992,7 +993,7 @@ def test_c1596_mobile_cards_and_named_regulatory_symbols():
                'price25': 10, 'p25': 2, 'amt25_yuan': 10000}]}]}
     msg = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT])
     body = msg.get_body(preferencelist=('html',)).get_content()
-    assert '昨温75.8°' in str(msg['Subject'])
+    assert str(msg['Subject']) == '冰点: 慧博 | 监管1家'
     assert str(msg['Subject']) not in body
     assert '002771 真视通' in body
     assert '002771 真视通' in '\n'.join(_preopen_summary(payload, {}))
@@ -1010,7 +1011,7 @@ def test_c1596_c6_and_v1_cards():
         body = msg.get_body(preferencelist=('html',)).get_content()
         assert '301316 慧博云通' in body and 'font-size:15px' in body and '<table' not in body
         assert '买入' in body and '退出' in body
-    assert '昨温20.0°' in str(c6['Subject']) and str(c6['Subject']) not in c6.get_body(preferencelist=('html',)).get_content()
+    assert str(c6['Subject']) == '冰点: 慧博' and str(c6['Subject']) not in c6.get_body(preferencelist=('html',)).get_content()
     assert '刹车片预警' in v1.get_body(preferencelist=('html',)).get_content()
 
 
@@ -1023,7 +1024,7 @@ def test_c1597_compact_email_layout():
                'symbol_names': {'002771': '真视通'}, 'strategies': [
                    {'name': 'c6_300_ice_pos20_top5', 'status': 'buy', 'reason': '低位', 'picks': [pick]}]}
     body = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT]).get_body(preferencelist=('html',)).get_content()
-    for expected in ('@media', 'display:flex', 'font-size:20px', '刹车片预警', '002771 真视通', '冰点20cm大跌抄底', '触发1只', '09:30-09:32'):
+    for expected in ('@media', 'display:flex', '冰点门控: 已激活', '刹车片预警', '002771 真视通', '冰点20cm大跌抄底', '触发1只', '09:30-09:32'):
         assert expected in body
     assert 'sender-info' not in body and RECIPIENT not in body
     empty = build_auction_preopen_email('2026-12-01', {}, recipients=[RECIPIENT]).get_body(preferencelist=('html',)).get_content()
@@ -1064,3 +1065,19 @@ def test_c1598_monitoring_window_precedes_trigger_date(monkeypatch):
     result = market_history.load_preopen_market_history('2026-12-01', 'cfg', prev_date='2026-11-30', query_fn=query)
     assert result['monitoring_windows'] == {'002771': '12-01~12-14'}
     assert result['sev_pos_trigger_times'] == {'002771': '12-01~12-14', '600001': '11-30'}
+
+
+def test_c1599_short_subjects_and_preopen_gate():
+    from engine_core.strategy_engine.mailer import (RECIPIENT, build_auction_preopen_email,
+        build_c6_preopen_email, build_v1_open_email)
+    picks = [{'symbol': '300001', 'name': '慧博云通'}, {'symbol': '300002', 'name': '拓斯达'}]
+    msg = build_v1_open_email('2026-12-01', {'picks': picks}, recipients=[RECIPIENT])
+    assert str(msg['Subject']) == 'V1: 慧博/拓斯'
+    payload = {'prev_eod_temp': 75.8, 'is_ice': False, 'strategies': [], 'total_picks': 0}
+    msg = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT])
+    assert str(msg['Subject']) == '竞价无买点'
+    html = msg.get_body(preferencelist=('html',)).get_content()
+    assert '冰点门控: 未触发 (非冰点)' in html and '昨收温度 ·' not in html and '监管状态' not in html
+    msg = build_c6_preopen_email('2026-12-01', {'candidates': picks, 'is_ice': True, 'high_board_crowd_alert': True, 'sev_pos_trigger_count': 4}, recipients=[RECIPIENT])
+    assert str(msg['Subject']) == '冰点: 慧博/拓斯 | 监管4家'
+    assert '冰点门控: 已激活' in msg.get_body(preferencelist=('html',)).get_content()
