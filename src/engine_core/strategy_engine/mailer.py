@@ -105,6 +105,39 @@ def _named_symbols(payload, key):
     return ', '.join(f"{s} {names.get(s, '')}".strip() for s in (payload.get(key) or []))
 
 
+
+def _compact_page(content):
+    return ('<!doctype html><html><head><style>@media only screen and (max-width:480px){'
+            '.compact-col{width:100% !important;flex-basis:100% !important}}</style></head>'
+            '<body style="margin:0;background:#f3f4f6;color:#1f2937;font-family:sans-serif;font-size:15px;line-height:1.35">'
+            '<div style="max-width:600px;margin:0 auto;padding:6px"><div style="background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:8px">'
+            + content + '</div></div></body></html>')
+
+
+def _compact_header(clock, trade_date, count, extra=''):
+    result = f'触发{count}只' if count else '无买点'
+    return (f'<div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;border-bottom:1px solid #e5e7eb;padding:2px 0 6px">'
+            f'<strong>📋 {_esc(clock)} · {_esc(trade_date[5:])}</strong> {_esc(extra)} '
+            f'<strong style="color:#b91c1c">{_esc(result)}</strong></div>')
+
+
+def _compact_card(content):
+    return f'<div style="background:#fff7ed;border:1px solid #fed7aa;border-left:3px solid #ea580c;border-radius:6px;padding:6px 8px;margin:5px 0;font-size:15px">{content}</div>'
+
+
+def _empty_picks():
+    return '<div style="border:1px dashed #cbd5e1;border-radius:6px;padding:6px;margin:5px 0;color:#64748b">📌 无买点 ｜ 策略未触发</div>'
+
+
+def _compact_warning(payload, warning):
+    if payload.get('high_board_crowd_alert') is True:
+        symbols = payload.get('sev_pos_trigger_symbols') or []
+        names = payload.get('symbol_names') or {}
+        pills = ' '.join(f'<span style="display:inline-block;background:#fff;border-radius:10px;padding:1px 6px;margin:2px">{_esc(str(symbol) + " " + str(names.get(symbol, "")))}</span>' for symbol in symbols)
+        return f'<div style="background:#fff1e8;color:#9a3412;border:1px solid #fed7aa;border-radius:6px;padding:6px">⚠️ 刹车片预警 · {_esc(warning)}<br>{pills}<br>🔻 高位竞价接力自动缩容至 Top-1</div>'
+    state = '无预警' if payload.get('high_board_crowd_alert') is False else '预警状态未知'
+    return f'<div style="background:#f0fdf4;color:#166534;border:1px solid #dcfce7;border-radius:6px;padding:6px">监管状态 · {_esc(state)}</div>'
+
 def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix='[C6 09:26 冰点实盘信号]'):
     picks = payload['candidates']
     subject = f"{subject_prefix} {trade_date} 昨温{_num(payload.get('prev_eod_temp'), '°', digits=1)} | 选出{len(picks)}只"
@@ -116,8 +149,8 @@ def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix='[
                   f"09:25价 {_num(p.get('price25'))} / 涨幅 {_num(p.get('p25'), '%', True)} / 竞价额 {_wan(p.get('amt25_yuan'))}")
         name = f"{p['symbol']} {p.get('name') or '未知'}"
         lines.extend([name + ' ' + detail, instruction])
-        cards.append(_card(f'<strong>{_esc(name)}</strong><br>{_esc(detail)}<br>{_esc(instruction)}'))
-    return _message(subject, lines, recipients, _page('<h2>冰点实盘信号</h2>' + ''.join(cards) + ('' if cards else '<p>无买点</p>')))
+        cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(name)}</strong><br>{_esc(detail)}<br>{_esc(instruction)}'))
+    return _message(subject, lines, recipients, _compact_page(_compact_header('09:26', trade_date, len(picks), f'🌡️ 昨温{_num(payload.get("prev_eod_temp"), "°", digits=1)}') + (_compact_warning(payload, '高位接力自动缩容至 Top-1') if payload.get('high_board_crowd_alert') is True else '') + (''.join(cards) or _empty_picks())))
 
 
 def build_auction_preopen_email(trade_date, payload, *, recipients, subject_prefix='[竞价 09:26]'):
@@ -151,7 +184,8 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
     for strategy in strategies:
         cname = _display_name(strategy['name'])
         reason = strategy.get('reason') or '未知'
-        scans.append(_card(f'<strong>{_esc(cname)}</strong> {_badge(strategy.get("status", "未知"))}<br>{_esc(reason)}'))
+        short_name = STRATEGY_DISPLAY_NAMES.get(strategy['name'], strategy['name']).split('(')[0]
+        scans.append(f'<div class="compact-col" style="box-sizing:border-box;flex:1 1 48%;width:48%;padding:3px 5px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:5px"><strong>{_esc(short_name)}</strong> {_badge(strategy.get("status", "未知"))}</div>')
         lines.append(f'{cname} | {strategy.get("status", "")} | {reason}')
         for p in strategy.get('picks') or []:
             name = f"{p['symbol']} {p.get('name') or '未知'}"
@@ -160,11 +194,20 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
             sell = f'次日 {sell_time} 退出' if sell_time else '卖出时间未知'
             instruction = f"09:30:05 卖一挂单买入；{sell}；原因：{reason} {p.get('tag') or ''}"
             lines.append(f'{name} | {detail} | {instruction}')
-            cards.append(_card(f'<strong>{_esc(name)}</strong> {_badge(cname)}<br>{_esc(detail)}<br>{_esc(instruction)}'))
+            cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(name)}</strong> {_badge(short_name)}<br>{_esc(detail)}<br>{_esc(instruction)}'))
     note = '高位竞价开盘2分续强需等待 09:30-09:32 动量确认，09:32 单独发送。'
     lines.append(note)
-    body = '<h2>盘前风控与信号概览</h2>' + _card(risk) + _section('触发买入明细', ''.join(cards) or '无买点') + _section('策略扫描状态', ''.join(scans)) + f'<p>{_esc(note)}</p>'
-    return _message(subject, lines, recipients, _page(body))
+    regime = payload.get('regulatory_regime') or '未知'
+    temp_card = (f'<div style="background:#f8fafc;border:1px solid #e5e7eb;border-radius:6px;padding:6px">'
+                 f'<strong style="font-size:20px">{_esc(_num(temp, "°", digits=1))}</strong> 昨收温度 · {_esc(ice)}<br>'
+                 f'监管 {_esc(regime)} · 监控 {_esc(payload.get("active_monitoring_count", "未知"))}只</div>')
+    risk_cards = (f'<div style="display:flex;flex-wrap:wrap;gap:5px;margin:5px 0">'
+                  f'<div class="compact-col" style="flex:1 1 48%;width:48%">{temp_card}</div>'
+                  f'<div class="compact-col" style="flex:1 1 48%;width:48%">{_compact_warning(payload, warning or "监管偏离撞线: 未知")}</div></div>')
+    header = _compact_header('09:26', trade_date, total, f'🌡️ 昨温{_num(temp, "°", digits=1)} · 监管 {regime}')
+    footer = '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;border-top:1px solid #e5e7eb;padding-top:5px;color:#64748b;font-size:12px">⏳ 高位竞价2分续强需等待 · 09:30-09:32 动量确认 · 09:32 单独发送 <span>09:26</span></div>'
+    body = header + risk_cards + (''.join(cards) or _empty_picks()) + '<div style="font-weight:700;margin:5px 0 3px">策略扫描状态</div><div style="display:flex;flex-wrap:wrap;gap:4px">' + ''.join(scans) + '</div>' + footer
+    return _message(subject, lines, recipients, _compact_page(body))
 
 
 def build_v1_open_email(trade_date, payload, *, recipients, subject_prefix='[V1 09:32 开盘买票]'):
@@ -180,9 +223,9 @@ def build_v1_open_email(trade_date, payload, *, recipients, subject_prefix='[V1 
         detail = f"09:32价 {_num(p.get('price32'))} / 涨幅 {_num(p.get('p32'), '%', True)}；09:25涨幅 {_num(p.get('p25'), '%', True)} / 竞价额 {_wan(p.get('amt25_yuan'))}"
         reason = f"买入原因：开盘2分钟续强 {p.get('tag') or ''}"
         lines.append(f'{name} | {detail} | {reason} | {instruction}')
-        cards.append(_card(f'<strong>{_esc(name)}</strong><br>{_esc(detail)}<br>{_esc(reason)}<br>{_esc(instruction)}'))
-    body = '<h2>开盘抢筹信号</h2>' + (_card(f'<strong style="color:#b91c1c">{_esc(warning)}</strong>') if warning else '') + (''.join(cards) or '<p>扫描完成，无符合条件标的，空仓观望。</p>')
-    return _message(subject, lines, recipients, _page(body))
+        cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(name)}</strong><br>{_esc(detail)}<br>{_esc(reason)}<br>{_esc(instruction)}'))
+    body = _compact_header('09:32', trade_date, len(picks), '开盘抢筹') + (_compact_warning(payload, warning) if warning else '') + (''.join(cards) or _empty_picks())
+    return _message(subject, lines, recipients, _compact_page(body))
 
 
 def _comparison(value, threshold, unit, digits=2):

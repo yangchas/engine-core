@@ -1006,3 +1006,23 @@ def test_c1596_c6_and_v1_cards():
         assert '买入' in body and '退出' in body
     assert '昨温20.0°' in str(c6['Subject']) and str(c6['Subject']) not in c6.get_body(preferencelist=('html',)).get_content()
     assert '【刹车片已生效】' in v1.get_body(preferencelist=('html',)).get_content()
+
+
+def test_c1597_compact_email_layout():
+    from engine_core.strategy_engine.mailer import build_auction_preopen_email, build_c6_preopen_email, build_v1_open_email, RECIPIENT
+    pick = {'symbol': '002771', 'name': '真视通', 'price25': 10, 'p25': 2, 'amt25_yuan': 10000}
+    payload = {'prev_eod_temp': 20, 'is_ice': True, 'regulatory_regime': 'HIGH',
+               'active_monitoring_count': 3, 'total_picks': 1, 'high_board_crowd_alert': True,
+               'sev_pos_trigger_count': 1, 'sev_pos_trigger_symbols': ['002771'],
+               'symbol_names': {'002771': '真视通'}, 'strategies': [
+                   {'name': 'c6_300_ice_pos20_top5', 'status': 'buy', 'reason': '低位', 'picks': [pick]}]}
+    body = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT]).get_body(preferencelist=('html',)).get_content()
+    for expected in ('@media', 'display:flex', 'font-size:20px', '刹车片预警', '002771 真视通', '冰点20cm大跌抄底', '触发1只', '09:30-09:32'):
+        assert expected in body
+    assert 'sender-info' not in body and RECIPIENT not in body
+    empty = build_auction_preopen_email('2026-12-01', {}, recipients=[RECIPIENT]).get_body(preferencelist=('html',)).get_content()
+    assert '无买点 ｜ 策略未触发' in empty and 'dashed' in empty
+    for msg in (build_c6_preopen_email('2026-12-01', {'candidates': [pick]}, recipients=[RECIPIENT]),
+                build_v1_open_email('2026-12-01', {'picks': [pick]}, recipients=[RECIPIENT])):
+        content = msg.get_body(preferencelist=('html',)).get_content()
+        assert '@media' in content and '002771 真视通' in content and '买入' in content and '退出' in content
