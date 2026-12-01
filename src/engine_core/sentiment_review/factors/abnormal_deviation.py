@@ -26,7 +26,7 @@ _NORTH = BoardRule('north', 40, 3, 150, -60, 300, -75)
 
 def board_rule_for_symbol(symbol):
     code = str(symbol).split('.')[0]
-    if code.startswith(('300', '301', '688')):
+    if code.startswith(('300', '301', '302', '688', '689')):
         return _GROWTH
     if code.startswith(('00', '60')):
         return _MAIN
