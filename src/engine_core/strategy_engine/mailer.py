@@ -79,42 +79,54 @@ def _positions(positions, names=None):
     return '；'.join(f"{p['symbol']}{names.get(p['symbol'], '')}({p['qty']*p['cost_basis']/10000:.1f}万@{p['cost_basis']:.2f})" for p in positions)
 
 
+def _card(content):
+    return f'<div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:12px;margin:8px 0;font-size:15px;overflow-wrap:anywhere">{content}</div>'
+
+
+def _badge(value):
+    return f'<span style="display:inline-block;background:#e0e7ff;color:#3730a3;border-radius:10px;padding:2px 8px;font-size:14px">{_esc(value)}</span>'
+
+
 def _table(headers, rows):
-    th = ''.join(f'<th style="padding:5px 6px;text-align:left;border-bottom:1px solid #d1d5db;white-space:nowrap;color:#4b5563;background:#f9fafb;font-weight:600">{_esc(h)}</th>' for h in headers)
-    body = ''.join('<tr>' + ''.join(f'<td style="padding:5px 6px;border-bottom:1px solid #eef2f7;vertical-align:middle;white-space:nowrap">{cell}</td>' for cell in row) + '</tr>' for row in rows)
-    return '<div style="overflow-x:auto"><table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse;font-size:12px;line-height:1.35"><thead><tr>' + th + '</tr></thead><tbody>' + body + '</tbody></table></div>'
+    # Existing callers supply already escaped HTML cells.
+    return '<table role="presentation" style="width:100%;table-layout:fixed"><tbody>' + ''.join('<tr><td>' + _card('<br>'.join(f'<span style="color:#4b5563">{_esc(h)}：</span>{cell}' for h, cell in zip(headers, row))) + '</td></tr>' for row in rows) + '</tbody></table>'
 
 
 def _section(title, content):
-    return f'<div style="padding:8px 0;border-top:1px solid #e5e7eb"><div style="font-size:13px;font-weight:700;color:#111827;margin:0 0 5px">{_esc(title)}</div>{content}</div>'
+    return f'<div style="padding:12px 0;border-top:1px solid #e5e7eb"><div style="font-size:15px;font-weight:700;color:#111827;margin:0 0 8px">{_esc(title)}</div>{content}</div>'
 
 
 def _page(content):
-    return '<!doctype html><html><body style="margin:0;background:#f3f4f6;color:#1f2937;font-family:-apple-system,BlinkMacSystemFont,\'PingFang SC\',\'Microsoft YaHei\',sans-serif;font-size:12px;line-height:1.45"><div style="max-width:760px;margin:0 auto;padding:8px"><div style="background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;padding:12px 14px">' + content + '</div></div></body></html>'
+    return '<!doctype html><html><body style="margin:0;background:#f3f4f6;color:#1f2937;font-family:sans-serif;font-size:15px;line-height:1.55"><div style="max-width:600px;margin:0 auto;padding:12px"><div style="background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:16px">' + content + '</div></div></body></html>'
+
+
+def _named_symbols(payload, key):
+    names = payload.get('symbol_names') or {}
+    return ', '.join(f"{s} {names.get(s, '')}".strip() for s in (payload.get(key) or []))
 
 
 def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix='[C6 09:26 冰点实盘信号]'):
     picks = payload['candidates']
-    subject = f"{subject_prefix} {trade_date} 温度={payload['prev_eod_temp']:.1f}° | 选出{len(picks)}只"
-    headers = ['序号', '代码', '名称', '20日位置(pos20)', '昨日涨跌幅%', '09:25竞价额(万)', '09:25开盘价', '09:25涨幅%']
-    rows = [[str(i), p['symbol'], p.get('name') or '未知', _num(p.get('pos20_prev')),
-             _num(p.get('prev_pct_chg'), signed=True), _num(p['amt25_yuan'] / 10000),
-             _num(p.get('price25')), _num(p.get('p25'), signed=True)] for i, p in enumerate(picks, 1)]
+    subject = f"{subject_prefix} {trade_date} 昨温{_num(payload.get('prev_eod_temp'), '°', digits=1)} | 选出{len(picks)}只"
     instruction = '09:30:05 卖一挂单等权买入（50%资金袖），次日 09:45 卖一退出；若一字涨停买不到直接放弃、不替补'
-    lines = [subject, ' | '.join(headers), *(' | '.join(row) for row in rows), instruction]
-    markup = _page(f'<h2>{_esc(subject)}</h2>' + _table(headers, [[_esc(cell) for cell in row] for row in rows]) + f'<p>{_esc(instruction)}</p>')
-    return _message(subject, lines, recipients, markup)
+    cards = []
+    lines = [subject]
+    for p in picks:
+        detail = (f"pos20 {_num(p.get('pos20_prev'))} | 昨跌% {_num(p.get('prev_pct_chg'), signed=True)} | "
+                  f"09:25价 {_num(p.get('price25'))} / 涨幅 {_num(p.get('p25'), '%', True)} / 竞价额 {_wan(p.get('amt25_yuan'))}")
+        name = f"{p['symbol']} {p.get('name') or '未知'}"
+        lines.extend([name + ' ' + detail, instruction])
+        cards.append(_card(f'<strong>{_esc(name)}</strong><br>{_esc(detail)}<br>{_esc(instruction)}'))
+    return _message(subject, lines, recipients, _page('<h2>冰点实盘信号</h2>' + ''.join(cards) + ('' if cards else '<p>无买点</p>')))
 
 
-def build_auction_preopen_email(trade_date, payload, *, recipients, subject_prefix='[竞价买票 09:26]'):
+def build_auction_preopen_email(trade_date, payload, *, recipients, subject_prefix='[竞价 09:26]'):
     total = payload.get('total_picks', 0)
-    temp = payload.get('prev_eod_temp', 0.0)
+    temp = payload.get('prev_eod_temp')
     strategies = payload.get('strategies') or []
-    if total > 0:
-        first_picks = [f"{p['symbol']}{p.get('name', '')}" for s in strategies for p in s.get('picks', [])][:3]
-        subject = f"{subject_prefix} {trade_date} 触发{total}只 | {'/'.join(first_picks)} | 温度{temp:.1f}°"
-    else:
-        subject = f"{subject_prefix} {trade_date} 无买点(0只) | 温度{temp:.1f}°"
+    first = [f"{p['symbol']}{p.get('name', '')}" for s in strategies for p in s.get('picks', [])][:3]
+    brief = f"买{total}只({'/'.join(first)})" if total else '无买点'
+    subject = f"{subject_prefix} {trade_date[5:]} {brief} | 昨温{_num(temp, '°', digits=1)}"
     count = payload.get('sev_pos_trigger_count')
     alert = payload.get('high_board_crowd_alert') is True
     warning = None
@@ -122,69 +134,55 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
         count_text = f'{count}家' if count is not None else '未知'
         warning = f'监管偏离撞线: {count_text}'
         if alert:
-            symbols = ', '.join(str(s) for s in (payload.get('sev_pos_trigger_symbols') or []))
-            warning = f'【刹车片预警】{warning} [{symbols}] -> 高标退潮预警（高位接力自动缩容至 Top-1）'
-            subject += f' | 【刹车片预警】监管偏离撞线: {count_text}'
+            warning = f"【刹车片预警】{warning} [{_named_symbols(payload, 'sev_pos_trigger_symbols')}] -> 高标退潮预警（高位接力自动缩容至 Top-1）"
+            subject += f' | 高压预警 【刹车片预警】监管偏离撞线: {count_text}'
         elif payload.get('high_board_crowd_alert') is False:
             warning += ' -> 无预警'
         else:
             warning += ' -> 预警状态未知'
-    meta_line = (f"昨日温度={temp:.1f}°（{'冰点' if payload.get('is_ice') else '非冰点'}） | "
-                 f"监管={payload.get('regulatory_regime', '未知')} | 重点监控={payload.get('active_monitoring_count', 0)}只")
-    strat_headers = ['策略', '状态', '说明', '09:30:05 候选标的']
-    strat_rows = []
-    pick_headers = ['策略', '代码', '名称', '09:25开盘价', '09:25涨幅%', '09:25竞价额(万)', '标签']
-    pick_rows = []
-    for s in strategies:
-        picks = s.get('picks') or []
-        summary = ', '.join(f"{p['symbol']}({p.get('name', '')})" for p in picks) if picks else '无'
-        cname = _display_name(s['name'])
-        strat_rows.append([cname, s.get('status', ''), s.get('reason', ''), summary])
-        for p in picks:
-            amt_w = (p['amt25_yuan'] / 10000) if isinstance(p.get('amt25_yuan'), (int, float)) else None
-            pick_rows.append([cname, p['symbol'], p.get('name') or '未知', _num(p.get('price25')),
-                              _num(p.get('p25'), signed=True), _num(amt_w), p.get('tag') or ''])
-    note = '注：高位竞价开盘2分续强(09:32买) 需等待 09:30-09:32 连续竞价动量确认，将于 09:32 单独发送开盘买票邮件。'
-    lines = [subject, meta_line, ' | '.join(strat_headers), *(' | '.join(r) for r in strat_rows)]
+    ice = '冰点' if payload.get('is_ice') is True else '非冰点' if payload.get('is_ice') is False else '冰点状态未知'
+    meta = f"昨日收盘温度={_num(temp, '°', digits=1)}（{ice}） | 监管={payload.get('regulatory_regime', '未知')} | 重点监控={payload.get('active_monitoring_count', '未知')}只"
+    lines = [subject, meta]
+    risk = _esc(meta)
     if warning:
-        lines.insert(2, warning)
-    if pick_rows:
-        lines.extend(['', ' | '.join(pick_headers), *(' | '.join(r) for r in pick_rows)])
+        lines.append(warning)
+        risk += f'<br><strong style="color:#b91c1c">{_esc(warning)}</strong>'
+    cards, scans = [], []
+    for strategy in strategies:
+        cname = _display_name(strategy['name'])
+        reason = strategy.get('reason') or '未知'
+        scans.append(_card(f'<strong>{_esc(cname)}</strong> {_badge(strategy.get("status", "未知"))}<br>{_esc(reason)}'))
+        lines.append(f'{cname} | {strategy.get("status", "")} | {reason}')
+        for p in strategy.get('picks') or []:
+            name = f"{p['symbol']} {p.get('name') or '未知'}"
+            detail = f"09:25价 {_num(p.get('price25'))} / 涨幅 {_num(p.get('p25'), '%', True)} / 竞价额 {_wan(p.get('amt25_yuan'))}"
+            sell_time = {'c6_300_ice_pos20_top5': '09:45', 'dt_s3_seat_follow': '09:45', 'sym_vol_clean_res': '09:45', 'sym_3b_res_auc_pos': '09:31:30', 'sym_succ_auc_pos': '09:31:30', 'solo_shd_break_pos': '09:31:30'}.get(strategy['name'])
+            sell = f'次日 {sell_time} 退出' if sell_time else '卖出时间未知'
+            instruction = f"09:30:05 卖一挂单买入；{sell}；原因：{reason} {p.get('tag') or ''}"
+            lines.append(f'{name} | {detail} | {instruction}')
+            cards.append(_card(f'<strong>{_esc(name)}</strong> {_badge(cname)}<br>{_esc(detail)}<br>{_esc(instruction)}'))
+    note = '高位竞价开盘2分续强需等待 09:30-09:32 动量确认，09:32 单独发送。'
     lines.append(note)
-    body_html = f'<h2>{_esc(subject)}</h2><p>{_esc(meta_line)}</p>'
-    if warning:
-        body_html += f'<p style="color:#b91c1c;font-weight:bold">{_esc(warning)}</p>'
-    body_html += _section('09:26 竞价策略扫描总览', _table(strat_headers, [[_esc(c) for c in r] for r in strat_rows]))
-    if pick_rows:
-        body_html += _section('触发买入明细（09:30:05 卖一挂单）', _table(pick_headers, [[_esc(c) for c in r] for r in pick_rows]))
-    body_html += f'<p>{_esc(note)}</p>'
-    return _message(subject, lines, recipients, _page(body_html))
+    body = '<h2>盘前风控与信号概览</h2>' + _card(risk) + _section('触发买入明细', ''.join(cards) or '无买点') + _section('策略扫描状态', ''.join(scans)) + f'<p>{_esc(note)}</p>'
+    return _message(subject, lines, recipients, _page(body))
 
 
 def build_v1_open_email(trade_date, payload, *, recipients, subject_prefix='[V1 09:32 开盘买票]'):
     picks = payload.get('picks') or []
-    if picks:
-        brief = '/'.join(f"{p['symbol']}{p.get('name', '')}" for p in picks[:3])
-        subject = f"{subject_prefix} {trade_date} 触发{len(picks)}只 | {brief}"
-    else:
-        subject = f"{subject_prefix} {trade_date} 无买点(0只)"
-    headers = ['序号', '代码', '名称', '09:32价格', '09:25涨幅%', '09:32涨幅%', '09:25竞价额(万)']
-    rows = []
-    for i, p in enumerate(picks, 1):
-        amt_w = (p['amt25_yuan'] / 10000) if isinstance(p.get('amt25_yuan'), (int, float)) else None
-        rows.append([str(i), p['symbol'], p.get('name') or '未知', _num(p.get('price32')),
-                     _num(p.get('p25'), signed=True), _num(p.get('p32'), signed=True), _num(amt_w)])
-    instruction = '策略 高位竞价开盘2分续强(09:32买)：09:32:05 卖一挂单等权买入，次日 09:31:30 退出。'
-    if payload.get('high_board_crowd_alert') is True:
-        instruction += '【刹车片已生效】昨日监管撞线>=3家，高位接力已自动缩容至Top-1'
-    lines = [subject, ' | '.join(headers), *(' | '.join(r) for r in rows), instruction]
-    body_html = f'<h2>{_esc(subject)}</h2>'
-    if rows:
-        body_html += _table(headers, [[_esc(c) for c in r] for r in rows])
-    else:
-        body_html += '<p>今日 09:30-09:32 连续竞价动量扫描完成，无符合条件标的，空仓观望。</p>'
-    body_html += f'<p>{_esc(instruction)}</p>'
-    return _message(subject, lines, recipients, _page(body_html))
+    brief = '/'.join(f"{p['symbol']}{p.get('name', '')}" for p in picks[:3])
+    subject = f"{subject_prefix} {trade_date} " + (f'触发{len(picks)}只 | {brief}' if picks else '无买点(0只)')
+    instruction = '高位竞价开盘2分续强：09:32:05 卖一挂单等权买入，次日 09:31:30 退出。'
+    warning = '【刹车片已生效】昨日监管撞线>=3家，高位接力已自动缩容至Top-1' if payload.get('high_board_crowd_alert') is True else ''
+    lines = [subject, warning, instruction]
+    cards = []
+    for p in picks:
+        name = f"{p['symbol']} {p.get('name') or '未知'}"
+        detail = f"09:32价 {_num(p.get('price32'))} / 涨幅 {_num(p.get('p32'), '%', True)}；09:25涨幅 {_num(p.get('p25'), '%', True)} / 竞价额 {_wan(p.get('amt25_yuan'))}"
+        reason = f"买入原因：开盘2分钟续强 {p.get('tag') or ''}"
+        lines.append(f'{name} | {detail} | {reason} | {instruction}')
+        cards.append(_card(f'<strong>{_esc(name)}</strong><br>{_esc(detail)}<br>{_esc(reason)}<br>{_esc(instruction)}'))
+    body = '<h2>开盘抢筹信号</h2>' + (_card(f'<strong style="color:#b91c1c">{_esc(warning)}</strong>') if warning else '') + (''.join(cards) or '<p>扫描完成，无符合条件标的，空仓观望。</p>')
+    return _message(subject, lines, recipients, _page(body))
 
 
 def _comparison(value, threshold, unit, digits=2):
@@ -197,11 +195,11 @@ def _comparison(value, threshold, unit, digits=2):
 def _preopen_summary(artifact, records):
     if not isinstance(artifact, dict):
         return []
-    lines = [f"监管={artifact.get('regulatory_regime', '未知')} | 重点监控={artifact.get('active_monitoring_count', '未知')} | 新增={', '.join(artifact.get('newly_monitored_symbols') or []) or '无'}"]
+    lines = [f"监管={artifact.get('regulatory_regime', '未知')} | 重点监控={artifact.get('active_monitoring_count', '未知')} | 新增={_named_symbols(artifact, 'newly_monitored_symbols') or '无'}"]
     if 'sev_pos_trigger_count' in artifact:
         alert = artifact.get('high_board_crowd_alert')
         status = '高标退潮预警' if alert is True else '无预警' if alert is False else '预警状态未知'
-        names = ', '.join(artifact.get('sev_pos_trigger_symbols') or []) or '无'
+        names = _named_symbols(artifact, 'sev_pos_trigger_symbols') or '无'
         lines.append(f"监管偏离撞线: {artifact['sev_pos_trigger_count']}家 [{names}] -> {status}")
     symbols = set()
     for record in records.values():
@@ -247,11 +245,11 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         explain += ' 原因：' + ', '.join(regime['reasons'])
     exp_pct = regime['target_exposure'] * 100 if regime.get('target_exposure') is not None else None
     max_w_pct = regime['max_single_weight'] * 100 if regime.get('max_single_weight') is not None else None
-    header = f'<div style="padding-bottom:8px"><span style="font-size:15px;font-weight:700;color:#111827">影子策略 · {_esc(trade_date)} 09:46</span> <span style="background:{badge[1]};color:#fff;border-radius:10px;padding:2px 8px;font-size:11px;margin-left:6px">{_esc(regime["label"] + " " + badge[0])}</span> <span style="color:#6b7280;margin-left:6px">买{buys} / 卖{sells}</span></div>'
+    header = f'<div style="padding-bottom:8px"><span style="font-size:15px;font-weight:700;color:#111827">影子策略 · {_esc(trade_date)} 09:46</span> <span style="background:{badge[1]};color:#fff;border-radius:10px;padding:2px 8px;font-size:14px;margin-left:6px">{_esc(regime["label"] + " " + badge[0])}</span> <span style="color:#6b7280;margin-left:6px">买{buys} / 卖{sells}</span></div>'
     env_html = f'<div style="background:#f9fafb;border:1px solid #eef2f7;border-radius:6px;padding:6px 8px">温度 <strong>{_esc(_num(temp, "°"))}</strong> ｜ TOP100 <strong style="color:{_color(top)}">{_esc(_num(top, "%", True))}</strong> ｜ 独秀差gap <strong>{_esc(_num(gap, "pp"))}</strong> ｜ pos20 <strong>{_esc(_num(raw.get("pos20_med")))}</strong> ｜ 目标仓位 <strong>{_esc(_num(exp_pct, "%", digits=0))}</strong>（单票上限 {_esc(_num(max_w_pct, "%", digits=0))}）</div>'
     details = selection.get('theme_details') or [{'theme': t, 'p45': None} for t in selection['themes']]
     pills = ' '.join(f'<span style="display:inline-block;background:#f3f4f6;border-radius:4px;padding:2px 6px;margin-right:4px">{_esc(t["theme"])} <strong style="color:{_color(t.get("p45"))}">{_esc(_num(t.get("p45"), "%", True))}</strong></span>' for t in details) or '无'
-    funnel_html = f'<div style="color:#4b5563;margin-top:4px;font-size:11px">漏斗：{_esc(funnel_text)}</div>'
+    funnel_html = f'<div style="color:#4b5563;margin-top:4px;font-size:14px">漏斗：{_esc(funnel_text)}</div>'
     equity_ref = main['execution'].get('equity_before_buys') or main['execution'].get('cash') or 1_000_000.0
     buy_by_sym = {t['symbol']: t for t in trades if t['side'] == 'BUY'}
     rows = []
@@ -305,7 +303,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         + _section('2. 板块分析（B1 Top3 + 漏斗）', f'<div>{pills}</div>{funnel_html}')
         + _section('3. 买点触发 · 买入仓位与金额', trigger_line + evidence_table)
         + _section('4. 持仓与 3 策略对照', _table(['策略', '判定', '今日买卖(金额)', '现金', '当前持仓'], compare))
-        + f'<div style="color:#9ca3af;font-size:11px;padding-top:6px;border-top:1px solid #eef2f7">来源：{_esc(provenance)} ｜ 只读影子验证，不构成交易指令</div>'
+        + f'<div style="color:#9ca3af;font-size:14px;padding-top:6px;border-top:1px solid #eef2f7">来源：{_esc(provenance)} ｜ 只读影子验证，不构成交易指令</div>'
     )
     return _message(subject, lines, recipients, markup)
 
@@ -428,7 +426,7 @@ def _legacy_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix='[
             lines.append(f"- {cname}: {t['chain']} | 板块={t['themes']} | 买卖={t['trades']}")
             trace_rows.append([f"<strong>{_esc(cname)}</strong>", _esc(t['label']), _esc(t['exp']), _esc(t['chain']), _esc(t['themes']), _esc(t['trades'])])
         sections.append(_section('3. 今日触发信号与理由路径复盘', _table(['策略', '判定', '目标仓位', '触发理由链路', '选中板块', '今日买卖'], trace_rows)))
-    sections.append('<div style="color:#9ca3af;font-size:11px;padding-top:6px">只读影子验证，不构成交易指令</div>')
+    sections.append('<div style="color:#9ca3af;font-size:14px;padding-top:6px">只读影子验证，不构成交易指令</div>')
     return _message(subject, lines, recipients, _page(''.join(sections)))
 
 
