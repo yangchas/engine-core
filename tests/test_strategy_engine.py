@@ -419,7 +419,7 @@ def test_low_pos_selector_and_registry():
     from engine_core.strategy_engine.selector import LowPos20SectorSelector
     from engine_core.strategy_engine.engine import all_strategy_specs
     active = default_strategy_specs()
-    assert [s.name for s in active] == ['b1_low_pos20', 'b1_dual_green', 'baseline_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'v1_h3_cont_2m']
+    assert [s.name for s in active] == ['b1_low_pos20', 'b1_dual_green', 'baseline_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'solo_shd_break_pos']
     assert {'main_a_p2', 'main_a_p2_lu_hold'} <= {s.name for s in all_strategy_specs() if not s.enabled}
     themes = [{'theme': 'A', 'pos20_prev': 1, 'up45': 0, 'members': 5},
               {'theme': 'B', 'pos20_prev': 2, 'up45': 100, 'members': 5},
@@ -454,14 +454,14 @@ def test_macro_history_update_is_idempotent_and_asof(tmp_path, monkeypatch):
 def test_resolve_strategy_specs_config_toggle(tmp_path):
     from engine_core.strategy_engine.engine import resolve_strategy_specs
     cfg = tmp_path / 'strategies.json'
-    assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_low_pos20', 'b1_dual_green', 'baseline_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'v1_h3_cont_2m']
+    assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_low_pos20', 'b1_dual_green', 'baseline_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'solo_shd_break_pos']
     cfg.write_text(json.dumps({
         'b1_low_pos20': {'enabled': True},
         'b1_dual_green': {'enabled': False},
         'baseline_low_pos20': False,
         'main_a_p2': {'enabled': True},
     }), encoding='utf-8')
-    assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'main_a_p2']
+    assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'solo_shd_break_pos', 'main_a_p2']
 
 
 def test_eod_email_and_daily_summary_include_decision_trace_and_macro(tmp_path):
@@ -814,6 +814,12 @@ def test_retrospective_backtest_real_cache_boundary(monkeypatch):
     assert any(c['prev_streak'] and c['prev_streak'] == cohorts['official_streaks'].get(c['symbol']) for c in snap.candidates)
     assert any(c['prev_broken'] == 1 and c['symbol'] in cohorts['official_broken_symbols'] for c in snap.candidates)
     assert snap.resonance_candidates
+    assert all('prev_upper_shadow' in c and 'platform_high' in c and 'is_breakout' in c
+               and 'prev_amt_yuan' in c for c in snap.resonance_candidates)
+    from engine_core.strategy_engine.resonance import SoloUpperShadowBreakoutSelector
+    solo_selection = SoloUpperShadowBreakoutSelector().select(snap)
+    assert len(solo_selection.picks) <= 2
+    print(f'solo_candidates={len(snap.resonance_candidates)} solo_selected={len(solo_selection.picks)}')
     assert all('active_leader' in c and 'second_leader' in c and 'theme_follower' in c
                for c in snap.resonance_candidates)
     from engine_core.strategy_engine.resonance import ThemeSuccessionResonanceSelector
@@ -825,3 +831,31 @@ def test_retrospective_backtest_real_cache_boundary(monkeypatch):
         assert c['p25'] > 0 and c['amt25_yuan'] > c['prev_amt25_yuan'] > 0
     print(f"succession_candidates={sum(bool(c['is_succession']) for c in snap.resonance_candidates)} selected={len(selection.picks)}")
     print(f"real_window={snap.trade_date} previous={snap.prior_trade_date} streak_candidates={sum(bool(c['prev_streak']) for c in snap.candidates)} broken_candidates={sum(c['prev_broken'] == 1 for c in snap.candidates)} resonance_candidates={len(snap.resonance_candidates)}")
+
+
+def test_solo_upper_shadow_breakout_selector():
+    from engine_core.strategy_engine.resonance import SoloUpperShadowBreakoutSelector
+    selector = SoloUpperShadowBreakoutSelector(top_k=2)
+
+    # Positive case: Main board stock with upper shadow, platform breakout, high turnover
+    valid_c = {
+        'symbol': '600549', 'name': '厦门钨业', 'prev_upper_shadow': 0.038,
+        'platform_high': 20.0, 'is_breakout': True, 'prev_amt_yuan': 3e8,
+        'p25': 4.5, 'amt25_yuan': 1.5e7, 'price25': 20.5,
+        'leader_auc_gap': 2.0, 'in_key_monitoring': False,
+    }
+    # Rejection 1: Nuclear limit-down leader
+    nuclear_c = dict(valid_c, symbol='600001', leader_auc_gap=-9.5)
+    # Rejection 2: Illiquid turnover < 1.5亿
+    illiquid_c = dict(valid_c, symbol='600002', prev_amt_yuan=5e7)
+    # Rejection 3: Inadequate upper shadow < 3.5%
+    small_shd_c = dict(valid_c, symbol='600003', prev_upper_shadow=0.02)
+    # Rejection 4: Not breakout
+    no_breakout_c = dict(valid_c, symbol='600004', is_breakout=False)
+
+    snap = snapshot(resonance_candidates=[valid_c, nuclear_c, illiquid_c, small_shd_c, no_breakout_c])
+    res = selector.select(snap)
+    assert len(res.picks) == 1
+    assert res.picks[0][0] == '600549'
+    assert res.picks[0][1] == 4.5
+

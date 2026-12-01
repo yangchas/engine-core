@@ -335,12 +335,21 @@ def _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25):
                 pass
         window = [bars[d].get(symbol, {}) for d in dates[-20:]]
         highs, lows = [r.get('high') for r in window], [r.get('low') for r in window]
+        high, opening = bar.get('high'), bar.get('open')
+        shadow = ((high - max(opening, close)) / pre if all(number(x) and x > 0 for x in (high, opening, close, pre)) else None)
+        platform = max(highs[:-1]) if len(window) == 20 and all(number(x) and x > 0 for x in highs[:-1]) else None
+        px = tick.get('px_milli')
+        auction_price = px / 1000 if number(px) and px > 0 else None
+        breakout = (auction_price >= high and auction_price >= platform * .985
+                    if auction_price is not None and number(high) and high > 0 and platform is not None else None)
         pos = (100 * (close - min(lows)) / (max(highs) - min(lows))
                if len(window) == 20 and number(close) and all(number(x) for x in highs+lows) and max(highs) > min(lows) else None)
         q3005, q3205 = t3005.get(symbol, {}), t3205.get(symbol, {})
         ap3005, ap3205 = q3005.get('ap1_milli'), q3205.get('ap1_milli')
         amount = prev_t25.get(symbol, {}).get('amt_yuan')
         result.append({'symbol': symbol, 'name': names.get(symbol), 'pos20_prev': pos,
+                       'prev_upper_shadow': shadow, 'platform_high': platform, 'is_breakout': breakout,
+                       'prev_amt_yuan': bar.get('amount_yuan'), 'price25': auction_price,
                        'prev_pct_chg': prev_pct, 'prev_is_lu': is_lu, 'amt25_yuan': tick.get('amt_yuan'), 'prev_amt25_yuan': amount,
                        'p25': percent(tick), 'p32': percent(t32.get(symbol, {})),
                        'prev_auc_rank': ranks.get(amount) if number(amount) else None,
@@ -433,6 +442,8 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
         px = ticks.get(row['symbol'], {}).get('px_milli')
         row['price25'] = px / 1000 if isinstance(px, (int, float)) and isfinite(px) and px > 0 else None
     artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
+    for row in auction:
+        row['in_key_monitoring'] = row['symbol'] in artifact['active_monitoring_symbols'] if artifact and isinstance(artifact.get('active_monitoring_symbols'), list) else None
     from engine_core.sentiment_review.adapters.kaipan_cache import load_kaipan_cache
     cfg_path = root / 'strategies.json'
     cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.exists() else {}
@@ -453,7 +464,7 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
         resonance_candidates=tuple(resonance),
         quotes_093005=ticks,
     )
-    preopen_names = {'c6_300_ice_pos20_top5', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res'}
+    preopen_names = {'c6_300_ice_pos20_top5', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'}
     auction_by_sym = {c['symbol']: c for c in auction}
     strategies = []
     total_picks = 0
@@ -603,7 +614,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     from .engine import resolve_strategy_specs
     from pathlib import Path
     enabled = {spec.name for spec in resolve_strategy_specs(Path(shadow_dir) / 'strategies.json' if shadow_dir else None)}
-    if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res'}:
+    if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'}:
         t3005 = _ticks_after(reader, trade_date, '09:30:05', '09:25:00')
         t3130 = _ticks_after(reader, trade_date, '09:31:30', '09:30:00')
         t32 = _ticks_after(reader, trade_date, '09:32:00', '09:30:00')
@@ -657,7 +668,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if artifact and artifact.get('prev_date') != prev:
         artifact = None
     raw['preopen_market_history'] = artifact
-    auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25) if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res'} else []
+    auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25) if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'} else []
     for c in auction:
         symbol = c['symbol']
         c['in_key_monitoring'] = symbol in artifact['active_monitoring_symbols'] if artifact and isinstance(artifact.get('active_monitoring_symbols'), list) else None
@@ -665,7 +676,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
         c.update(tag)
         c['dt_net_buy_ratio'] = tag.get('net_buy_ratio')
     from .resonance import build_resonance_candidates
-    resonance = build_resonance_candidates(bars, dates, _cache_available_by(cache, trade_date + 'T09:25:00+08:00'), {c['symbol']: c for c in auction}, include_theme_followers=True) if enabled & {'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res'} else []
+    resonance = build_resonance_candidates(bars, dates, _cache_available_by(cache, trade_date + 'T09:25:00+08:00'), {c['symbol']: c for c in auction}, include_theme_followers=True) if enabled & {'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'} else []
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
                           quotes_094500=_ticks_after(reader, trade_date, '09:45:00', '09:43:59') if enabled & {'dt_s3_seat_follow', 'sym_vol_clean_res'} else None,
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,

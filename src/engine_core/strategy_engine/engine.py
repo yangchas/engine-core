@@ -5,7 +5,7 @@ from pathlib import Path
 from .regime import WeatherSoloRegime, MacroB1Regime, AlwaysOnBaselineRegime, BearIceRegime, AuctionAlwaysOnRegime
 from .selector import MainThemeNormalizedAccelSelector, LowPos20SectorSelector, ChiNextIceBigDropSelector, HighPosAuctionContSelector, DragonTigerSeatSelector
 from .portfolio import SyncSwitchPortfolioPolicy
-from .resonance import SymbioticResonanceSelector, ThemeSuccessionResonanceSelector
+from .resonance import SymbioticResonanceSelector, ThemeSuccessionResonanceSelector, SoloUpperShadowBreakoutSelector
 
 
 class RegimeHistoryStore:
@@ -99,6 +99,7 @@ def all_strategy_specs():
             StrategySpec('sym_3b_res_auc_pos', AuctionAlwaysOnRegime(), SymbioticResonanceSelector(True), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_093130', buy_before_sell=True, enabled=False),
             StrategySpec('sym_succ_auc_pos', AuctionAlwaysOnRegime(), ThemeSuccessionResonanceSelector(), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_093130', buy_before_sell=True, enabled=False),
             StrategySpec('sym_vol_clean_res', AuctionAlwaysOnRegime(), SymbioticResonanceSelector(), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_094500', buy_before_sell=True, enabled=False),
+            StrategySpec('solo_shd_break_pos', AuctionAlwaysOnRegime(), SoloUpperShadowBreakoutSelector(), SyncSwitchPortfolioPolicy(True), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_093130', buy_before_sell=True, enabled=True),
             StrategySpec('main_a_p2', WeatherSoloRegime(), old, SyncSwitchPortfolioPolicy(), enabled=False),
             StrategySpec('main_a_p2_lu_hold', WeatherSoloRegime(), old, SyncSwitchPortfolioPolicy(True), enabled=False))
 

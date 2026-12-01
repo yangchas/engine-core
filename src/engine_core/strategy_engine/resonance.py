@@ -120,12 +120,33 @@ def build_resonance_candidates(bars, dates, cache, auction, include_theme_follow
                              is_succession=bool(succession), theme_follower=True)
             associated[symbol] = candidate
     for candidate in associated.values():
+        for key in ('prev_upper_shadow', 'platform_high', 'is_breakout', 'prev_amt_yuan'):
+            candidate.setdefault(key, None)
         candidate.setdefault('second_leader', None)
         candidate.setdefault('second_auc_gap', None)
         candidate.setdefault('active_leader', candidate['leader'])
         candidate.setdefault('is_succession', False)
         candidate.setdefault('theme_follower', False)
     return list(associated.values())
+
+
+class SoloUpperShadowBreakoutSelector:
+    def __init__(self, top_k=2):
+        self.top_k = top_k
+
+    def select(self, snapshot):
+        pool = [c for c in snapshot.resonance_candidates
+                if _auction_universe(c, ('00', '60')) and c.get('in_key_monitoring') is not True
+                and _number(c.get('prev_amt_yuan')) and c['prev_amt_yuan'] >= 1.5e8
+                and c.get('is_breakout') is True
+                and _number(c.get('prev_upper_shadow')) and c['prev_upper_shadow'] >= .035
+                and _number(c.get('p25')) and 2.5 <= c['p25'] <= 8.5
+                and _number(c.get('amt25_yuan')) and c['amt25_yuan'] > 0
+                and (c.get('leader_auc_gap') is None or
+                     (_number(c.get('leader_auc_gap')) and c['leader_auc_gap'] > -9))]
+        pool.sort(key=lambda c: (-c['p25'], c['symbol']))
+        picks = tuple((c['symbol'], c['p25'], c.get('price25'), '竞价') for c in pool[:self.top_k])
+        return SelectionResult((), picks, {'selected': len(picks)}, (), ())
 
 
 class SymbioticResonanceSelector:
