@@ -657,7 +657,7 @@ def test_preopen_market_history_pit():
     result = load()
     assert result['active_monitoring_symbols'] == ['a', 'b', 'c', 'future']
     assert load(strict_historical_pit=True)['active_monitoring_symbols'] == ['a', 'b', 'c']
-    assert result['regulatory_regime'] == 'HIGH_PRESSURE' and result['status'] == 'ready'
+    assert result['regulatory_regime'] == 'HIGH_PRESSURE' and result['status'] == 'degraded'
     rows[:] = [row('a'), row('future', first='2026-11-27')]
     assert load()['regulatory_regime'] == 'NORMAL'
     assert load()['active_monitoring_symbols'] == ['a', 'future']
@@ -869,12 +869,12 @@ def test_preopen_deviation_integration_real_fixture(monkeypatch):
     from engine_core.strategy_engine.market_history import load_preopen_market_history
     fixture = Path('tests/fixtures/real/core_artifacts/c522/daily_kline/2026-10-23/formal/rows.jsonl.gz')
     with gzip.open(fixture, 'rt') as stream:
-        bar = json.loads(next(stream))
+        bars = [json.loads(line) for line in stream]
     seen = []
     def query(sql, config):
         if 'daily_kline' in sql:
             assert "2026-10-24" in sql
-            return [dict(bar, ts='2026-10-23 00:00:00'), dict(bar, ts='2026-10-24 00:00:00')]
+            return [dict(bar, ts='2026-10-23 00:00:00') for bar in bars] + [dict(bars[0], ts='2026-10-24 00:00:00')]
         if 'count(*)' in sql:
             return [{'row_count': 1}]
         return []
@@ -883,9 +883,43 @@ def test_preopen_deviation_integration_real_fixture(monkeypatch):
         return {'2026-10-23': {'sev_pos_trigger_count': 3, 'sev_pos_trigger_symbols': ['300001', '302132', '689009'], 'high_board_crowd_alert': True, 'benchmark_mode': 'board_ew_proxy'}}
     monkeypatch.setattr(abnormal_deviation, 'compute_abnormal_deviation_series', compute)
     result = load_preopen_market_history('2026-10-26', 'cfg', prev_date='2026-10-23', query_fn=query)
+    assert result['prev_daily_kline_count'] == len({bar['symbol'] for bar in bars}) >= 3000
     assert seen == ['2026-10-23']
     assert result['sev_pos_trigger_count'] == 3 and result['high_board_crowd_alert'] is True
     assert result['regulatory_regime'] == 'HIGH_PRESSURE'
     from engine_core.strategy_engine.mailer import _preopen_summary
     summary = '\n'.join(_preopen_summary(result, {}))
     assert '3家' in summary and '302132' in summary and '高标退潮预警' in summary
+
+
+def test_high_pos_crowd_alert_limits_first_rank():
+    from engine_core.strategy_engine.selector import HighPosAuctionContSelector
+    base = dict(name='公司', pos20_prev=80, amt25_yuan=6e7, p25=4, p32=5,
+                prev_auc_rank=1, ask1_3205=10, av1_3205=100)
+    rows = [dict(base, symbol='600001'), dict(base, symbol='600002', amt25_yuan=7e7)]
+    selector = HighPosAuctionContSelector()
+    normal = selector.select(snapshot(auction_candidates=rows))
+    alert = selector.select(snapshot(auction_candidates=rows, regime_raw={
+        'preopen_market_history': {'high_board_crowd_alert': True}}))
+    assert [p[0] for p in normal.picks] == ['600002', '600001']
+    assert alert.picks == normal.picks[:1]
+
+
+def test_preopen_incomplete_daily_kline_degrades():
+    import gzip
+    from pathlib import Path
+    from engine_core.strategy_engine.market_history import load_preopen_market_history
+    fixture = Path('tests/fixtures/real/core_artifacts/c522/daily_kline/2026-10-23/formal/rows.jsonl.gz')
+    with gzip.open(fixture, 'rt') as stream:
+        bar = json.loads(next(stream))
+    def query(sql, config):
+        if 'daily_kline' in sql:
+            return [dict(bar, ts='2026-10-23 00:00:00')]
+        if 'count(*)' in sql:
+            return [{'row_count': 1}]
+        return []
+    result = load_preopen_market_history('2026-10-26', 'cfg', prev_date='2026-10-23', query_fn=query)
+    assert result['prev_daily_kline_count'] == 1
+    assert result['status'] == 'degraded'
+    assert result['high_board_crowd_alert'] is None
+    assert result['sev_pos_trigger_count'] in (None, 0)

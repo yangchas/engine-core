@@ -163,7 +163,9 @@ class HighPosAuctionContSelector:
                 and self.min_p25 <= _get(c, 'p25') <= self.max_p25 and _get(c, 'p32') >= _get(c, 'p25')
                 and _get(c, 'prev_auc_rank') <= self.max_prev_auc_rank and _get(c, 'ask1_3205') > 0 and _get(c, 'av1_3205') > 0]
         pool.sort(key=lambda c: (-_get(c, 'amt25_yuan'), _get(c, 'symbol')))
-        return _auction_result(pool, lambda c: _get(c, 'amt25_yuan'), 'ask1_3205')
+        history = snapshot.regime_raw.get('preopen_market_history')
+        top_k = 1 if isinstance(history, dict) and history.get('high_board_crowd_alert') is True else None
+        return _auction_result(pool, lambda c: _get(c, 'amt25_yuan'), 'ask1_3205', top_k)
 
 
 @dataclass(frozen=True)

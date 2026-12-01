@@ -63,7 +63,8 @@ def _preopen_deviation(prev, td_config, query_fn):
         board_rule_for_symbol, compute_abnormal_deviation_series,
     )
     empty = {'sev_pos_trigger_count': 0, 'sev_pos_trigger_symbols': [],
-             'high_board_crowd_alert': None, 'deviation_benchmark_mode': None}
+             'high_board_crowd_alert': None, 'deviation_benchmark_mode': None,
+             'prev_daily_kline_count': 0}
     start = prev - timedelta(days=65)
     try:
         if query_fn is None:
@@ -73,19 +74,25 @@ def _preopen_deviation(prev, td_config, query_fn):
             rows = query_fn('SELECT ts, symbol, close FROM core_data.daily_kline_v1 '
                             f"WHERE ts >= '{start} 00:00:00' AND ts < '{prev + timedelta(days=1)} 00:00:00'", td_config)
         bars = {}
+        prev_symbols = set()
         for row in rows:
             try:
                 day = date.fromisoformat(str(row.get('ts', ''))[:10])
-                symbol = str(row['symbol'])
+                symbol = str(row['symbol'] or '')
+                if not symbol:
+                    continue
+                if day == prev:
+                    prev_symbols.add(symbol)
                 board_rule_for_symbol(symbol)
             except (ValueError, KeyError, TypeError):
                 continue
             if start <= day <= prev:
                 bars.setdefault(day.isoformat(), {})[symbol] = {'close': row.get('close')}
-        if prev.isoformat() not in bars:
+        empty['prev_daily_kline_count'] = len(prev_symbols)
+        if len(prev_symbols) < 3000 or prev.isoformat() not in bars:
             return empty
         result = compute_abnormal_deviation_series(bars)[prev.isoformat()]
-        return {key: result[key] for key in ('sev_pos_trigger_count', 'sev_pos_trigger_symbols', 'high_board_crowd_alert')} | {'deviation_benchmark_mode': result['benchmark_mode']}
+        return {key: result[key] for key in ('sev_pos_trigger_count', 'sev_pos_trigger_symbols', 'high_board_crowd_alert')} | {'deviation_benchmark_mode': result['benchmark_mode'], 'prev_daily_kline_count': len(prev_symbols)}
     except Exception:
         return empty
 
@@ -150,7 +157,7 @@ def load_preopen_market_history(trade_date, td_config, *, prev_date=None, query_
             'active_monitoring_symbols': sorted(active), 'active_monitoring_count': len(active),
             'newly_monitored_symbols': sorted(newly),
             'regulatory_regime': 'HIGH_PRESSURE' if len(active) >= 3 or newly or deviation['high_board_crowd_alert'] is True else 'NORMAL',
-            **deviation, 'dt_seat_tags': tags, 'dragon_tiger_prev_count': count, 'status': 'ready' if count > 0 else 'degraded'}
+            **deviation, 'dt_seat_tags': tags, 'dragon_tiger_prev_count': count, 'status': 'ready' if count > 0 and deviation['prev_daily_kline_count'] >= 3000 else 'degraded'}
 
 
 def write_preopen_market_history_artifact(snapshot, out_dir):
