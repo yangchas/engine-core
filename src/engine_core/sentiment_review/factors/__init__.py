@@ -11,3 +11,7 @@ from .leader_divergence import compute_leader_divergence_factor
 from .theme_competition import compute_theme_competition_factor
 
 __all__ = [name for name in globals() if name.startswith('compute_')]
+
+# Explicit exports; the standalone series is not part of the pipeline registry.
+from .abnormal_deviation import (BoardRule, board_rule_for_symbol,
+                                 build_board_ew_proxy_index, compute_abnormal_deviation_series)
