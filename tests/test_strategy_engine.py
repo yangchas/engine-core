@@ -961,7 +961,7 @@ def test_live_email_inputs_forward_brake_fields(monkeypatch, tmp_path, enabled):
     monkeypatch.setattr(adapters, '_bars', lambda *args: {'2026-11-30': {}})
     monkeypatch.setattr(adapters, '_ticks', lambda *args: {'600001': {}})
     monkeypatch.setattr(adapters, '_ticks_after', lambda *args: {})
-    monkeypatch.setattr(adapters, '_read_names', lambda *args: {})
+    monkeypatch.setattr(adapters, '_read_names', lambda *args: {'600001': '名称一', '600002': '名称二'})
     monkeypatch.setattr(adapters, '_auction_candidates', lambda *args: [])
     monkeypatch.setattr(resonance, 'build_resonance_candidates', lambda *args, **kwargs: [])
     monkeypatch.setattr(market_history, 'read_preopen_market_history_artifact', lambda *args: artifact)
@@ -973,3 +973,36 @@ def test_live_email_inputs_forward_brake_fields(monkeypatch, tmp_path, enabled):
     opening = adapters.load_live_v1_open_inputs('2026-12-01', 'cfg', tmp_path)
     assert opening['enabled'] is enabled
     assert opening['sev_pos_trigger_count'] == 4 and opening['high_board_crowd_alert'] is True
+    assert auction['symbol_names']['600002'] == opening['symbol_names']['600002'] == '名称二'
+    assert auction['symbol_names']['600001'] == opening['symbol_names']['600001'] == '名称一'
+
+
+def test_c1596_mobile_cards_and_named_regulatory_symbols():
+    from engine_core.strategy_engine.mailer import build_auction_preopen_email, _preopen_summary, RECIPIENT
+    payload = {'prev_eod_temp': 75.8, 'total_picks': 1, 'sev_pos_trigger_count': 1,
+               'sev_pos_trigger_symbols': ['002771'], 'symbol_names': {'002771': '真视通'},
+               'high_board_crowd_alert': True, 'strategies': [{'name': 'c6_300_ice_pos20_top5',
+               'status': 'buy', 'reason': '低位', 'picks': [{'symbol': '301316', 'name': '慧博云通',
+               'price25': 10, 'p25': 2, 'amt25_yuan': 10000}]}]}
+    msg = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT])
+    body = msg.get_body(preferencelist=('html',)).get_content()
+    assert '昨温75.8°' in str(msg['Subject'])
+    assert str(msg['Subject']) not in body
+    assert '002771 真视通' in body
+    assert '002771 真视通' in '\n'.join(_preopen_summary(payload, {}))
+    assert 'font-size:15px' in body and 'max-width:600px' in body
+    assert '<table' not in body
+
+
+def test_c1596_c6_and_v1_cards():
+    from engine_core.strategy_engine.mailer import build_c6_preopen_email, build_v1_open_email, RECIPIENT
+    pick = {'symbol': '301316', 'name': '慧博云通', 'price25': 10, 'price32': 11,
+            'p25': 2, 'p32': 3, 'amt25_yuan': 10000, 'pos20_prev': 0.2, 'prev_pct_chg': -5}
+    c6 = build_c6_preopen_email('2026-12-01', {'prev_eod_temp': 20, 'candidates': [pick]}, recipients=[RECIPIENT])
+    v1 = build_v1_open_email('2026-12-01', {'picks': [pick], 'high_board_crowd_alert': True}, recipients=[RECIPIENT])
+    for msg in (c6, v1):
+        body = msg.get_body(preferencelist=('html',)).get_content()
+        assert '301316 慧博云通' in body and 'font-size:15px' in body and '<table' not in body
+        assert '买入' in body and '退出' in body
+    assert '昨温20.0°' in str(c6['Subject']) and str(c6['Subject']) not in c6.get_body(preferencelist=('html',)).get_content()
+    assert '【刹车片已生效】' in v1.get_body(preferencelist=('html',)).get_content()

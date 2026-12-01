@@ -410,6 +410,14 @@ def load_live_c6_preopen_inputs(trade_date, td_config, shadow_dir, stock_static_
     return result
 
 
+def _regulatory_names(artifact, names):
+    artifact = artifact or {}
+    keys = ('sev_pos_trigger_symbols', 'active_monitoring_symbols', 'newly_monitored_symbols')
+    symbols = {s for key in keys for s in (artifact.get(key) or [])}
+    return {'symbol_names': {s: names.get(s, '') for s in symbols},
+            **{key: artifact.get(key) or [] for key in keys}}
+
+
 def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_static_path=None):
     import json
     from datetime import date, timedelta
@@ -497,6 +505,7 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
             'picks': picks,
         })
     return {
+        **_regulatory_names(artifact, names),
         'trade_date': trade_date,
         'prev_eod_temp': temp,
         'prev_date': last.get('trade_date'),
@@ -549,7 +558,7 @@ def load_live_v1_open_inputs(trade_date, td_config, shadow_dir, stock_static_pat
         quotes_093205=t3205,
     )
     specs = [s for s in resolve_strategy_specs(root / 'strategies.json') if s.name == 'v1_h3_cont_2m']
-    alert_fields = {'high_board_crowd_alert': (artifact or {}).get('high_board_crowd_alert'),
+    alert_fields = {**_regulatory_names(artifact, names), 'high_board_crowd_alert': (artifact or {}).get('high_board_crowd_alert'),
                     'sev_pos_trigger_count': (artifact or {}).get('sev_pos_trigger_count')}
     if not specs:
         return {'trade_date': trade_date, 'enabled': False, 'picks': [], 'total_picks': 0, **alert_fields}
