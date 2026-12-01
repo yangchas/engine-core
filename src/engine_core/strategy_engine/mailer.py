@@ -115,6 +115,20 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
         subject = f"{subject_prefix} {trade_date} 触发{total}只 | {'/'.join(first_picks)} | 温度{temp:.1f}°"
     else:
         subject = f"{subject_prefix} {trade_date} 无买点(0只) | 温度{temp:.1f}°"
+    count = payload.get('sev_pos_trigger_count')
+    alert = payload.get('high_board_crowd_alert') is True
+    warning = None
+    if count is not None or alert:
+        count_text = f'{count}家' if count is not None else '未知'
+        warning = f'监管偏离撞线: {count_text}'
+        if alert:
+            symbols = ', '.join(str(s) for s in (payload.get('sev_pos_trigger_symbols') or []))
+            warning = f'【刹车片预警】{warning} [{symbols}] -> 高标退潮预警（高位接力自动缩容至 Top-1）'
+            subject += f' | 【刹车片预警】监管偏离撞线: {count_text}'
+        elif payload.get('high_board_crowd_alert') is False:
+            warning += ' -> 无预警'
+        else:
+            warning += ' -> 预警状态未知'
     meta_line = (f"昨日温度={temp:.1f}°（{'冰点' if payload.get('is_ice') else '非冰点'}） | "
                  f"监管={payload.get('regulatory_regime', '未知')} | 重点监控={payload.get('active_monitoring_count', 0)}只")
     strat_headers = ['策略', '状态', '说明', '09:30:05 候选标的']
@@ -132,10 +146,14 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
                               _num(p.get('p25'), signed=True), _num(amt_w), p.get('tag') or ''])
     note = '注：高位竞价开盘2分续强(09:32买) 需等待 09:30-09:32 连续竞价动量确认，将于 09:32 单独发送开盘买票邮件。'
     lines = [subject, meta_line, ' | '.join(strat_headers), *(' | '.join(r) for r in strat_rows)]
+    if warning:
+        lines.insert(2, warning)
     if pick_rows:
         lines.extend(['', ' | '.join(pick_headers), *(' | '.join(r) for r in pick_rows)])
     lines.append(note)
     body_html = f'<h2>{_esc(subject)}</h2><p>{_esc(meta_line)}</p>'
+    if warning:
+        body_html += f'<p style="color:#b91c1c;font-weight:bold">{_esc(warning)}</p>'
     body_html += _section('09:26 竞价策略扫描总览', _table(strat_headers, [[_esc(c) for c in r] for r in strat_rows]))
     if pick_rows:
         body_html += _section('触发买入明细（09:30:05 卖一挂单）', _table(pick_headers, [[_esc(c) for c in r] for r in pick_rows]))
@@ -157,6 +175,8 @@ def build_v1_open_email(trade_date, payload, *, recipients, subject_prefix='[V1 
         rows.append([str(i), p['symbol'], p.get('name') or '未知', _num(p.get('price32')),
                      _num(p.get('p25'), signed=True), _num(p.get('p32'), signed=True), _num(amt_w)])
     instruction = '策略 高位竞价开盘2分续强(09:32买)：09:32:05 卖一挂单等权买入，次日 09:31:30 退出。'
+    if payload.get('high_board_crowd_alert') is True:
+        instruction += '【刹车片已生效】昨日监管撞线>=3家，高位接力已自动缩容至Top-1'
     lines = [subject, ' | '.join(headers), *(' | '.join(r) for r in rows), instruction]
     body_html = f'<h2>{_esc(subject)}</h2>'
     if rows:

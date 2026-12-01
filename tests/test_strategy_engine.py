@@ -923,3 +923,53 @@ def test_preopen_incomplete_daily_kline_degrades():
     assert result['status'] == 'degraded'
     assert result['high_board_crowd_alert'] is None
     assert result['sev_pos_trigger_count'] in (None, 0)
+
+
+def test_preopen_and_open_email_brake_alert():
+    from engine_core.strategy_engine.mailer import build_auction_preopen_email, build_v1_open_email, RECIPIENT
+    payload = {'prev_eod_temp': 30, 'sev_pos_trigger_count': 4,
+               'sev_pos_trigger_symbols': ['600001', '600002'], 'high_board_crowd_alert': True}
+    msg = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT])
+    for text in (str(msg['Subject']), msg.get_body(preferencelist=('plain',)).get_content(),
+                 msg.get_body(preferencelist=('html',)).get_content()):
+        assert '监管偏离撞线: 4家' in text
+        assert '刹车片预警' in text
+    assert '600001' in msg.get_body(preferencelist=('plain',)).get_content()
+    msg = build_v1_open_email('2026-12-01', payload, recipients=[RECIPIENT])
+    for part in ('plain', 'html'):
+        assert '【刹车片已生效】' in msg.get_body(preferencelist=(part,)).get_content()
+
+
+def test_preopen_email_brake_no_alert_and_missing_count():
+    from engine_core.strategy_engine.mailer import build_auction_preopen_email, RECIPIENT
+    def body(payload):
+        return build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT]).get_body(preferencelist=('plain',)).get_content()
+    assert '监管偏离撞线: 0家 -> 无预警' in body({'sev_pos_trigger_count': 0, 'high_board_crowd_alert': False})
+    assert '预警状态未知' in body({'sev_pos_trigger_count': 0})
+    assert '监管偏离撞线: 未知' in body({'high_board_crowd_alert': True})
+    assert '监管偏离撞线' not in body({})
+
+
+@pytest.mark.parametrize('enabled', [False, True])
+def test_live_email_inputs_forward_brake_fields(monkeypatch, tmp_path, enabled):
+    from types import SimpleNamespace
+    from engine_core.strategy_engine import adapters, engine, market_history, resonance
+    from engine_core.sentiment_review.adapters import td_reader
+    artifact = {'newly_monitored_symbols': ['600001'], 'sev_pos_trigger_count': 4,
+                'sev_pos_trigger_symbols': ['600002'], 'high_board_crowd_alert': True}
+    monkeypatch.setattr(td_reader, 'TDReader', lambda **kwargs: object())
+    monkeypatch.setattr(adapters, '_bars', lambda *args: {'2026-11-30': {}})
+    monkeypatch.setattr(adapters, '_ticks', lambda *args: {'600001': {}})
+    monkeypatch.setattr(adapters, '_ticks_after', lambda *args: {})
+    monkeypatch.setattr(adapters, '_read_names', lambda *args: {})
+    monkeypatch.setattr(adapters, '_auction_candidates', lambda *args: [])
+    monkeypatch.setattr(resonance, 'build_resonance_candidates', lambda *args, **kwargs: [])
+    monkeypatch.setattr(market_history, 'read_preopen_market_history_artifact', lambda *args: artifact)
+    monkeypatch.setattr(engine.RegimeHistoryStore, 'before', lambda *args: [{'trade_date': '2026-11-30', 'eod_temp': 30}])
+    spec = SimpleNamespace(name='v1_h3_cont_2m', selector=SimpleNamespace(select=lambda snap: SimpleNamespace(picks=[])))
+    monkeypatch.setattr(engine, 'resolve_strategy_specs', lambda *args: [spec] if enabled else [])
+    auction = adapters.load_live_auction_preopen_inputs('2026-12-01', 'cfg', tmp_path)
+    assert {key: auction[key] for key in artifact} == artifact
+    opening = adapters.load_live_v1_open_inputs('2026-12-01', 'cfg', tmp_path)
+    assert opening['enabled'] is enabled
+    assert opening['sev_pos_trigger_count'] == 4 and opening['high_board_crowd_alert'] is True
