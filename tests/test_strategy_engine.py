@@ -1096,3 +1096,23 @@ def test_c1601_near_severe_and_empty_render():
     assert '无买点 ｜ 策略未触发' in body
     empty = build_auction_preopen_email('2026-12-01', {}, recipients=[RECIPIENT]).get_body(preferencelist=('html',)).get_content()
     assert 'core-block' not in empty and '监管' not in str(build_auction_preopen_email('2026-12-01', {}, recipients=[RECIPIENT])['Subject'])
+
+
+def test_live_monitoring_fn_merges_only_when_not_strict_pit(monkeypatch):
+    from engine_core.strategy_engine import market_history
+    monkeypatch.setattr(market_history, '_preopen_deviation', lambda *args: {
+        'sev_pos_trigger_count': 0, 'sev_pos_trigger_symbols': [],
+        'high_board_crowd_alert': False, 'prev_daily_kline_count': 3000})
+    def query(sql, config):
+        if 'key_monitoring' in sql:
+            return []
+        return [{'row_count': 1}] if 'count(*)' in sql else []
+    live = lambda: [{'symbol': '002242', 'period_start_date': '2026-12-01',
+                     'period_end_date': '2026-12-14', 'first_request_date': '2026-12-01'}]
+    res_live = market_history.load_preopen_market_history('2026-12-01', 'cfg', prev_date='2026-11-30',
+                                                        query_fn=query, live_monitoring_fn=live)
+    assert res_live['active_monitoring_symbols'] == ['002242']
+    assert res_live['monitoring_windows'] == {'002242': '12-01~12-14'}
+    res_pit = market_history.load_preopen_market_history('2026-12-01', 'cfg', prev_date='2026-11-30',
+                                                       query_fn=query, strict_historical_pit=True, live_monitoring_fn=live)
+    assert res_pit['active_monitoring_symbols'] == []

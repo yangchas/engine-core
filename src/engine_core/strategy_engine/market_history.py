@@ -1,10 +1,13 @@
 """Read-only pre-open market history and optional external synchronization."""
 import json
 import subprocess
-from datetime import date, timedelta
+import sys
+from datetime import date, datetime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 CALENDAR = Path('/home/exedev/core-data/trade_calendar/calendar.json')
+KAIPANLA_SRC = Path('/home/exedev/validation/stock-chaos-api/src/src')
 
 # Frozen from Phase 31 seat-style OOS study; exact source seat names.
 PREMIUM_SEATS = frozenset(['东方证券无锡梁清路', '中国银河证券宜昌新世纪', '东莞证券常熟东南大道', '东北证券佛山分公司', '国泰海通证券上海浦东新区锦康路', '华鑫证券成都交子大道', '华鑫证券绍兴胜利东路', '华鑫证券上海宛平南路', '东亚前海证券深圳分公司', '中国银河证券北京陶然桥', '国泰海通证券成都北一环路', '开源证券西安太华路', '国泰海通证券武汉紫阳东路', '开源证券西安西大街', '中信建投证券福州东街'])
@@ -98,7 +101,28 @@ def _preopen_deviation(prev, td_config, query_fn):
         return empty
 
 
-def load_preopen_market_history(trade_date, td_config, *, prev_date=None, query_fn=None, strict_historical_pit=False):
+def _fetch_live_key_monitoring_rows():
+    try:
+        if KAIPANLA_SRC.is_dir() and str(KAIPANLA_SRC) not in sys.path:
+            sys.path.insert(0, str(KAIPANLA_SRC))
+        from kaipanla_plate import KaipanlaClient
+        from kaipanla_plate.market_data import KaipanlaMarketDataClient
+        payload = KaipanlaMarketDataClient(KaipanlaClient(timeout=10.0, retries=0)).get_key_monitoring_stocks()
+    except Exception:
+        return []
+    rows = []
+    for item in payload.get('List') or ():
+        if not isinstance(item, (list, tuple)) or len(item) < 4:
+            continue
+        sym, _, start, end = item[0], item[1], item[2], item[3]
+        if sym and start and end:
+            rows.append({'symbol': str(sym), 'period_start_date': str(start),
+                         'period_end_date': str(end), 'first_request_date': str(start)})
+    return rows
+
+
+def load_preopen_market_history(trade_date, td_config, *, prev_date=None, query_fn=None,
+                                strict_historical_pit=False, live_monitoring_fn=None):
     day = date.fromisoformat(str(trade_date))
     if prev_date is None:
         calendar = json.loads(CALENDAR.read_text(encoding='utf-8'))
@@ -111,8 +135,13 @@ def load_preopen_market_history(trade_date, td_config, *, prev_date=None, query_
     if prev >= day:
         raise ValueError('prev_date must precede trade_date')
     query = query_fn or _query
-    rows = query('SELECT symbol, period_start_date, period_end_date, first_request_date '
-                 'FROM stock_market_history_2026.key_monitoring_period_v1', td_config)
+    rows = list(query('SELECT symbol, period_start_date, period_end_date, first_request_date '
+                      'FROM stock_market_history_2026.key_monitoring_period_v1', td_config))
+    if not strict_historical_pit:
+        if live_monitoring_fn is not None:
+            rows.extend(live_monitoring_fn())
+        elif query_fn is None and day == datetime.now(ZoneInfo('Asia/Shanghai')).date():
+            rows.extend(_fetch_live_key_monitoring_rows())
     active, newly, monitoring_windows = set(), set(), {}
     for row in rows:
         symbol = row['symbol']
