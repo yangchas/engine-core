@@ -25,7 +25,7 @@ class SoloVol3xLift35Selector:
             av = q.get('av1', _get(c, 'av1_35'))
             lift = _get(c, 'lift_35')
             if (not symbol or not name or 'ST' in name.upper() or '退' in name or
-                    _get(c, 'in_key_monitoring') is True or not _number(lift) or
+                    _get(c, 'in_key_monitoring') is True or not _number(lift) or lift <= 0 or
                     not _number(ask) or ask <= 0 or not _number(av) or av <= 0):
                 continue
             pool.append((c, ask))

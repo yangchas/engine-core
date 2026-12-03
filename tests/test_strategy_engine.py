@@ -72,6 +72,44 @@ def test_c1638_selection_and_in_memory_themes():
     assert _solo_candidates(registry, members, names, today, past[:-1], opening, {}) == []
 
 
+def test_c1641_reference_preserves_real_multiple_memberships(monkeypatch):
+    import gzip
+    from pathlib import Path
+    from engine_core.data_pipeline.reference_snapshot_td import ReferenceSnapshotStore
+    from engine_core.strategy_engine.adapters import _solo_reference
+    root = Path('tests/fixtures/real/core_artifacts/c594')
+    def rows(dataset, day):
+        with gzip.open(root / dataset / day / 'current/rows.jsonl.gz', 'rt') as f:
+            return [json.loads(line) for line in f]
+    registry, members = rows('plate_registry', '2026-10-13'), rows('plate_members', '2026-10-28')
+    names = {r.get('code') or r.get('plate_code'): r['name'] for r in registry}
+    groups = {}
+    for row in members:
+        if row['plate_code'] in names:
+            groups.setdefault(row['symbol'], set()).add(names[row['plate_code']])
+    symbol, expected = next((s, v) for s, v in groups.items() if len(v) > 1)
+    def read(self, dataset, cutoff):
+        return {'rows': registry if dataset == 'plate_registry' else members}
+    monkeypatch.setattr(ReferenceSnapshotStore, 'read_as_of', read)
+    class Reader:
+        connect_options = {}
+        def read_members(self, *args):
+            return {'rows': []}
+    _, actual, _ = _solo_reference(Reader(), '2026-12-03T09:25:00+08:00')
+    assert all(symbol in actual[name] for name in expected)
+
+
+def test_c1641_selector_rejects_nonpositive_real_price_changes():
+    from engine_core.strategy_engine.selector import SoloVol3xLift35Selector
+    with open('tests/fixtures/real/td_stock_tick_2026-11-16_002129_092457_092503_1352.json') as f:
+        data = json.load(f)
+    first, last = (dict(zip(data['columns'], r)) for r in data['rows'])
+    for change in (0, 100 * (last['px_milli'] - first['px_milli']) / first['pc_milli']):
+        row = dict(symbol=last['symbol'], name='公司', theme='主题', crowding_multiple=4.,
+                   lift_35=change, ask1_35=last['ap1_milli'] / 1000, av1_35=last['av1'])
+        assert not SoloVol3xLift35Selector().select(snapshot(solo_vol3x_candidates=[row])).picks
+
+
 def test_c1639_solo_allows_one_missing_auction_member():
     from engine_core.strategy_engine.adapters import _solo_candidates
     symbols = {'600001', '600002', '600003', '600004'}
