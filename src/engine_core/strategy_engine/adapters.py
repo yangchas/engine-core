@@ -821,7 +821,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
         t3505 = _ticks_after(reader, trade_date, '09:35:05', '09:35:00')
         registry, solo_members, solo_names = _solo_reference(reader, trade_date + 'T09:25:00+08:00')
         prior_auctions = [_ticks(reader, d, '09:25:00') for d in dates[-5:]]
-        solo = _solo_candidates(registry, solo_members, solo_names, t25, prior_auctions, t3505, artifact)
+        solo = _solo_candidates(registry, solo_members, {**names, **solo_names}, t25, prior_auctions, t3505, artifact)
     _ice_fields(candidates, bars, dates, t4500, artifact)
     auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25) if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'} else []
     for c in auction:
