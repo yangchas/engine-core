@@ -125,7 +125,17 @@ def _solo_reference(reader, cutoff):
     from engine_core.data_pipeline.reference_snapshot_td import ReferenceSnapshotStore
     with ReferenceSnapshotStore(connect=lambda: taos.connect(**reader.connect_options)) as store:
         registry = store.read_as_of('plate_registry', cutoff)
-    members, names = _members(reader.read_members(cutoff, False))
+        pm = store.read_as_of('plate_members', cutoff)
+    from collections import defaultdict
+    plate_names = {str(row.get('code') or row.get('plate_code')): row.get('name')
+                   for row in (registry or {}).get('rows', [])
+                   if (row.get('code') or row.get('plate_code')) and row.get('name')}
+    members = defaultdict(set)
+    for row in (pm or {}).get('rows', []):
+        name, symbol = plate_names.get(str(row.get('plate_code') or '')), row.get('symbol')
+        if name and symbol:
+            members[name].add(str(symbol))
+    _, names = _members(pm)
     return registry, members, names
 
 
