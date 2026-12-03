@@ -153,13 +153,54 @@ def test_c1640_solo_static_names_fill_missing_reference_names(monkeypatch):
     assert all(names[symbol] for symbol, *_ in picks)
 
 
+@pytest.mark.parametrize('new_signal', [True, False])
+def test_c1643_sell_timing_with_real_tick_quotes(monkeypatch, new_signal):
+    from engine_core.strategy_engine.engine import all_strategy_specs
+    from engine_core.strategy_engine.regime import PrevWeatherSoloRegime
+    from engine_core.strategy_engine.selector import SoloVol3xLift35Selector
+
+    def real_quote(symbol):
+        from pathlib import Path
+        path = next(Path('tests/fixtures/real').glob(f'td_stock_tick_2026-11-16_{symbol}_092430_092600_*.json'))
+        data = json.loads(path.read_text())
+        rows = (dict(zip(data['columns'], row)) for row in data['rows'])
+        return next(row for row in rows if all(row.get(k, 0) > 0 for k in ('ap1_milli', 'bp1_milli', 'av1', 'bv1')))
+
+    old, new = real_quote('002242'), real_quote('300779')
+    from pathlib import Path
+    path = next(Path('tests/fixtures/real').glob('td_stock_tick_2026-11-16_002242_092430_092600_*.json'))
+    data = json.loads(path.read_text())
+    later = next(dict(zip(data['columns'], row)) for row in reversed(data['rows'])
+                 if dict(zip(data['columns'], row)).get('bp1_milli', 0) > 0 and dict(zip(data['columns'], row)).get('bv1', 0) > 0)
+    monkeypatch.setattr(PrevWeatherSoloRegime, 'detect', lambda self, snap, history: RegimeDecision('WARM_SOLO', 1, 1, {}, ()))
+    def select(self, snap):
+        symbols = tuple(snap.quotes_093505)[-1:] if snap.solo_vol3x_candidates else ()
+        return SelectionResult((), tuple((s, 1, snap.quotes_093505[s]['ap1_milli'] / 1000, '') for s in symbols), {})
+    monkeypatch.setattr(SoloVol3xLift35Selector, 'select', select)
+    spec = next(s for s in all_strategy_specs() if s.name == 'solo_vol3x_lift35')
+    ledger = SingleAccountLedger(initial_cash=1000, cost_bps=0)
+    engine = StrategyEngine(spec, ledger)
+    day1 = snapshot(quotes_093505={old['symbol']: old}, solo_vol3x_candidates=[old])
+    engine.run_intraday(day1)
+    assert ledger.cash == pytest.approx(0)
+    day2 = replace(day1, trade_date='2026-01-13', prior_trade_date='2026-01-12', asof_ts='2026-01-13T09:45:30',
+                   quotes_093505={old['symbol']: old, new['symbol']: new}, quotes_094500={old['symbol']: later},
+                   solo_vol3x_candidates=[new] if new_signal else [])
+    trades = engine.run_intraday(day2)['execution']['trades']
+    assert [t['side'] for t in trades] == (['SELL', 'BUY'] if new_signal else ['SELL'])
+    assert trades[0]['price'] == (old if new_signal else later)['bp1_milli'] / 1000
+    if new_signal:
+        assert trades[1]['symbol'] == new['symbol']
+        assert ledger.cash == pytest.approx(0)
+
+
 def test_c1638_execution_and_mail():
     from engine_core.strategy_engine.engine import all_strategy_specs
     from engine_core.strategy_engine.mailer import build_intraday_shadow_email, RECIPIENT
     spec = next(s for s in all_strategy_specs() if s.name == 'solo_vol3x_lift35')
     assert not spec.enabled and spec.buy_quotes_attr == 'quotes_093505' and spec.sell_quotes_attr == 'quotes_094500'
     rows = [dict(symbol='600001', name='公司', theme='主题', crowding_multiple=4., lift_35=2., ask1_35=10., av1_35=1)]
-    qbuy = {'600001': {'ap1_milli': 10000, 'av1': 1}}
+    qbuy = {'600001': {'ap1_milli': 10000, 'av1': 1}, '600002': {'bp1_milli': 11000, 'bv1': 1}}
     snap = snapshot(quotes_093505=qbuy, quotes_094500={}, solo_vol3x_candidates=rows)
     raw = snapshot().regime_raw
     history = [{**raw, 'trade_date': f'2025-12-{i:02}'} for i in range(1, 11)] + [{**raw, 'trade_date': snap.prior_trade_date}]
@@ -170,8 +211,8 @@ def test_c1638_execution_and_mail():
     ledger.positions = [Position('600002', 10, 8, '2026-01-09', 'old')]
     snap = replace(snap, quotes_094500={'600002': {'bp1_milli': 12000, 'bv1': 1}}, quotes_0945={'600002': {'bp1_milli': 20000, 'bv1': 1}})
     result = StrategyEngine(spec, ledger, Store()).run_intraday(snap)
-    assert result['execution']['trades'][0]['price'] == 10
-    assert result['execution']['trades'][1]['price'] == 12
+    assert result['execution']['trades'][0]['price'] == 11
+    assert result['execution']['trades'][1]['price'] == 10
     missing = replace(snap, quotes_093505={}, quotes_0945={'600001': {'ap1_milli': 20000, 'av1': 1}})
     no_buy = StrategyEngine(spec, SingleAccountLedger(cost_bps=0), Store()).run_intraday(missing)
     assert no_buy['execution']['trades'] == []
