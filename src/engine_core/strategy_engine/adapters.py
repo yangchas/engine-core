@@ -483,7 +483,8 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.exists() else {}
     cache_dir = cfg.get('kaipan_cache_dir') if isinstance(cfg, dict) else None
     cache = load_kaipan_cache(cache_dir) if cache_dir else []
-    resonance = build_resonance_candidates(bars, dates, _cache_available_by(cache, trade_date + 'T09:25:00+08:00'), {c['symbol']: c for c in auction}, include_theme_followers=True)
+    resonance_cache, resonance_source = _resonance_cache(reader, cache, dates, trade_date)
+    resonance = build_resonance_candidates(bars, dates, resonance_cache, {c['symbol']: c for c in auction}, include_theme_followers=True)
     regime_raw = {'prev_eod_temp': temp, 'macro_as_of': last.get('trade_date'), 'preopen_market_history': artifact}
     snapshot = MarketSnapshot(
         trade_date=trade_date,
@@ -493,7 +494,7 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
         candidates=(),
         quotes_0945={},
         regime_raw=regime_raw,
-        source_metadata={'mode': 'auction_preopen'},
+        source_metadata={'mode': 'auction_preopen', 'resonance_source': resonance_source},
         auction_candidates=tuple(auction),
         resonance_candidates=tuple(resonance),
         quotes_093005=ticks,
@@ -626,6 +627,47 @@ def _cache_available_by(records, cutoff):
     return [record for record in records if available(record)]
 
 
+def _resonance_cache(reader, cache, dates, trade_date):
+    from datetime import datetime
+    from engine_core.sentiment_review.adapters.kaipan_cache import parse_historical_cohorts
+
+    cutoff = trade_date + 'T09:25:00+08:00'
+    records = _cache_available_by(cache, cutoff)
+    by_date = {r['trade_date']: r for r in records if r.get('trade_date') in dates
+               and parse_historical_cohorts(r)['official_streaks'] is not None}
+    grouped = {}
+    for row in reader.read('limit_up_detail', dates[0], dates[-1]):
+        day = str(row.get('trade_date') or '')[:10]
+        if day not in dates or day > dates[-1] or day in by_date:
+            continue
+        timestamps = (row.get('available_at'), row.get('first_observed_at'))
+        for available in (value for value in timestamps if value):
+            try:
+                if datetime.fromisoformat(str(available)) > datetime.fromisoformat(cutoff):
+                    break
+            except (TypeError, ValueError):
+                break
+        else:
+            available = None
+        if available:
+            continue
+        symbol = str(row.get('symbol') or '')
+        try:
+            streak = int(row.get('lb_days'))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if len(symbol) != 6 or not symbol.isascii() or not symbol.isdigit() or streak < 1:
+            continue
+        values = [None] * 16
+        values[0], values[1], values[5], values[15] = symbol, row.get('name'), row.get('theme') or row.get('reason_plates_text'), streak
+        grouped.setdefault(day, {str(i): {'ok': True, 'data': {'info': [[]]}} for i in range(1, 6)})[str(min(streak, 5))]['data']['info'][0].append(values)
+    for day, bans in grouped.items():
+        by_date[day] = {'trade_date': day, 'available_at': None, 'his_bans': bans, 'source': 'td_limit_up_detail'}
+    source = ('degraded_missing_limit_up' if len(dates) < 2 or any(d not in by_date for d in dates[-2:])
+              else 'td_limit_up_detail' if grouped else 'kaipan_cache')
+    return list(by_date.values()), source
+
+
 def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stock_static_path=None, shadow_dir=None):
     from datetime import date, timedelta
     from pathlib import Path
@@ -653,6 +695,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
         config = json.loads(config_path.read_text(encoding='utf-8')) if config_path.exists() else {}
         kaipan_cache_dir = config.get('kaipan_cache_dir')
     cache = load_kaipan_cache(kaipan_cache_dir) if kaipan_cache_dir else []
+    resonance_cache, resonance_source = _resonance_cache(reader, cache, dates, trade_date)
     cohorts = _cohorts(cache, prev, cutoff)
     kaipan_source = 'kaipan_cache' if cohorts else 'daily_kline_v1_fallback'
     if not cohorts:
@@ -727,12 +770,12 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
         c.update(tag)
         c['dt_net_buy_ratio'] = tag.get('net_buy_ratio')
     from .resonance import build_resonance_candidates
-    resonance = build_resonance_candidates(bars, dates, _cache_available_by(cache, trade_date + 'T09:25:00+08:00'), {c['symbol']: c for c in auction}, include_theme_followers=True) if enabled & {'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'} else []
+    resonance = build_resonance_candidates(bars, dates, resonance_cache, {c['symbol']: c for c in auction}, include_theme_followers=True) if enabled & {'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'} else []
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
                           quotes_094500=t4500,
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,
                           auction_candidates=auction, resonance_candidates=resonance,
-                          source_metadata={'membership': 'latest_fallback' if fallback else 'as_of', 'kaipan': kaipan_source,
+                          source_metadata={'membership': 'latest_fallback' if fallback else 'as_of', 'kaipan': kaipan_source, 'resonance_source': resonance_source,
                                            'stock_names': 'static_fallback_may_be_retrospective'})
 
 
