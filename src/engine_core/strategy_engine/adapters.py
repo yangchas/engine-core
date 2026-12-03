@@ -139,6 +139,39 @@ def _solo_reference(reader, cutoff):
     return registry, members, names
 
 
+def _solo_anchor_members(reader, registry, members, dates):
+    import json
+    import re
+    from collections import defaultdict
+
+    if not dates:
+        return members
+    window = dates[-20:]
+    plate_names = {str(row.get('code') or row.get('plate_code')): row.get('name')
+                   for row in (registry or {}).get('rows', [])
+                   if (row.get('code') or row.get('plate_code')) and row.get('name')}
+    history = defaultdict(set)
+    for row in reader.read('limit_up_detail', window[0], window[-1]):
+        if str(row.get('trade_date') or '')[:10] not in window:
+            continue
+        symbol = str(row.get('symbol') or '')
+        if not symbol:
+            continue
+        try:
+            codes = json.loads(row.get('reason_zscodes_json') or '[]')
+        except (TypeError, ValueError):
+            codes = []
+        if not isinstance(codes, list):
+            codes = []
+        for code in [*codes, row.get('main_reason_plate_code')]:
+            name = plate_names.get(str(code))
+            if name:
+                history[symbol].add(name)
+        history[symbol].update(name.strip() for name in re.split(r'[、,+]', str(row.get('reason_plates_text') or '')) if name.strip())
+    return {name: {symbol for symbol in symbols if not history.get(symbol) or name in history[symbol]}
+            for name, symbols in members.items()}
+
+
 def _cohorts(cache, previous, cutoff=None):
     from datetime import datetime
     from engine_core.sentiment_review.adapters.kaipan_cache import parse_historical_cohorts
@@ -830,6 +863,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if 'solo_vol3x_lift35' in enabled:
         t3505 = _ticks_after(reader, trade_date, '09:35:05', '09:35:00')
         registry, solo_members, solo_names = _solo_reference(reader, trade_date + 'T09:25:00+08:00')
+        solo_members = _solo_anchor_members(reader, registry, solo_members, dates)
         prior_auctions = [_ticks(reader, d, '09:25:00') for d in dates[-5:]]
         solo = _solo_candidates(registry, solo_members, {**names, **solo_names}, t25, prior_auctions, t3505, artifact)
     _ice_fields(candidates, bars, dates, t4500, artifact)
