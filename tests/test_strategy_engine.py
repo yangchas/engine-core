@@ -40,6 +40,64 @@ def test_regime_swaps_and_warmup():
     assert WeatherSoloRegime(temp_threshold=101).detect(snap, history).label == 'COLD_SOLO'
 
 
+def test_c1638_prev_regime_ignores_today():
+    from engine_core.strategy_engine.regime import PrevWeatherSoloRegime
+    snap = snapshot(regime_raw={'gap': -100})
+    raw = snapshot().regime_raw
+    history = [{**raw, 'trade_date': f'2025-12-{i:02}', 'time': '09:45'} for i in range(1, 11)]
+    history.append({**raw, 'trade_date': snap.prior_trade_date, 'time': '09:45'})
+    assert PrevWeatherSoloRegime().detect(snap, history).label == 'WARM_SOLO'
+    history[-1]['gap'] = .1
+    assert PrevWeatherSoloRegime().detect(snap, history).label == 'CROWDED'
+    assert PrevWeatherSoloRegime().detect(snap, history[:-1]).label == 'RED'
+
+
+def test_c1638_selection_and_in_memory_themes():
+    from engine_core.strategy_engine.adapters import _solo_candidates
+    from engine_core.strategy_engine.selector import SoloVol3xLift35Selector
+    members = {'主题': {'600001', '600002', '600003', '600004'}, '宽基': {'600005'}}
+    names = {s: '公司' for group in members.values() for s in group}
+    today = {s: {'px_milli': 10100, 'pc_milli': 10000, 'amt_yuan': 400} for s in names}
+    past = [{s: {**row, 'amt_yuan': 100} for s, row in today.items()} for _ in range(5)]
+    opening = {s: {'px_milli': 10200 + i * 100, 'pc_milli': 10000, 'ap1_milli': 10000, 'av1': 1} for i, s in enumerate(sorted(names))}
+    opening['600004']['av1'] = 0
+    registry = {'rows': [{'name': '主题', 'class': 'THEME'}, {'name': '宽基', 'class': 'BROAD'}]}
+    rows = _solo_candidates(registry, members, names, today, past, opening, {'active_monitoring_symbols': ['600002']})
+    snap = snapshot(quotes_093505=opening, solo_vol3x_candidates=rows)
+    result = SoloVol3xLift35Selector().select(snap)
+    assert [p[0] for p in result.picks] == ['600003', '600001']
+    assert '主题' in result.evidence[0]['reason'] and '4.00' in result.evidence[0]['reason']
+    snap = replace(snap, regime_raw={'preopen_market_history': {'high_board_crowd_alert': True}})
+    assert len(SoloVol3xLift35Selector().select(snap).picks) == 1
+    assert _solo_candidates(registry, members, names, today, past[:-1], opening, {}) == []
+
+
+def test_c1638_execution_and_mail():
+    from engine_core.strategy_engine.engine import all_strategy_specs
+    from engine_core.strategy_engine.mailer import build_intraday_shadow_email, RECIPIENT
+    spec = next(s for s in all_strategy_specs() if s.name == 'solo_vol3x_lift35')
+    assert not spec.enabled and spec.buy_quotes_attr == 'quotes_093505' and spec.sell_quotes_attr == 'quotes_094500'
+    rows = [dict(symbol='600001', name='公司', theme='主题', crowding_multiple=4., lift_35=2., ask1_35=10., av1_35=1)]
+    qbuy = {'600001': {'ap1_milli': 10000, 'av1': 1}}
+    snap = snapshot(quotes_093505=qbuy, quotes_094500={}, solo_vol3x_candidates=rows)
+    raw = snapshot().regime_raw
+    history = [{**raw, 'trade_date': f'2025-12-{i:02}'} for i in range(1, 11)] + [{**raw, 'trade_date': snap.prior_trade_date}]
+    class Store:
+        def before(self, day): return history
+        def append(self, *args, **kwargs): pass
+    ledger = SingleAccountLedger(cost_bps=0)
+    ledger.positions = [Position('600002', 10, 8, '2026-01-09', 'old')]
+    snap = replace(snap, quotes_094500={'600002': {'bp1_milli': 12000, 'bv1': 1}}, quotes_0945={'600002': {'bp1_milli': 20000, 'bv1': 1}})
+    result = StrategyEngine(spec, ledger, Store()).run_intraday(snap)
+    assert result['execution']['trades'][0]['price'] == 10
+    assert result['execution']['trades'][1]['price'] == 12
+    missing = replace(snap, quotes_093505={}, quotes_0945={'600001': {'ap1_milli': 20000, 'av1': 1}})
+    no_buy = StrategyEngine(spec, SingleAccountLedger(cost_bps=0), Store()).run_intraday(missing)
+    assert no_buy['execution']['trades'] == []
+    msg = build_intraday_shadow_email(snap.trade_date, {spec.name: result}, recipients=[RECIPIENT])
+    assert '新独秀' in msg.get_body(preferencelist=('html',)).get_content()
+
+
 def test_selection_funnel_and_gem_cap():
     cs = [candidate('300001', ret_45=12), candidate('301002', ret_45=11), candidate('300003', ret_45=10),
           candidate('600001', ret_45=5), candidate('000001', prev_streak=2), candidate('000002', prev_broken=1),

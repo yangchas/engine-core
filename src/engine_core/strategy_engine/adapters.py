@@ -74,6 +74,60 @@ def _members(snapshot):
     return members, {s: next(iter(v)) for s, v in names.items() if len(v) == 1}
 
 
+def _solo_candidates(registry, members, names, today, previous, opening, artifact):
+    from math import isfinite
+    from statistics import mean
+    valid = lambda x: isinstance(x, (int, float)) and isfinite(x)
+    def ret(t):
+        px, pc = t.get('px_milli'), t.get('pc_milli')
+        return 100 * (px / pc - 1) if valid(px) and valid(pc) and px > 0 and pc > 0 else None
+    if len(previous) != 5 or not registry:
+        return []
+    ranked = []
+    for row in registry.get('rows', []):
+        name = row.get('name')
+        symbols = members.get(name, ())
+        if row.get('class') not in ('THEME', 'NICHE') or not symbols:
+            continue
+        amounts = [[ticks.get(s, {}).get('amt_yuan') for s in symbols] for ticks in [today, *previous]]
+        # Incomplete observations must never silently become zero.
+        if any(not all(valid(v) and v >= 0 for v in values) for values in amounts):
+            continue
+        totals = [sum(values) for values in amounts]
+        returns = [ret(today.get(s, {})) for s in symbols]
+        returns = [v for v in returns if v is not None]
+        baseline = mean(totals[1:])
+        if baseline > 0 and returns and totals[0] / baseline >= 3 and mean(returns) > 0:
+            ranked.append((totals[0] / baseline, name, symbols))
+    ranked.sort(key=lambda r: (-r[0], r[1]))
+    result, seen = [], set()
+    for multiple, name, symbols in ranked[:2]:
+        for symbol in sorted(symbols):
+            if symbol in seen:
+                continue
+            seen.add(symbol)
+            t35 = opening.get(symbol, {})
+            r25, r35 = ret(today.get(symbol, {})), ret(t35)
+            ap = t35.get('ap1_milli')
+            active = (artifact or {}).get('active_monitoring_symbols')
+            result.append({'symbol': symbol, 'name': names.get(symbol), 'theme': name,
+                'crowding_multiple': multiple, 'ret_25': r25, 'ret_35': r35,
+                'lift_35': r35 - r25 if r35 is not None and r25 is not None else None,
+                'ask1_35': ap / 1000 if valid(ap) else None, 'av1_35': t35.get('av1'),
+                'in_key_monitoring': symbol in active if isinstance(active, list) else None,
+                'high_board_crowd_alert': (artifact or {}).get('high_board_crowd_alert')})
+    return result
+
+
+def _solo_reference(reader, cutoff):
+    import taos
+    from engine_core.data_pipeline.reference_snapshot_td import ReferenceSnapshotStore
+    with ReferenceSnapshotStore(connect=lambda: taos.connect(**reader.connect_options)) as store:
+        registry = store.read_as_of('plate_registry', cutoff)
+    members, names = _members(reader.read_members(cutoff, False))
+    return registry, members, names
+
+
 def _cohorts(cache, previous, cutoff=None):
     from datetime import datetime
     from engine_core.sentiment_review.adapters.kaipan_cache import parse_historical_cohorts
@@ -760,7 +814,13 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if artifact and artifact.get('prev_date') != prev:
         artifact = None
     raw['preopen_market_history'] = artifact
-    t4500 = _ticks_after(reader, trade_date, '09:45:00', '09:43:59') if enabled & {'c6_ice_low_vol_45', 'dt_s3_seat_follow', 'sym_vol_clean_res'} else {}
+    t4500 = _ticks_after(reader, trade_date, '09:45:00', '09:43:59') if enabled & {'c6_ice_low_vol_45', 'dt_s3_seat_follow', 'sym_vol_clean_res', 'solo_vol3x_lift35'} else {}
+    t3505, solo = {}, []
+    if 'solo_vol3x_lift35' in enabled:
+        t3505 = _ticks_after(reader, trade_date, '09:35:05', '09:35:00')
+        registry, solo_members, solo_names = _solo_reference(reader, trade_date + 'T09:25:00+08:00')
+        prior_auctions = [_ticks(reader, d, '09:25:00') for d in dates[-5:]]
+        solo = _solo_candidates(registry, solo_members, solo_names, t25, prior_auctions, t3505, artifact)
     _ice_fields(candidates, bars, dates, t4500, artifact)
     auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25) if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'} else []
     for c in auction:
@@ -774,8 +834,10 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
                           quotes_094500=t4500,
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,
-                          auction_candidates=auction, resonance_candidates=resonance,
+                          auction_candidates=auction, resonance_candidates=resonance, quotes_093505=t3505, solo_vol3x_candidates=solo,
                           source_metadata={'membership': 'latest_fallback' if fallback else 'as_of', 'kaipan': kaipan_source, 'resonance_source': resonance_source,
+                                           'solo_source_cutoff': trade_date + 'T09:25:00+08:00' if 'solo_vol3x_lift35' in enabled else None,
+                                           'solo_data_status': ('CANDIDATES_PRESENT' if solo else 'EMPTY_OR_INSUFFICIENT') if 'solo_vol3x_lift35' in enabled else 'DISABLED',
                                            'stock_names': 'static_fallback_may_be_retrospective'})
 
 
