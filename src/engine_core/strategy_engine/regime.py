@@ -32,6 +32,28 @@ class WeatherSoloRegime:
 
 
 @dataclass(frozen=True)
+class PrevWeatherSoloRegime(WeatherSoloRegime):
+    def detect(self, snapshot, history=()):
+        prior = sorted((r for r in history if r.get('trade_date') and r['trade_date'] < snapshot.trade_date), key=lambda r: r['trade_date'])
+        matching = [r for r in prior if r['trade_date'] == snapshot.prior_trade_date]
+        if not matching:
+            return RegimeDecision('RED', 0, 0, {'source_cutoff': snapshot.prior_trade_date + 'T09:45:00'}, ('MISSING_T1',))
+        t1 = matching[-1]
+        before = [{**r, 'time': r.get('time', '09:45')} for r in prior if r['trade_date'] < t1['trade_date']]
+        score = compute_sentiment_temperature(t1, before, time='09:45', window=self.window, min_periods=self.min_periods)
+        temp, gap, top = score['temperature'], t1.get('gap'), t1.get('top100_avg_pct')
+        metrics = {'temperature': temp, 'gap': gap, 'top100_avg_pct': top, 'history_n': score['history_n'], 'source_cutoff': t1['trade_date'] + 'T09:45:00'}
+        if temp is None:
+            return RegimeDecision('RED', 0, 0, metrics, ('WARMUP_INCOMPLETE',))
+        if not all(isinstance(v, (int, float)) and isfinite(v) for v in (gap, top)):
+            return RegimeDecision('RED', 0, 0, metrics, ('MISSING_REGIME_INPUT',))
+        if gap < self.gap_threshold:
+            return RegimeDecision('CROWDED', 0, 0, metrics, ('GAP_BELOW_THRESHOLD',))
+        label = 'WARM_SOLO' if temp >= self.temp_threshold and top > self.top100_floor else 'COLD_SOLO'
+        return RegimeDecision(label, 1, .35, metrics, ())
+
+
+@dataclass(frozen=True)
 class Pos20Regime:
     threshold: float = 30.0
 

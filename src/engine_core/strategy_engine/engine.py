@@ -2,8 +2,8 @@
 from dataclasses import asdict, dataclass, replace
 import json
 from pathlib import Path
-from .regime import WeatherSoloRegime, MacroB1Regime, AlwaysOnBaselineRegime, BearIceRegime, AuctionAlwaysOnRegime
-from .selector import MainThemeNormalizedAccelSelector, LowPos20SectorSelector, ChiNextIceBigDropSelector, HighPosAuctionContSelector, DragonTigerSeatSelector, ExtremeIceLowVol45Selector
+from .regime import WeatherSoloRegime, PrevWeatherSoloRegime, MacroB1Regime, AlwaysOnBaselineRegime, BearIceRegime, AuctionAlwaysOnRegime
+from .selector import MainThemeNormalizedAccelSelector, LowPos20SectorSelector, ChiNextIceBigDropSelector, HighPosAuctionContSelector, DragonTigerSeatSelector, ExtremeIceLowVol45Selector, SoloVol3xLift35Selector
 from .portfolio import SyncSwitchPortfolioPolicy
 from .resonance import SymbioticResonanceSelector, ThemeSuccessionResonanceSelector, SoloUpperShadowBreakoutSelector
 
@@ -68,19 +68,20 @@ class StrategyEngine:
         regime = self.spec.regime.detect(snapshot, history)
         selection = self.spec.selector.select(snapshot)
         buy_quotes = getattr(snapshot, self.spec.buy_quotes_attr)
-        if self.spec.name == 'c6_ice_low_vol_45':
+        if self.spec.name in ('c6_ice_low_vol_45', 'solo_vol3x_lift35'):
             buy_quotes = buy_quotes if buy_quotes is not None else {}
         else:
             buy_quotes = buy_quotes or snapshot.quotes_0945
         sell_quotes = getattr(snapshot, self.spec.sell_quotes_attr)
-        if sell_quotes is None: sell_quotes = {} if self.spec.name == 'c6_ice_low_vol_45' else snapshot.quotes_0945
+        if sell_quotes is None: sell_quotes = {} if self.spec.name in ('c6_ice_low_vol_45', 'solo_vol3x_lift35') else snapshot.quotes_0945
         policy_snapshot = replace(snapshot, quotes_0945=sell_quotes) if self.spec.sell_quotes_attr != 'quotes_0945' else snapshot
         intents = self.spec.policy.plan(policy_snapshot, regime, selection, self.ledger.positions)
-        executed = self.ledger.execute_intraday(snapshot.trade_date, intents, snapshot.quotes_0945, buy_quotes=buy_quotes, sell_quotes=sell_quotes, buy_before_sell=self.spec.buy_before_sell)
+        execution_fallback = {} if self.spec.name == 'solo_vol3x_lift35' else snapshot.quotes_0945
+        executed = self.ledger.execute_intraday(snapshot.trade_date, intents, execution_fallback, buy_quotes=buy_quotes, sell_quotes=sell_quotes, buy_before_sell=self.spec.buy_before_sell)
         if self.history_store:
             self.history_store.append({**snapshot.regime_raw, 'trade_date': snapshot.trade_date, 'time': '09:45'}, overwrite=True)
         names = {}
-        for candidate in (*snapshot.candidates, *snapshot.auction_candidates):
+        for candidate in (*snapshot.candidates, *snapshot.auction_candidates, *snapshot.solo_vol3x_candidates):
             symbol = candidate.get('symbol') if isinstance(candidate, dict) else candidate.symbol
             name = candidate.get('name') if isinstance(candidate, dict) else candidate.name
             if symbol and name:
@@ -94,6 +95,7 @@ class StrategyEngine:
 def all_strategy_specs():
     old = MainThemeNormalizedAccelSelector()
     return (StrategySpec('b1_low_pos20', MacroB1Regime(), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='macro'),
+            StrategySpec('solo_vol3x_lift35', PrevWeatherSoloRegime(), SoloVol3xLift35Selector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_093505', sell_quotes_attr='quotes_094500', buy_before_sell=True, enabled=False),
             StrategySpec('b1_dual_green', MacroB1Regime(True, .30), LowPos20SectorSelector(prefer_up45_in_bear=True), SyncSwitchPortfolioPolicy()),
             StrategySpec('baseline_low_pos20', AlwaysOnBaselineRegime(), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='baseline', enabled=False),
             StrategySpec('r2_b1_ice25_s6', MacroB1Regime(allow_bear_ice=True), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='macro'),

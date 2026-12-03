@@ -13,6 +13,7 @@ from engine_core import report_mailer
 RECIPIENT = '412826313@qq.com'
 NAMES = ('main_a_p2', 'main_a_p2_lu_hold', 'baseline_pos20')
 STRATEGY_DISPLAY_NAMES = {
+    'solo_vol3x_lift35': '新独秀放量(09:35买)',
     'c6_ice_low_vol_45': '极冰企稳(09:45买)',
     'b1_low_pos20': '牛市低位板块(09:45买)',
     'b1_dual_green': '牛熊双模快打(09:45买)',
@@ -29,6 +30,7 @@ STRATEGY_DISPLAY_NAMES = {
 
 
 _SHORT_NAMES = {
+    'solo_vol3x_lift35': '新独秀35',
     'c6_ice_low_vol_45': '极冰企稳',
     'c6_300_ice_pos20_top5': '冰点', 'dt_s3_seat_follow': '龙虎榜',
     'v1_h3_cont_2m': 'V1', 'sym_3b_res_auc_pos': '3B共生',
@@ -250,7 +252,7 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
         for p in strategy.get('picks') or []:
             name = f"{p['symbol']} {p.get('name') or '未知'}"
             detail = f"09:25价 {_num(p.get('price25'))} / 涨幅 {_num(p.get('p25'), '%', True)} / 竞价额 {_wan(p.get('amt25_yuan'))}"
-            sell_time = {'c6_300_ice_pos20_top5': '09:45', 'dt_s3_seat_follow': '09:45', 'sym_vol_clean_res': '09:45', 'sym_3b_res_auc_pos': '09:31:30', 'sym_succ_auc_pos': '09:31:30', 'solo_shd_break_pos': '09:31:30'}.get(strategy['name'])
+            sell_time = {'solo_vol3x_lift35': '09:45', 'c6_300_ice_pos20_top5': '09:45', 'dt_s3_seat_follow': '09:45', 'sym_vol_clean_res': '09:45', 'sym_3b_res_auc_pos': '09:31:30', 'sym_succ_auc_pos': '09:31:30', 'solo_shd_break_pos': '09:31:30'}.get(strategy['name'])
             sell = f'次日 {sell_time} 退出' if sell_time else '卖出时间未知'
             instruction = f"09:30:05 卖一挂单买入；{sell}；原因：{reason} {p.get('tag') or ''}"
             lines.append(f'{name} | {detail} | {instruction}')
@@ -354,6 +356,9 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     rows = []
     for e in selection.get('evidence', []):
         bt = buy_by_sym.get(e['symbol'])
+        if main.get('strategy') == 'solo_vol3x_lift35':
+            rows.append([_esc(e['rank']), _esc(e['symbol']), _esc(e.get('reason', ''))])
+            continue
         if bt:
             amt = bt['qty'] * bt['price']
             pos_cell = f"<strong style='color:#d93025'>{amt/equity_ref*100:.1f}% / {_wan(amt)}</strong>"
@@ -374,7 +379,8 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     trigger_line = f'<div style="margin-bottom:5px;color:#374151">{_esc(explain)}</div>'
     if regime['target_exposure'] == 0:
         trigger_line += '<div style="background:#fef2f2;color:#b91c1c;padding:4px 8px;border-radius:4px;margin-bottom:5px">未触发买点，今日空仓观望 · 今日候补观察（未买入）</div>'
-    evidence_table = ''.join(_compact_card('<br>'.join(f'{_esc(label)}：{cell}' for label, cell in zip(['#', '标的', '板块/板', '09:25→09:45(加速)', '归一化分', '承接', '09:45成交额', '卖一价', '买入仓位/金额', '昨日基因'], row))) for row in rows) if rows else '<div style="color:#6b7280">暂无通过护栏的候选</div>'
+    evidence_labels = ['#', '标的', '选股原因'] if main.get('strategy') == 'solo_vol3x_lift35' else ['#', '标的', '板块/板', '09:25→09:45(加速)', '归一化分', '承接', '09:45成交额', '卖一价', '买入仓位/金额', '昨日基因']
+    evidence_table = ''.join(_compact_card('<br>'.join(f'{_esc(label)}：{cell}' for label, cell in zip(evidence_labels, row))) for row in rows) if rows else '<div style="color:#6b7280">暂无通过护栏的候选</div>'
     compare = []
     lines = [f'影子策略 {trade_date}', '大盘环境与因子 10：', f"temp45={temp} top100={top} gap={gap} pos20={raw.get('pos20_med')} regime={regime['label']} target_exposure={regime['target_exposure']}", explain, 'B1 Top3 主线板块：' + ', '.join(str(t['theme']) + ' ' + _num(t.get('p45'), '%', True) for t in details), '选股漏斗：' + funnel_text, '漏斗明细：' + ' → '.join(f'{key}={funnel.get(key, "未知")}' for key in keys)]
     if regime['target_exposure'] == 0:
@@ -411,7 +417,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
             detail = f"价格 {_num(trade.get('price'))} / 涨幅 {_num(evidence.get('ret_45'), '%', True)} / 竞价额 {_wan(evidence.get('amt25_yuan'))}"
             reason = '、'.join(record['regime'].get('reasons') or []) or '策略条件满足'
             buy_cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(symbol)} {_esc(name)}</strong> {_badge(short)}<br>{_esc(detail)}<br>买入原因：{_esc(reason)}'))
-    cand_cards = ''.join(_compact_card(
+    cand_cards = evidence_table if main.get('strategy') == 'solo_vol3x_lift35' else ''.join(_compact_card(
         f"<strong>#{row[0]}</strong> {row[1]} {_badge(row[2])}<br>"
         f"09:25→09:45 {row[3]} ｜ 归一化分 {row[4]} ｜ 09:45成交额 {row[6]} ｜ 卖一 {row[7]} ｜ 昨日基因 {row[9]}"
     ) for row in rows) if rows else '<div style="color:#6b7280">暂无通过护栏的候选</div>'

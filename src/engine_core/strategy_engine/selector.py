@@ -13,6 +13,35 @@ def _number(value):
 
 
 @dataclass(frozen=True)
+class SoloVol3xLift35Selector:
+    top_k: int = 3
+
+    def select(self, snapshot):
+        pool = []
+        for c in snapshot.solo_vol3x_candidates:
+            symbol, name = _get(c, 'symbol'), _get(c, 'name')
+            q = (snapshot.quotes_093505 or {}).get(symbol, {})
+            ask = q.get('ap1_milli') / 1000 if _number(q.get('ap1_milli')) else _get(c, 'ask1_35')
+            av = q.get('av1', _get(c, 'av1_35'))
+            lift = _get(c, 'lift_35')
+            if (not symbol or not name or 'ST' in name.upper() or '退' in name or
+                    _get(c, 'in_key_monitoring') is True or not _number(lift) or
+                    not _number(ask) or ask <= 0 or not _number(av) or av <= 0):
+                continue
+            pool.append((c, ask))
+        pool.sort(key=lambda item: (-_get(item[0], 'lift_35'), _get(item[0], 'symbol')))
+        history = snapshot.regime_raw.get('preopen_market_history') or {}
+        alert = history.get('high_board_crowd_alert') is True or any(_get(c, 'high_board_crowd_alert') is True for c, _ in pool)
+        selected, seen = [], set()
+        for c, ask in pool:
+            if _get(c, 'symbol') not in seen and len(selected) < (1 if alert else self.top_k):
+                selected.append((c, ask)); seen.add(_get(c, 'symbol'))
+        evidence = tuple({'symbol': _get(c, 'symbol'), 'rank': i, 'reason': f"板块{_get(c, 'theme')}，放量{_get(c, 'crowding_multiple'):.2f}倍，拉升{_get(c, 'lift_35'):.2f}%"} for i, (c, _) in enumerate(selected, 1))
+        picks = tuple((_get(c, 'symbol'), _get(c, 'lift_35'), ask, _get(c, 'theme')) for c, ask in selected)
+        return SelectionResult(tuple(dict.fromkeys(_get(c, 'theme') for c, _ in selected)), picks, {'selected': len(picks)}, (), evidence)
+
+
+@dataclass(frozen=True)
 class MainThemeNormalizedAccelSelector:
     top_themes: int = 3
     top_k: int = 5
