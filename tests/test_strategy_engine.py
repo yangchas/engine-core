@@ -183,6 +183,7 @@ def test_shadow_adapter_uses_prior_bars_and_membership_fallback(monkeypatch):
     assert ('daily_kline', '2025-10-14', '2026-01-11') in calls
     assert snap.source_metadata['membership'] == 'latest_fallback'
     assert snap.source_metadata['kaipan'] == 'daily_kline_v1_fallback'
+    assert snap.source_metadata['resonance_source'] == 'degraded_missing_limit_up'
     assert snap.candidates[0]['pos20_prev'] is None
     assert snap.regime_raw['yest_2p_avg_pct'] is None
 
@@ -971,7 +972,7 @@ def test_live_email_inputs_forward_brake_fields(monkeypatch, tmp_path, enabled):
                 'sev_pos_trigger_symbols': ['600002'], 'high_board_crowd_alert': True,
                 'sev_pos_trigger_times': {'600002': '11-30'}, 'monitoring_windows': {'600001': '12-01~12-14'},
                 'near_severe_symbols': ['600003'], 'near_severe_rooms': {'600003': 8.5}}
-    monkeypatch.setattr(td_reader, 'TDReader', lambda **kwargs: object())
+    monkeypatch.setattr(td_reader, 'TDReader', lambda **kwargs: SimpleNamespace(read=lambda *args: []))
     monkeypatch.setattr(adapters, '_bars', lambda *args: {'2026-11-30': {}})
     monkeypatch.setattr(adapters, '_ticks', lambda *args: {'600001': {}})
     monkeypatch.setattr(adapters, '_ticks_after', lambda *args: {})
@@ -1168,3 +1169,32 @@ def test_c1626_snapshot_fields_and_compact_email():
     msg = build_intraday_shadow_email('2026-01-12', {spec.name: decision}, recipients=[RECIPIENT])
     body = msg.get_body(preferencelist=('html',)).get_content()
     assert '极冰企稳' in str(msg['Subject']) and '极冰企稳' in body and '600001' in body
+
+
+def test_td_limit_up_cache_conversion_and_missing_dates():
+    from engine_core.strategy_engine import adapters
+    from engine_core.strategy_engine.resonance import build_resonance_candidates, SoloUpperShadowBreakoutSelector
+    from types import SimpleNamespace
+    dates = [f'2026-11-{d:02}' for d in range(23, 30)]
+    class Reader:
+        def read(self, dataset, start, end):
+            assert dataset == 'limit_up_detail' and start == dates[0]
+            return [{'trade_date': d, 'symbol': s, 'name': s, 'lb_days': streak, 'theme': '芯片', 'available_at': None}
+                    for d in (dates[-2], dates[-1]) for s, streak in [('600001', 2), ('600002', 1)]]
+    cache, source = adapters._resonance_cache(Reader(), [], dates, '2026-12-01')
+    assert source == 'td_limit_up_detail'
+    bars = {d: {'600002': {'volume_shares': 100}} for d in dates}
+    candidates = build_resonance_candidates(bars, dates, cache, {'600002': {'p25': 4, 'amt25_yuan': 100}}, include_theme_followers=True)
+    assert [c['symbol'] for c in candidates] == ['600002']
+    candidates[0].update(prev_amt_yuan=2e8, is_breakout=True, prev_upper_shadow=.04)
+    assert SoloUpperShadowBreakoutSelector().select(SimpleNamespace(resonance_candidates=candidates)).picks[0][0] == '600002'
+    _, source = adapters._resonance_cache(Reader(), [], dates + ['2026-12-01'], '2026-12-02')
+    assert source == 'degraded_missing_limit_up'
+    class LateReader:
+        def read(self, *args):
+            return [{'trade_date': dates[-1], 'symbol': '600003', 'lb_days': 1,
+                     'available_at': '2026-12-01T09:26:00+08:00'}]
+    kept = dict(cache[0], available_at='2026-11-30T08:00:00+08:00')
+    result, source = adapters._resonance_cache(LateReader(), [kept], dates, '2026-12-01')
+    assert source == 'degraded_missing_limit_up'
+    assert result == [kept]
