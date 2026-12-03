@@ -85,6 +85,25 @@ def test_c1639_solo_allows_one_missing_auction_member():
     assert _solo_candidates(registry, {'主题': symbols}, {}, today, past, {}, {}) == []
 
 
+@pytest.mark.live
+def test_c1640_solo_static_names_fill_missing_reference_names(monkeypatch):
+    from engine_core.strategy_engine import adapters, engine
+    from engine_core.strategy_engine.selector import SoloVol3xLift35Selector
+
+    reference = adapters._solo_reference
+    def without_reference_names(reader, cutoff):
+        registry, members, _ = reference(reader, cutoff)
+        return registry, members, {}
+    monkeypatch.setattr(adapters, '_solo_reference', without_reference_names)
+    monkeypatch.setattr(engine, 'resolve_strategy_specs',
+                        lambda _: [s for s in engine.all_strategy_specs() if s.name == 'solo_vol3x_lift35'])
+    snap = adapters.load_live_shadow_snapshot('2026-12-03', '/home/exedev/validation/operator-runs/taos-cfg')
+    picks = SoloVol3xLift35Selector().select(snap).picks
+    assert picks
+    names = {c['symbol']: c['name'] for c in snap.solo_vol3x_candidates}
+    assert all(names[symbol] for symbol, *_ in picks)
+
+
 def test_c1638_execution_and_mail():
     from engine_core.strategy_engine.engine import all_strategy_specs
     from engine_core.strategy_engine.mailer import build_intraday_shadow_email, RECIPIENT
