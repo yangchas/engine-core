@@ -146,6 +146,9 @@ def _candidates(members, names, ticks25, ticks45, cohorts, themes):
     from engine_core.sentiment_review.factors._common import pct
     streaks, broken = cohorts.get('official_streaks'), cohorts.get('official_broken_symbols')
     candidates = []
+    covered = set().union(*members.values()) if members else set()
+    universe = set(ticks25) | set(ticks45)
+    members = {**members, None: {s for s in universe - covered if s.startswith(('00', '60', '300', '301'))}}
     for theme, symbols in members.items():
         for symbol in sorted(symbols):
             row = ticks45.get(symbol, {})
@@ -161,6 +164,28 @@ def _candidates(members, names, ticks25, ticks45, cohorts, themes):
                 av1=row.get('av1'), prev_streak=streaks.get(symbol, 0) if streaks is not None and (cohorts.get('streak_valid') is None or symbol in cohorts['streak_valid']) else None,
                 prev_broken=int(symbol in broken) if broken is not None and (cohorts.get('broken_valid') is None or symbol in cohorts['broken_valid']) else None))
     return candidates
+
+
+
+def _ice_fields(candidates, bars, dates, quotes, artifact=None):
+    from math import isfinite
+    def number(x):
+        return isinstance(x, (int, float)) and isfinite(x)
+    monitored = artifact.get('active_monitoring_symbols') if artifact else None
+    for c in candidates:
+        symbol = c['symbol']
+        bar = bars[dates[-1]].get(symbol, {})
+        volumes = [bars[d].get(symbol, {}).get('volume_shares') for d in dates[-6:-1]]
+        volume = bar.get('volume_shares')
+        c['vol_ratio_5d'] = (volume / (sum(volumes) / 5) if len(volumes) == 5 and number(volume) and volume >= 0
+                              and all(number(v) and v >= 0 for v in volumes) and sum(volumes) > 0 else None)
+        c['prev_amt_yuan'] = bar.get('amount_yuan')
+        c['in_key_monitoring'] = symbol in monitored if isinstance(monitored, list) else None
+        q = quotes.get(symbol, {})
+        px, pc, ap = q.get('px_milli'), q.get('pc_milli'), q.get('ap1_milli')
+        c['ice_ret_45'] = 100 * (px / pc - 1) if number(px) and number(pc) and px > 0 and pc > 0 else None
+        c['ice_ask1'] = ap / 1000 if number(ap) else None
+        c['ice_av1'] = q.get('av1')
 
 
 def _bars(reader, start, end):
@@ -260,7 +285,7 @@ def load_backtest_snapshots(dataset_path, td_config, kaipan_cache_dir, stock_sta
         t25, t45 = ticks(d, '09:25:00'), ticks(d, '09:45:30')
         t3005, t3130 = ticks(d, '09:30:05'), ticks(d, '09:31:30')
         t32, t3205 = ticks(d, '09:32:00'), ticks(d, '09:32:05')
-        t4500, prev_t25 = ticks(d, '09:45:00'), ticks(prev, '09:25:00')
+        t4500, prev_t25 = _ticks_after(reader, d, '09:45:00', '09:43:59'), ticks(prev, '09:25:00')
         if not t25 or not t45 or not bars.get(d): raise ValueError(f'missing quotes or close for {d}')
         themes = [dict(r) for r in p['factors']['auction_themes_5d']['features'] if r.get('n', 0) >= 5 and r.get('p45') is not None]
         prior_macro = macro.get(prev, {})
@@ -279,9 +304,10 @@ def load_backtest_snapshots(dataset_path, td_config, kaipan_cache_dir, stock_sta
             if len(window) == 20 and valid(close) and all(valid(x) for x in highs + lows) and max(highs) > min(lows):
                 return 100 * (close - min(lows)) / (max(highs) - min(lows))
             return None
-        positions = {symbol: position(symbol) for symbols in members.values() for symbol in symbols}
+        positions = {c['symbol']: position(c['symbol']) for c in candidates}
         for candidate in candidates:
             candidate['pos20_prev'] = positions.get(candidate['symbol'])
+        _ice_fields(candidates, bars, prior, t4500)
         for theme in themes:
             group = [c for c in candidates if c['theme'] == theme.get('theme')]
             values = [c['pos20_prev'] for c in group if c['pos20_prev'] is not None]
@@ -691,6 +717,8 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if artifact and artifact.get('prev_date') != prev:
         artifact = None
     raw['preopen_market_history'] = artifact
+    t4500 = _ticks_after(reader, trade_date, '09:45:00', '09:43:59') if enabled & {'c6_ice_low_vol_45', 'dt_s3_seat_follow', 'sym_vol_clean_res'} else {}
+    _ice_fields(candidates, bars, dates, t4500, artifact)
     auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25) if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'} else []
     for c in auction:
         symbol = c['symbol']
@@ -701,7 +729,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     from .resonance import build_resonance_candidates
     resonance = build_resonance_candidates(bars, dates, _cache_available_by(cache, trade_date + 'T09:25:00+08:00'), {c['symbol']: c for c in auction}, include_theme_followers=True) if enabled & {'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'} else []
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
-                          quotes_094500=_ticks_after(reader, trade_date, '09:45:00', '09:43:59') if enabled & {'dt_s3_seat_follow', 'sym_vol_clean_res'} else None,
+                          quotes_094500=t4500,
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,
                           auction_candidates=auction, resonance_candidates=resonance,
                           source_metadata={'membership': 'latest_fallback' if fallback else 'as_of', 'kaipan': kaipan_source,

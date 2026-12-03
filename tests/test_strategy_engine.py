@@ -419,7 +419,7 @@ def test_low_pos_selector_and_registry():
     from engine_core.strategy_engine.selector import LowPos20SectorSelector
     from engine_core.strategy_engine.engine import all_strategy_specs
     active = default_strategy_specs()
-    assert [s.name for s in active] == ['b1_low_pos20', 'b1_dual_green', 'baseline_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'solo_shd_break_pos']
+    assert [s.name for s in active] == ['b1_low_pos20', 'b1_dual_green', 'baseline_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'c6_ice_low_vol_45', 'v1_h3_cont_2m', 'solo_shd_break_pos']
     assert {'main_a_p2', 'main_a_p2_lu_hold'} <= {s.name for s in all_strategy_specs() if not s.enabled}
     themes = [{'theme': 'A', 'pos20_prev': 1, 'up45': 0, 'members': 5},
               {'theme': 'B', 'pos20_prev': 2, 'up45': 100, 'members': 5},
@@ -454,14 +454,14 @@ def test_macro_history_update_is_idempotent_and_asof(tmp_path, monkeypatch):
 def test_resolve_strategy_specs_config_toggle(tmp_path):
     from engine_core.strategy_engine.engine import resolve_strategy_specs
     cfg = tmp_path / 'strategies.json'
-    assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_low_pos20', 'b1_dual_green', 'baseline_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'solo_shd_break_pos']
+    assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_low_pos20', 'b1_dual_green', 'baseline_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'c6_ice_low_vol_45', 'v1_h3_cont_2m', 'solo_shd_break_pos']
     cfg.write_text(json.dumps({
         'b1_low_pos20': {'enabled': True},
         'b1_dual_green': {'enabled': False},
         'baseline_low_pos20': False,
         'main_a_p2': {'enabled': True},
     }), encoding='utf-8')
-    assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'solo_shd_break_pos', 'main_a_p2']
+    assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'c6_ice_low_vol_45', 'v1_h3_cont_2m', 'solo_shd_break_pos', 'main_a_p2']
 
 
 def test_eod_email_and_daily_summary_include_decision_trace_and_macro(tmp_path):
@@ -1116,3 +1116,47 @@ def test_live_monitoring_fn_merges_only_when_not_strict_pit(monkeypatch):
     res_pit = market_history.load_preopen_market_history('2026-12-01', 'cfg', prev_date='2026-11-30',
                                                        query_fn=query, strict_historical_pit=True, live_monitoring_fn=live)
     assert res_pit['active_monitoring_symbols'] == []
+
+
+def test_c1626_ice_low_vol_selector_boundaries():
+    from engine_core.strategy_engine.selector import ExtremeIceLowVol45Selector
+    from engine_core.strategy_engine.regime import BearIceRegime
+    base = dict(name='公司', pos20_prev=30., vol_ratio_5d=1., prev_amt_yuan=5e7,
+                ret_25=-5., ret_45=-4., ask1=10., av1=1, in_key_monitoring=False)
+    valid = [dict(base, symbol=s, pos20_prev=p) for s, p in [('600001', 10), ('300001', 5), ('301001', 5), ('000001', 30)]]
+    invalid = [dict(base, symbol='600099', **kw) for kw in [
+        {'name': 'ST公司'}, {'name': '退市'}, {'name': 'N新股'}, {'in_key_monitoring': True},
+        {'pos20_prev': 30.1}, {'pos20_prev': None}, {'vol_ratio_5d': 1.01}, {'vol_ratio_5d': None},
+        {'prev_amt_yuan': 49999999}, {'prev_amt_yuan': None}, {'ret_25': -5.01}, {'ret_25': 0},
+        {'ret_25': None}, {'ret_45': -5.}, {'ret_45': None}, {'ask1': 0}, {'av1': 0}]]
+    invalid.append(dict(base, symbol='688001'))
+    result = ExtremeIceLowVol45Selector().select(snapshot(candidates=valid + invalid))
+    assert [p[0] for p in result.picks] == ['300001', '301001', '600001']
+    assert all('vr5' in e['reason'] and 'ret25' in e['reason'] for e in result.evidence)
+    assert BearIceRegime().detect(snapshot(regime_raw={'prev_eod_temp': 25})).target_exposure > 0
+    assert BearIceRegime().detect(snapshot(regime_raw={'prev_eod_temp': 25.01})).target_exposure == 0
+
+
+def test_c1626_snapshot_fields_and_compact_email():
+    from engine_core.strategy_engine.adapters import _candidates, _ice_fields
+    from engine_core.strategy_engine.engine import all_strategy_specs
+    from engine_core.strategy_engine.mailer import build_intraday_shadow_email, RECIPIENT
+    dates = [f'2026-01-0{i}' for i in range(1, 7)]
+    bars = {d: {'600001': {'volume_shares': 100, 'amount_yuan': 5e7}} for d in dates}
+    t25 = {'600001': {'px_milli': 9500, 'pc_milli': 10000}}
+    t45 = {'600001': {'px_milli': 9700, 'pc_milli': 10000, 'ap1_milli': 9700, 'av1': 1}}
+    rows = _candidates({}, {'600001': '公司'}, t25, t45, {}, [])
+    _ice_fields(rows, bars, dates, t45, {'active_monitoring_symbols': ['600001']})
+    assert len(rows) == 1 and rows[0]['theme'] is None
+    assert rows[0]['vol_ratio_5d'] == 1 and rows[0]['prev_amt_yuan'] == 5e7
+    assert rows[0]['in_key_monitoring'] is True and rows[0]['ice_ask1'] == 9.7 and rows[0]['ice_av1'] == 1
+    assert abs(rows[0]['ice_ret_45'] + 3) < 1e-9
+    spec = next(s for s in all_strategy_specs() if s.name == 'c6_ice_low_vol_45')
+    assert spec.buy_quotes_attr == spec.sell_quotes_attr == 'quotes_094500'
+    decision = {'regime': {'label': 'BEAR_ICE', 'target_exposure': .5, 'metrics': {}},
+                'selection': {'themes': [], 'funnel_counts': {}},
+                'execution': {'cash': 900, 'trades': [{'side': 'BUY', 'symbol': '600001', 'qty': 10, 'price': 10, 'fee': 1}]},
+                'positions': [], 'stock_names': {'600001': '公司'}}
+    msg = build_intraday_shadow_email('2026-01-12', {spec.name: decision}, recipients=[RECIPIENT])
+    body = msg.get_body(preferencelist=('html',)).get_content()
+    assert '极冰企稳' in str(msg['Subject']) and '极冰企稳' in body and '600001' in body

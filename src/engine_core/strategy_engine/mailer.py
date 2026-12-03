@@ -13,6 +13,7 @@ from engine_core import report_mailer
 RECIPIENT = '412826313@qq.com'
 NAMES = ('main_a_p2', 'main_a_p2_lu_hold', 'baseline_pos20')
 STRATEGY_DISPLAY_NAMES = {
+    'c6_ice_low_vol_45': '极冰企稳(09:45买)',
     'b1_low_pos20': '牛市低位板块(09:45买)',
     'b1_dual_green': '牛熊双模快打(09:45买)',
     'baseline_low_pos20': '无门控低位对照(09:45买)',
@@ -28,6 +29,7 @@ STRATEGY_DISPLAY_NAMES = {
 
 
 _SHORT_NAMES = {
+    'c6_ice_low_vol_45': '极冰企稳',
     'c6_300_ice_pos20_top5': '冰点', 'dt_s3_seat_follow': '龙虎榜',
     'v1_h3_cont_2m': 'V1', 'sym_3b_res_auc_pos': '3B共生',
     'sym_succ_auc_pos': '身位卡位', 'solo_shd_break_pos': '独秀突破',

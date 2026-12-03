@@ -180,3 +180,32 @@ class DragonTigerSeatSelector:
                 and _get(c, 'amt25_yuan') >= 10_000_000 and -5 <= _get(c, 'p25') <= 8]
         pool.sort(key=lambda c: (-_get(c, 'dt_net_buy_ratio'), _get(c, 'symbol')))
         return _auction_result(pool, lambda c: _get(c, 'dt_net_buy_ratio'), 'ask1_3005', 3)
+
+
+@dataclass(frozen=True)
+class ExtremeIceLowVol45Selector:
+    top_k: int = 3
+
+    def select(self, snapshot):
+        pool = []
+        for c in snapshot.candidates:
+            symbol, name = str(_get(c, 'symbol', '')), _get(c, 'name')
+            if not _auction_universe(c, ('00', '60', '300', '301')) or name.upper().startswith(('N', 'C')) or _get(c, 'in_key_monitoring') is True:
+                continue
+            pos, vr, amount, r25 = (_get(c, k) for k in ('pos20_prev', 'vol_ratio_5d', 'prev_amt_yuan', 'ret_25'))
+            r45 = _get(c, 'ice_ret_45', _get(c, 'ret_45'))
+            ask = _get(c, 'ice_ask1', _get(c, 'ask1'))
+            av = _get(c, 'ice_av1', _get(c, 'av1'))
+            if (all(_number(x) for x in (pos, vr, amount, r25, r45, ask, av)) and
+                    pos <= 30 and vr <= 1 and amount >= 5e7 and -5 <= r25 < 0 and r45 > r25 and ask > 0 and av > 0):
+                pool.append((symbol, pos, vr, r25, r45, ask))
+        pool.sort(key=lambda r: (r[1], r[0]))
+        selected, seen = [], set()
+        for row in pool:
+            if row[0] not in seen and len(selected) < self.top_k:
+                selected.append(row)
+                seen.add(row[0])
+        picks = tuple((s, -pos, ask, '') for s, pos, vr, r25, r45, ask in selected)
+        evidence = tuple({'symbol': s, 'rank': i, 'reason': f'pos20={pos:.2f}, vr5={vr:.2f}, ret25->ret45={r25:.2f}->{r45:.2f}'}
+                         for i, (s, pos, vr, r25, r45, ask) in enumerate(selected, 1))
+        return SelectionResult((), picks, {'selected': len(picks)}, (), evidence)
