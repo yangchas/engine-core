@@ -90,7 +90,8 @@ def test_history_and_engine(tmp_path):
     store.append({'trade_date': '2026-01-10', 'time': '09:45'})
     assert [r['trade_date'] for r in store.before('2026-01-11')] == ['2026-01-09', '2026-01-10']
     with pytest.raises(ValueError): store.append({'trade_date': '2026-01-10', 'time': '15:00'})
-    engine = StrategyEngine(default_strategy_specs()[2], SingleAccountLedger(), store)
+    from engine_core.strategy_engine.engine import all_strategy_specs
+    engine = StrategyEngine(next(s for s in all_strategy_specs() if s.name == 'baseline_low_pos20'), SingleAccountLedger(), store)
     assert engine.run_intraday(snapshot())['regime']['label'] == 'BASELINE_ON'
     assert engine.run_eod('2026-01-12', {})['nav'] == 1
 
@@ -419,7 +420,7 @@ def test_low_pos_selector_and_registry():
     from engine_core.strategy_engine.selector import LowPos20SectorSelector
     from engine_core.strategy_engine.engine import all_strategy_specs
     active = default_strategy_specs()
-    assert [s.name for s in active] == ['b1_low_pos20', 'b1_dual_green', 'baseline_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'c6_ice_low_vol_45', 'v1_h3_cont_2m', 'solo_shd_break_pos']
+    assert [s.name for s in active] == ['b1_low_pos20', 'b1_dual_green', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'c6_ice_low_vol_45', 'v1_h3_cont_2m', 'solo_shd_break_pos']
     assert {'main_a_p2', 'main_a_p2_lu_hold'} <= {s.name for s in all_strategy_specs() if not s.enabled}
     themes = [{'theme': 'A', 'pos20_prev': 1, 'up45': 0, 'members': 5},
               {'theme': 'B', 'pos20_prev': 2, 'up45': 100, 'members': 5},
@@ -454,7 +455,7 @@ def test_macro_history_update_is_idempotent_and_asof(tmp_path, monkeypatch):
 def test_resolve_strategy_specs_config_toggle(tmp_path):
     from engine_core.strategy_engine.engine import resolve_strategy_specs
     cfg = tmp_path / 'strategies.json'
-    assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_low_pos20', 'b1_dual_green', 'baseline_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'c6_ice_low_vol_45', 'v1_h3_cont_2m', 'solo_shd_break_pos']
+    assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_low_pos20', 'b1_dual_green', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'c6_ice_low_vol_45', 'v1_h3_cont_2m', 'solo_shd_break_pos']
     cfg.write_text(json.dumps({
         'b1_low_pos20': {'enabled': True},
         'b1_dual_green': {'enabled': False},
@@ -462,6 +463,13 @@ def test_resolve_strategy_specs_config_toggle(tmp_path):
         'main_a_p2': {'enabled': True},
     }), encoding='utf-8')
     assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'c6_ice_low_vol_45', 'v1_h3_cont_2m', 'solo_shd_break_pos', 'main_a_p2']
+
+
+def test_baseline_low_pos20_is_disabled_and_filtered_by_default(tmp_path):
+    from engine_core.strategy_engine.engine import all_strategy_specs, resolve_strategy_specs
+    baseline = next(s for s in all_strategy_specs() if s.name == 'baseline_low_pos20')
+    assert baseline.enabled is False
+    assert 'baseline_low_pos20' not in {s.name for s in resolve_strategy_specs(tmp_path / 'missing.json')}
 
 
 def test_eod_email_and_daily_summary_include_decision_trace_and_macro(tmp_path):
