@@ -89,9 +89,10 @@ def _solo_candidates(registry, members, names, today, previous, opening, artifac
         symbols = members.get(name, ())
         if row.get('class') not in ('THEME', 'NICHE') or not symbols:
             continue
-        amounts = [[ticks.get(s, {}).get('amt_yuan') for s in symbols] for ticks in [today, *previous]]
-        # Incomplete observations must never silently become zero.
-        if any(not all(valid(v) and v >= 0 for v in values) for values in amounts):
+        amounts = [[v for s in symbols if valid(v := ticks.get(s, {}).get('amt_yuan')) and v >= 0]
+                   for ticks in [today, *previous]]
+        minimum = min(len(symbols), max(3, int(len(symbols) * 0.6)))
+        if any(len(values) < minimum for values in amounts):
             continue
         totals = [sum(values) for values in amounts]
         returns = [ret(today.get(s, {})) for s in symbols]

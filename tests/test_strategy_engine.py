@@ -72,6 +72,19 @@ def test_c1638_selection_and_in_memory_themes():
     assert _solo_candidates(registry, members, names, today, past[:-1], opening, {}) == []
 
 
+def test_c1639_solo_allows_one_missing_auction_member():
+    from engine_core.strategy_engine.adapters import _solo_candidates
+    symbols = {'600001', '600002', '600003', '600004'}
+    registry = {'rows': [{'name': '主题', 'class': 'THEME'}]}
+    today = {s: {'px_milli': 10100, 'pc_milli': 10000, 'amt_yuan': 400} for s in symbols if s != '600004'}
+    past = [{s: {**row, 'amt_yuan': 100} for s, row in today.items()} for _ in range(5)]
+    rows = _solo_candidates(registry, {'主题': symbols}, {}, today, past, {}, {})
+    assert {r['symbol'] for r in rows} == symbols
+    assert all(r['crowding_multiple'] == 4 for r in rows)
+    del past[2]['600003']
+    assert _solo_candidates(registry, {'主题': symbols}, {}, today, past, {}, {}) == []
+
+
 def test_c1638_execution_and_mail():
     from engine_core.strategy_engine.engine import all_strategy_specs
     from engine_core.strategy_engine.mailer import build_intraday_shadow_email, RECIPIENT
