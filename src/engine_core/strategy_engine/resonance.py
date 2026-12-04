@@ -155,8 +155,6 @@ class SymbioticResonanceSelector:
 
     def select(self, snapshot):
         pool = [c for c in snapshot.resonance_candidates if c.get('strict_resonance', True) and c.get('in_key_monitoring') is not True
-                and _number(c.get('ask1_3005')) and c['ask1_3005'] > 0
-                and _number(c.get('av1_3005')) and c['av1_3005'] > 0
                 and _number(c.get('leader_auc_gap')) and c['leader_auc_gap'] > 0
                 and (c.get('leader_streak') == 3 if self.three_board else
                      _number(c.get('vol_ratio_5d')) and c['vol_ratio_5d'] <= 1.0)]
@@ -178,8 +176,6 @@ class ThemeSuccessionResonanceSelector:
                 and _number(strength(c)) and strength(c) > 0
                 and _number(c.get('p25')) and c['p25'] > 0
                 and _number(c.get('amt25_yuan')) and _number(c.get('prev_amt25_yuan'))
-                and c['prev_amt25_yuan'] > 0 and c['amt25_yuan'] > c['prev_amt25_yuan']
-                and _number(c.get('ask1_3005')) and c['ask1_3005'] > 0
-                and _number(c.get('av1_3005')) and c['av1_3005'] > 0]
+                and c['prev_amt25_yuan'] > 0 and c['amt25_yuan'] > c['prev_amt25_yuan']]
         pool.sort(key=lambda c: (-strength(c), -c['p25'], c['symbol']))
         return _auction_result(pool, strength, 'ask1_3005', self.top_k)

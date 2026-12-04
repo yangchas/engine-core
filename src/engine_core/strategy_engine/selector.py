@@ -232,10 +232,10 @@ class HighPosAuctionContSelector:
     def select(self, snapshot):
         pool = [c for c in snapshot.auction_candidates if _auction_universe(c, ('00', '60', '300', '301'))
                 and _get(c, 'in_key_monitoring') is not True
-                and all(_number(_get(c, k)) for k in ('pos20_prev', 'amt25_yuan', 'p25', 'p32', 'prev_auc_rank', 'ask1_3205', 'av1_3205'))
+                and all(_number(_get(c, k)) for k in ('pos20_prev', 'amt25_yuan', 'p25', 'p32', 'prev_auc_rank'))
                 and _get(c, 'pos20_prev') > self.min_pos20 and _get(c, 'amt25_yuan') >= self.min_amt25_yuan
                 and self.min_p25 <= _get(c, 'p25') <= self.max_p25 and _get(c, 'p32') >= _get(c, 'p25')
-                and _get(c, 'prev_auc_rank') <= self.max_prev_auc_rank and _get(c, 'ask1_3205') > 0 and _get(c, 'av1_3205') > 0]
+                and _get(c, 'prev_auc_rank') <= self.max_prev_auc_rank]
         pool.sort(key=lambda c: (-_get(c, 'amt25_yuan'), _get(c, 'symbol')))
         history = snapshot.regime_raw.get('preopen_market_history')
         top_k = 1 if isinstance(history, dict) and history.get('high_board_crowd_alert') is True else None
