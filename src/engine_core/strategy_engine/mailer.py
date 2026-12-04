@@ -13,6 +13,8 @@ from engine_core import report_mailer
 RECIPIENT = '412826313@qq.com'
 NAMES = ('main_a_p2', 'main_a_p2_lu_hold', 'baseline_pos20')
 STRATEGY_DISPLAY_NAMES = {
+    'theme_peer_relay_0925': '竞价同伴共振接力',
+    'theme_funnel_1b2b_0925': '漏斗首板二板多因子',
     'solo_vol3x_lift35': '新独秀放量(09:35买)',
     'c6_ice_low_vol_45': '极冰企稳(09:45买)',
     'b1_low_pos20': '牛市低位板块(09:45买)',
@@ -30,6 +32,8 @@ STRATEGY_DISPLAY_NAMES = {
 
 
 _SHORT_NAMES = {
+    'theme_peer_relay_0925': '竞价同伴共振接力',
+    'theme_funnel_1b2b_0925': '漏斗首板二板多因子',
     'solo_vol3x_lift35': '新独秀35',
     'c6_ice_low_vol_45': '极冰企稳',
     'c6_300_ice_pos20_top5': '冰点', 'dt_s3_seat_follow': '龙虎榜',
@@ -252,7 +256,7 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
         for p in strategy.get('picks') or []:
             name = f"{p['symbol']} {p.get('name') or '未知'}"
             detail = f"09:25价 {_num(p.get('price25'))} / 涨幅 {_num(p.get('p25'), '%', True)} / 竞价额 {_wan(p.get('amt25_yuan'))}"
-            sell_time = {'solo_vol3x_lift35': '09:45', 'c6_300_ice_pos20_top5': '09:45', 'dt_s3_seat_follow': '09:45', 'sym_vol_clean_res': '09:45', 'sym_3b_res_auc_pos': '09:31:30', 'sym_succ_auc_pos': '09:31:30', 'solo_shd_break_pos': '09:31:30'}.get(strategy['name'])
+            sell_time = {'theme_peer_relay_0925': '09:45', 'theme_funnel_1b2b_0925': '09:45', 'solo_vol3x_lift35': '09:45', 'c6_300_ice_pos20_top5': '09:45', 'dt_s3_seat_follow': '09:45', 'sym_vol_clean_res': '09:45', 'sym_3b_res_auc_pos': '09:31:30', 'sym_succ_auc_pos': '09:31:30', 'solo_shd_break_pos': '09:31:30'}.get(strategy['name'])
             sell = f'次日 {sell_time} 退出' if sell_time else '卖出时间未知'
             instruction = f"09:30:05 卖一挂单买入；{sell}；原因：{reason} {p.get('tag') or ''}"
             lines.append(f'{name} | {detail} | {instruction}')

@@ -3,7 +3,7 @@ from dataclasses import asdict, dataclass, replace
 import json
 from pathlib import Path
 from .regime import WeatherSoloRegime, PrevWeatherSoloRegime, MacroB1Regime, AlwaysOnBaselineRegime, BearIceRegime, AuctionAlwaysOnRegime
-from .selector import MainThemeNormalizedAccelSelector, LowPos20SectorSelector, ChiNextIceBigDropSelector, HighPosAuctionContSelector, DragonTigerSeatSelector, ExtremeIceLowVol45Selector, SoloVol3xLift35Selector
+from .selector import MainThemeNormalizedAccelSelector, LowPos20SectorSelector, ChiNextIceBigDropSelector, HighPosAuctionContSelector, DragonTigerSeatSelector, ExtremeIceLowVol45Selector, SoloVol3xLift35Selector, ThemePeerRelay0925Selector, ThemeFunnel1B2B0925Selector
 from .portfolio import SyncSwitchPortfolioPolicy
 from .resonance import SymbioticResonanceSelector, ThemeSuccessionResonanceSelector, SoloUpperShadowBreakoutSelector
 
@@ -106,6 +106,8 @@ def all_strategy_specs():
             StrategySpec('r2_b1_ice25_s6', MacroB1Regime(allow_bear_ice=True), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='macro'),
             StrategySpec('c6_300_ice_pos20_top5', BearIceRegime(), ChiNextIceBigDropSelector(), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093005', buy_before_sell=True),
             StrategySpec('c6_ice_low_vol_45', BearIceRegime(), ExtremeIceLowVol45Selector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_094500', sell_quotes_attr='quotes_094500'),
+            StrategySpec('theme_peer_relay_0925', AuctionAlwaysOnRegime(), ThemePeerRelay0925Selector(), SyncSwitchPortfolioPolicy(False), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_094500', buy_before_sell=True, enabled=False),
+            StrategySpec('theme_funnel_1b2b_0925', AuctionAlwaysOnRegime(), ThemeFunnel1B2B0925Selector(), SyncSwitchPortfolioPolicy(True), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_094500', buy_before_sell=True, enabled=False),
             StrategySpec('dt_s3_seat_follow', AuctionAlwaysOnRegime(.5, .5), DragonTigerSeatSelector(), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_094500', buy_before_sell=True, enabled=False),
             StrategySpec('v1_h3_cont_2m', AuctionAlwaysOnRegime(), HighPosAuctionContSelector(), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093205', sell_quotes_attr='quotes_093130'),
             StrategySpec('sym_3b_res_auc_pos', AuctionAlwaysOnRegime(), SymbioticResonanceSelector(True), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_093130', buy_before_sell=True, enabled=False),

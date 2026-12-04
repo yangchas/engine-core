@@ -15,6 +15,7 @@ class TDReader:
     def __init__(self, **connect_options):
         self.connect_options = connect_options
         self._pc_cache = {}
+        self._pc_fallback_symbols = {}
     def read(self, dataset, start_date, end_date):
         table, column = self.TABLES[dataset]
         start, end = date.fromisoformat(start_date), date.fromisoformat(end_date)
@@ -33,12 +34,13 @@ class TDReader:
             conn.close()
 
     def read_ticks(self, day, cutoff):
+        self._pc_fallback_symbols[(day, cutoff)] = set()
         date.fromisoformat(day)
         from datetime import time
         time.fromisoformat(cutoff)
         import taos
         auction = time.fromisoformat(cutoff) <= time(9, 25, 5)
-        start = '09:25:00' if auction else '09:24:59'
+        start = min(cutoff, '09:25:00') if auction else '09:24:59'
         cols = ('symbol, LAST_ROW(ts) AS ts, LAST_ROW(px_milli) AS px_milli, LAST_ROW(pc_milli) AS pc_milli, '
                 'LAST_ROW(o_milli) AS o_milli, LAST_ROW(h_milli) AS h_milli, LAST_ROW(l_milli) AS l_milli, '
                 'LAST_ROW(amt_yuan) AS amt_yuan, LAST_ROW(vol_units) AS vol_units, '
@@ -66,6 +68,7 @@ class TDReader:
                         for row in rows:
                             if row.get('pc_milli') is None:
                                 row['pc_milli'] = self._pc_cache[day].get(str(row.get('symbol')))
+                                self._pc_fallback_symbols.setdefault((day, cutoff), set()).add(str(row.get('symbol')))
                     return rows
                 finally:
                     cur.close()

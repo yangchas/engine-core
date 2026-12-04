@@ -426,7 +426,7 @@ def load_backtest_snapshots(dataset_path, td_config, kaipan_cache_dir, stock_sta
 
 
 
-def _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25):
+def _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25, include_theme_universe=False):
     from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
     from math import isfinite
 
@@ -444,7 +444,7 @@ def _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25):
         ranks.setdefault(amount, index)
     result = []
     for symbol, tick in sorted(t25.items()):
-        if not symbol.startswith(('00', '60', '300', '301')):
+        if not symbol.startswith(('00', '60', '300', '301')) and not (include_theme_universe and symbol.startswith(('302', '688', '689'))):
             continue
         bar = bars[dates[-1]].get(symbol, {})
         close, pre = bar.get('close'), bar.get('pre_close')
@@ -452,7 +452,7 @@ def _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25):
         is_lu = None
         if prev_pct is not None:
             try:
-                band = Decimal('1.20') if symbol.startswith(('300', '301')) else Decimal('1.10')
+                band = Decimal('1.20') if symbol.startswith(('300', '301', '302', '688', '689')) else Decimal('1.10')
                 limit = (Decimal(str(pre)) * band).quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
                 is_lu = Decimal(str(close)) >= limit
             except InvalidOperation:
@@ -480,6 +480,129 @@ def _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25):
                        'ask1_3005': ap3005 / 1000 if number(ap3005) else None, 'av1_3005': q3005.get('av1'),
                        'ask1_3205': ap3205 / 1000 if number(ap3205) else None, 'av1_3205': q3205.get('av1')})
     return result
+
+
+_THEME_AUCTION_NAMES = {'theme_peer_relay_0925', 'theme_funnel_1b2b_0925'}
+
+
+def _theme_auction_features(candidates, members, themes, t25, t20, streaks, ladder):
+    from collections import defaultdict
+    from math import isfinite
+    from engine_core.auction_theme_buckets import normalize_theme_label
+    from engine_core.auction_theme_cards import non_theme_reason
+
+    valid = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and isfinite(x)
+    labels = {}
+    for row in (members or {}).get('rows', []):
+        symbol = str(row.get('symbol') or '')
+        if not symbol or symbol in labels:
+            continue
+        for raw in str(row.get('plate_member_label') or '').replace('、', ',').split(','):
+            label = normalize_theme_label(raw)
+            if label and not non_theme_reason(label, extended=True):
+                labels[symbol] = label
+                break
+    buckets = defaultdict(list)
+    for symbol, tick in t25.items():
+        px = tick.get('px_milli')
+        if symbol in labels and valid(px) and px > 0:
+            buckets[labels[symbol]].append(symbol)
+    top = {name: (row.get('rank'), row.get('crowding_multiple')) for name, row in themes.items()}
+    counts = defaultdict(int)
+    complete_ladder = ladder is not None and all(
+        row.get('streak_n') is not None and str(row.get('symbol') or '') in labels
+        for row in ladder if row.get('streak_n') in (None, 1))
+    if complete_ladder:
+        for row in ladder:
+            if row.get('streak_n') == 1 and (label := labels.get(str(row.get('symbol') or ''))) in top:
+                counts[label] += 1
+    for c in candidates:
+        symbol = c['symbol']
+        tick = t25.get(symbol, {})
+        px, pc, px20 = tick.get('px_milli'), (None if tick.get('_pc_from_daily') else tick.get('pc_milli')), t20.get(symbol, {}).get('px_milli')
+        label = labels.get(symbol)
+        c.update(in_top10_theme=label in top, theme_label=None, theme_rank=None,
+                 theme_crowding_multiple=None, theme_t1_1b_cnt=None, theme_loo_up_ratio=None,
+                 late_auc_lift=px / px20 - 1 if valid(px) and valid(px20) and px > 0 and px20 > 0 else None,
+                 pos20=c['pos20_prev'] / 100 if valid(c.get('pos20_prev')) else None,
+                 open_gap=px / pc - 1 if valid(px) and valid(pc) and px > 0 and pc > 0 else None,
+                 streak=streaks.get(symbol))
+        if label not in top:
+            continue
+        rank, multiple = top[label]
+        symbols = buckets[label]
+        changes = []
+        for peer in symbols:
+            if peer == symbol:
+                continue
+            q = t25[peer]; p, prev = q.get('px_milli'), (None if q.get('_pc_from_daily') else q.get('pc_milli'))
+            if valid(p) and valid(prev) and p > 0 and prev > 0:
+                changes.append(p > prev)
+        c.update(theme_label=label, theme_rank=rank, theme_crowding_multiple=multiple,
+                 theme_t1_1b_cnt=counts[label] if complete_ladder else None,
+                 theme_loo_up_ratio=sum(changes) / len(changes) if len(changes) >= 3 else None)
+
+
+def _read_partition(root, dataset, day, cutoff=None):
+    import gzip
+    from datetime import datetime
+    import json
+    from pathlib import Path
+
+    versions = []
+    for manifest in (Path(root) / dataset / ('trade_date=' + day)).glob('*/*/manifest.json'):
+        try:
+            metadata = json.loads(manifest.read_text(encoding='utf-8'))
+            available = metadata.get('available_at') or ''
+            instant = datetime.fromisoformat(available.replace('Z', '+00:00'))
+            if instant.tzinfo is None or (cutoff and instant > datetime.fromisoformat(cutoff)):
+                continue
+            versions.append((instant, str(manifest), manifest.parent / 'rows.jsonl.gz'))
+        except (OSError, ValueError, TypeError):
+            continue
+    if not versions:
+        return None
+    try:
+        with gzip.open(max(versions)[2], 'rt', encoding='utf-8') as handle:
+            return [json.loads(line) for line in handle if line.strip()]
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def _read_theme_panorama(root, trade_date):
+    import json
+    rows = _read_partition(root, 'auction_panorama', trade_date, trade_date + 'T09:29:00+08:00')
+    try:
+        product = json.loads(next(row['product_json'] for row in rows or [] if row.get('row_kind') == 'product'))
+        themes = product['theme_buckets']['curated_themes']
+        return {row['name']: row for row in themes if row.get('name')}
+    except (StopIteration, KeyError, TypeError, ValueError):
+        return {}
+
+
+def _read_ladder_partition(root, trade_date):
+    return _read_partition(root, 'ladder_daily', trade_date)
+
+
+def _attach_theme_auction_features(reader, trade_date, bars, dates, candidates, t25):
+    import os
+    from engine_core.data_pipeline.reference_snapshot_td import ReferenceSnapshotStore
+    import taos
+    cutoff = trade_date + 'T09:25:00+08:00'
+    try:
+        with ReferenceSnapshotStore(connect=lambda: taos.connect(**reader.connect_options)) as store:
+            members = store.read_as_of('plate_members', cutoff)
+    except Exception:
+        members = None
+    root = os.getenv('CORE_DATA_ROOT', '/home/exedev/core-data')
+    themes = _read_theme_panorama(root, trade_date)
+    ladder = _read_ladder_partition(root, dates[-1]) if dates else None
+    t20 = _ticks(reader, trade_date, '09:20:00')
+    streaks = _kline_cohorts(bars, dates)['official_streaks']
+    fallback_symbols = getattr(reader, '_pc_fallback_symbols', {}).get((trade_date, '09:25:00'), set())
+    safe_t25 = {symbol: dict(tick, _pc_from_daily=True) if symbol in fallback_symbols else tick
+                for symbol, tick in t25.items()}
+    _theme_auction_features(candidates, members, themes, safe_t25, t20, streaks, ladder)
 
 
 def _ticks_after(reader, day, cut, lower):
@@ -569,10 +692,13 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     if not ticks:
         raise ValueError('missing 09:25 ticks')
     names = _read_names(stock_static_path)
-    auction = _auction_candidates(bars, dates, names, ticks, {}, {}, {}, _ticks(reader, dates[-1], '09:25:00'))
+    theme_enabled = bool(_THEME_AUCTION_NAMES & {spec.name for spec in resolve_strategy_specs(root / 'strategies.json')})
+    auction = _auction_candidates(bars, dates, names, ticks, {}, {}, {}, _ticks(reader, dates[-1], '09:25:00'), theme_enabled)
     for row in auction:
         px = ticks.get(row['symbol'], {}).get('px_milli')
         row['price25'] = px / 1000 if isinstance(px, (int, float)) and isfinite(px) and px > 0 else None
+    if theme_enabled:
+        _attach_theme_auction_features(reader, trade_date, bars, dates, auction, ticks)
     artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
     for row in auction:
         row['in_key_monitoring'] = row['symbol'] in artifact['active_monitoring_symbols'] if artifact and isinstance(artifact.get('active_monitoring_symbols'), list) else None
@@ -597,7 +723,7 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
         resonance_candidates=tuple(resonance),
         quotes_093005=ticks,
     )
-    preopen_names = {'c6_300_ice_pos20_top5', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'}
+    preopen_names = _THEME_AUCTION_NAMES | {'c6_300_ice_pos20_top5', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'}
     auction_by_sym = {c['symbol']: c for c in auction}
     strategies = []
     total_picks = 0
@@ -804,7 +930,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     from .engine import resolve_strategy_specs
     from pathlib import Path
     enabled = {spec.name for spec in resolve_strategy_specs(Path(shadow_dir) / 'strategies.json' if shadow_dir else None)}
-    if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'}:
+    if enabled & (_THEME_AUCTION_NAMES | {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'}):
         t3005 = _ticks_after(reader, trade_date, '09:30:05', '09:25:00')
         t3130 = _ticks_after(reader, trade_date, '09:31:30', '09:30:00')
         t32 = _ticks_after(reader, trade_date, '09:32:00', '09:30:00')
@@ -867,7 +993,9 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
         prior_auctions = [_ticks(reader, d, '09:25:00') for d in dates[-5:]]
         solo = _solo_candidates(registry, solo_members, {**names, **solo_names}, t25, prior_auctions, t3505, artifact)
     _ice_fields(candidates, bars, dates, t4500, artifact)
-    auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25) if enabled & {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'} else []
+    auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25, bool(enabled & _THEME_AUCTION_NAMES)) if enabled & (_THEME_AUCTION_NAMES | {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'}) else []
+    if enabled & _THEME_AUCTION_NAMES:
+        _attach_theme_auction_features(reader, trade_date, bars, dates, auction, t25)
     for c in auction:
         symbol = c['symbol']
         c['in_key_monitoring'] = symbol in artifact['active_monitoring_symbols'] if artifact and isinstance(artifact.get('active_monitoring_symbols'), list) else None
