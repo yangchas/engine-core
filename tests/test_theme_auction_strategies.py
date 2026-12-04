@@ -79,3 +79,74 @@ def test_panorama_availability_cutoff(monkeypatch):
     assert datetime.fromisoformat('2026-12-04T09:27:15+08:00') <= cutoff
     assert datetime.fromisoformat('2026-12-04T09:29:00+08:00') == cutoff
     assert datetime.fromisoformat('2026-12-04T09:29:01+08:00') > cutoff
+
+
+def test_unmapped_first_board_does_not_invalidate_theme_count():
+    """Cross-date recorded inputs exercise composition, not a historical market replay."""
+    import gzip
+    import json
+    from pathlib import Path
+    from engine_core.auction_theme_buckets import build_hot_theme_buckets, normalize_theme_label
+    from engine_core.auction_theme_cards import non_theme_reason
+    from engine_core.strategy_engine.adapters import _theme_auction_features
+    from engine_core.strategy_engine.contracts import MarketSnapshot
+    from engine_core.strategy_engine.selector import ThemeFunnel1B2B0925Selector
+
+    root = Path(__file__).parent / 'fixtures/real'
+    pool = json.loads((root / 'c1147/limit_up_pool_1112_formal.json').read_text())['rows']
+    with gzip.open(root / 'core_artifacts/c594/plate_members/2026-10-28/current/rows.jsonl.gz', 'rt') as f:
+        members = [json.loads(line) for line in f]
+    auction = json.loads((root / 'c1254/auction.json').read_text())
+    with gzip.open(root / 'core_artifacts/c594/daily_kline/2026-10-28/C582-formal/rows.jsonl.gz', 'rt') as f:
+        bars = {r['symbol']: r for r in map(json.loads, f)}
+    labels = {}
+    for row in members:
+        for raw in str(row.get('plate_member_label') or '').replace('、', ',').split(','):
+            label = normalize_theme_label(raw)
+            if label and not non_theme_reason(label, extended=True):
+                labels.setdefault(row['symbol'], label)
+                break
+    ticks = {s: {'px_milli': q['price_milli'], 'pc_milli': q['pre_close_milli']}
+             for s, q in auction.items() if q.get('price_milli') and q.get('pre_close_milli')}
+    stock_plates = {}
+    for member in members:
+        stock_plates.setdefault(member['symbol'], []).append(member)
+    auction_rows = [dict(q, symbol=s) for s, q in auction.items()]
+    with gzip.open(root / 'auction_baseline_20261106/td_rows.jsonl.gz', 'rt') as f:
+        baseline = [dict(date=r['trade_date'][:4] + '-' + r['trade_date'][4:6] + '-' + r['trade_date'][6:],
+                         symbol=r['symbol'], auction_amount_yuan=r['match_amt_yuan'])
+                    for r in map(json.loads, f) if r.get('auction_tag') == '0925']
+    product = build_hot_theme_buckets(auction_rows, stock_plates, [], [], trade_date='2026-11-16',
+                                      auction_baseline_rows=baseline)
+    themes = {r['name']: r for r in product['curated_themes']}
+    board = [r for r in pool if r.get('lb_days') == 1 and r['symbol'] in labels]
+    candidate = next(r for r in board if labels[r['symbol']] in themes
+                     and themes[labels[r['symbol']]].get('crowding_multiple') is not None
+                     and themes[labels[r['symbol']]]['crowding_multiple'] <= 2
+                     and r['symbol'] in ticks and r['symbol'] in bars
+                     and not r['symbol'].startswith(('4', '8', '92'))
+                     and r.get('name') and 'ST' not in r['name'].upper() and '退' not in r['name']
+                     and bars[r['symbol']].get('high') is not None and bars[r['symbol']].get('low') is not None
+                     and bars[r['symbol']]['high'] > bars[r['symbol']]['low']
+                     and sum(s != r['symbol'] and labels.get(s) == labels[r['symbol']] for s in ticks) >= 3)
+    symbol, label = candidate['symbol'], labels[candidate['symbol']]
+    unmatched = next(r for r in board if labels[r['symbol']] != label)
+    members = [r for r in members if r['symbol'] != unmatched['symbol']]
+    # lb_days is the recorded pool's consecutive-board field, projected to ladder schema.
+    ladder = [dict(r, streak_n=r.get('lb_days')) for r in pool]
+    assert all(r['streak_n'] is not None for r in ladder)
+    expected = sum(r['streak_n'] == 1 and labels.get(r['symbol']) == label for r in ladder)
+    bar = bars[symbol]
+    pos = 100 * (bar['close'] - bar['low']) / (bar['high'] - bar['low'])
+    row = {'symbol': symbol, 'name': candidate['name'], 'pos20_prev': pos,
+           'price25': ticks[symbol]['px_milli'] / 1000}
+    _theme_auction_features([row], {'rows': members}, themes, ticks, ticks, {symbol: 1}, ladder)
+    assert row['theme_t1_1b_cnt'] == expected > 0
+    snapshot = MarketSnapshot('2026-11-16', '2026-11-12', '2026-11-16T09:25:00+08:00', {}, {}, [], {}, auction_candidates=[row])
+    assert ThemeFunnel1B2B0925Selector().select(snapshot).picks[0][0] == symbol
+    _theme_auction_features([row], {'rows': members}, themes, ticks, ticks, {symbol: 1}, None)
+    assert row['theme_t1_1b_cnt'] is None
+    damaged = [dict(r) for r in ladder]
+    damaged[-1]['streak_n'] = None
+    _theme_auction_features([row], {'rows': members}, themes, ticks, ticks, {symbol: 1}, damaged)
+    assert row['theme_t1_1b_cnt'] is None
