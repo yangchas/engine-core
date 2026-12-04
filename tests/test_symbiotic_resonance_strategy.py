@@ -3,7 +3,7 @@ from dataclasses import replace
 import pytest
 
 from engine_core.strategy_engine.contracts import MarketSnapshot
-from engine_core.strategy_engine.resonance import SymbioticResonanceSelector, build_resonance_candidates
+from engine_core.strategy_engine.resonance import SymbioticResonanceSelector, ThemeSuccessionResonanceSelector, build_resonance_candidates
 
 
 def record(day, entries):
@@ -41,6 +41,25 @@ def test_peer_weakness_and_missing_cache():
 
 def snap(rows):
     return MarketSnapshot('2026-01-09', '2026-01-08', '2026-01-09T09:45:30', {}, [], [], {}, resonance_candidates=rows)
+
+
+@pytest.mark.parametrize('unbuyable_field', ['ask1_3005', 'av1_3005'])
+def test_resonance_top_k_does_not_replace_unbuyable(unbuyable_field):
+    rows = [dict(symbol=f'60000{i}', vol_ratio_5d=i / 10, leader_auc_gap=5,
+                 ask1_3005=10, av1_3005=100) for i in range(1, 5)]
+    rows[0][unbuyable_field] = 0
+    for selector in (SymbioticResonanceSelector(), SymbioticResonanceSelector(True)):
+        candidates = [dict(row, leader_streak=3) for row in rows]
+        assert [pick[0] for pick in selector.select(snap(candidates)).picks] == ['600002', '600003']
+
+
+@pytest.mark.parametrize('unbuyable_field', ['ask1_3005', 'av1_3005'])
+def test_theme_succession_top_k_does_not_replace_unbuyable(unbuyable_field):
+    rows = [dict(symbol=f'60000{i}', theme_follower=True, leader_auc_gap=5-i,
+                 p25=2, amt25_yuan=2, prev_amt25_yuan=1, ask1_3005=10, av1_3005=100)
+            for i in range(1, 5)]
+    rows[0][unbuyable_field] = 0
+    assert [pick[0] for pick in ThemeSuccessionResonanceSelector().select(snap(rows)).picks] == ['600002', '600003']
 
 
 def test_variants_veto_monitoring_and_ranking():

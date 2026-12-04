@@ -1084,6 +1084,19 @@ def test_preopen_deviation_integration_real_fixture(monkeypatch):
     assert '3家' in summary and '302132' in summary and '高标退潮预警' in summary
 
 
+@pytest.mark.parametrize('unbuyable_field', ['ask1_3205', 'av1_3205'])
+def test_high_pos_crowd_alert_does_not_replace_unbuyable(unbuyable_field):
+    from engine_core.strategy_engine.selector import HighPosAuctionContSelector
+    base = dict(name='公司', pos20_prev=80, p25=4, p32=5,
+                prev_auc_rank=1, ask1_3205=10, av1_3205=100)
+    rows = [dict(base, symbol='600001', amt25_yuan=7e7),
+            dict(base, symbol='600002', amt25_yuan=6e7)]
+    rows[0][unbuyable_field] = 0
+    snap = snapshot(auction_candidates=rows, regime_raw={
+        'preopen_market_history': {'high_board_crowd_alert': True}})
+    assert not HighPosAuctionContSelector().select(snap).picks
+
+
 def test_high_pos_crowd_alert_limits_first_rank():
     from engine_core.strategy_engine.selector import HighPosAuctionContSelector
     base = dict(name='公司', pos20_prev=80, amt25_yuan=6e7, p25=4, p32=5,
