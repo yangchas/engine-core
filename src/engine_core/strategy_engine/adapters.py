@@ -3,6 +3,9 @@ import gzip
 import pickle
 from .contracts import MarketSnapshot
 
+AUCTION_TICK_CUTOFF = '09:25:05'
+T4500_TICK_CUTOFF = '09:45:05'
+
 
 def load_dataset(path):
     # Research pickle files must be trusted: unpickling can execute code.
@@ -265,6 +268,17 @@ def _candidates(members, names, ticks25, ticks45, cohorts, themes):
 
 
 
+def _attach_market_history_tags(auction, artifact):
+    active = (artifact or {}).get('active_monitoring_symbols')
+    tags = (artifact or {}).get('dt_seat_tags') or {}
+    for candidate in auction:
+        symbol = candidate['symbol']
+        candidate['in_key_monitoring'] = symbol in active if isinstance(active, list) else None
+        tag = tags.get(symbol, {})
+        candidate.update(tag)
+        candidate['dt_net_buy_ratio'] = tag.get('net_buy_ratio')
+
+
 def _ice_fields(candidates, bars, dates, quotes, artifact=None):
     from math import isfinite
     def number(x):
@@ -380,10 +394,10 @@ def load_backtest_snapshots(dataset_path, td_config, kaipan_cache_dir, stock_sta
         if not prior: raise ValueError(f'missing prior daily bars for {d}')
         prev = prior[-1]
         p = next(p for p in day['timepoints'] if p['time'] == '09:45')
-        t25, t45 = ticks(d, '09:25:00'), ticks(d, '09:45:30')
+        t25, t45 = ticks(d, AUCTION_TICK_CUTOFF), ticks(d, '09:45:30')
         t3005, t3130 = ticks(d, '09:30:05'), ticks(d, '09:31:30')
         t32, t3205 = ticks(d, '09:32:00'), ticks(d, '09:32:05')
-        t4500, prev_t25 = _ticks_after(reader, d, '09:45:00', '09:43:59'), ticks(prev, '09:25:00')
+        t4500, prev_t25 = _ticks_after(reader, d, T4500_TICK_CUTOFF, '09:43:59'), ticks(prev, AUCTION_TICK_CUTOFF)
         if not t25 or not t45 or not bars.get(d): raise ValueError(f'missing quotes or close for {d}')
         themes = [dict(r) for r in p['factors']['auction_themes_5d']['features'] if r.get('n', 0) >= 5 and r.get('p45') is not None]
         prior_macro = macro.get(prev, {})
@@ -686,20 +700,19 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     dates = sorted(d for d in bars if d < trade_date)
     if not dates:
         raise ValueError('missing prior daily bars')
-    ticks = _ticks(reader, trade_date, '09:25:00')
+    ticks = _ticks(reader, trade_date, AUCTION_TICK_CUTOFF)
     if not ticks:
         raise ValueError('missing 09:25 ticks')
     names = _read_names(stock_static_path)
     theme_enabled = bool(_THEME_AUCTION_NAMES & {spec.name for spec in resolve_strategy_specs(root / 'strategies.json')})
-    auction = _auction_candidates(bars, dates, names, ticks, {}, {}, {}, _ticks(reader, dates[-1], '09:25:00'), theme_enabled)
+    auction = _auction_candidates(bars, dates, names, ticks, {}, ticks, {}, _ticks(reader, dates[-1], AUCTION_TICK_CUTOFF), theme_enabled)
     for row in auction:
         px = ticks.get(row['symbol'], {}).get('px_milli')
         row['price25'] = px / 1000 if isinstance(px, (int, float)) and isfinite(px) and px > 0 else None
     if theme_enabled:
         _attach_theme_auction_features(reader, trade_date, bars, dates, auction, ticks)
     artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
-    for row in auction:
-        row['in_key_monitoring'] = row['symbol'] in artifact['active_monitoring_symbols'] if artifact and isinstance(artifact.get('active_monitoring_symbols'), list) else None
+    _attach_market_history_tags(auction, artifact)
     from engine_core.sentiment_review.adapters.kaipan_cache import load_kaipan_cache
     cfg_path = root / 'strategies.json'
     cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.exists() else {}
@@ -711,12 +724,12 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     snapshot = MarketSnapshot(
         trade_date=trade_date,
         prior_trade_date=dates[-1],
-        asof_ts=f'{trade_date}T09:25:00+08:00',
+        asof_ts=f'{trade_date}T{AUCTION_TICK_CUTOFF}+08:00',
         themes=(),
         candidates=(),
         quotes_0945={},
         regime_raw=regime_raw,
-        source_metadata={'mode': 'auction_preopen', 'resonance_source': resonance_source},
+        source_metadata={'mode': 'auction_preopen', 'resonance_source': resonance_source, 'preopen_quote_proxy': AUCTION_TICK_CUTOFF},
         auction_candidates=tuple(auction),
         resonance_candidates=tuple(resonance),
         quotes_093005=ticks,
@@ -788,15 +801,16 @@ def load_live_v1_open_inputs(trade_date, td_config, shadow_dir, stock_static_pat
     dates = sorted(d for d in bars if d < trade_date)
     if not dates:
         raise ValueError('missing prior daily bars')
-    t25 = _ticks(reader, trade_date, '09:25:00')
-    t32 = _ticks(reader, trade_date, '09:32:00')
-    t3205 = _ticks_after(reader, trade_date, '09:32:05', '09:31:59')
-    prev_t25 = _ticks(reader, dates[-1], '09:25:00')
+    t25 = _ticks(reader, trade_date, AUCTION_TICK_CUTOFF)
+    t32 = _ticks_after(reader, trade_date, '09:32:00', '09:30:00')
+    t3205 = _ticks_after(reader, trade_date, '09:32:05', '09:32:00')
+    prev_t25 = _ticks(reader, dates[-1], AUCTION_TICK_CUTOFF)
     if not t25 or not t32:
         raise ValueError('missing 09:25 or 09:32 ticks')
     names = _read_names(stock_static_path)
     auction = _auction_candidates(bars, dates, names, t25, t32, {}, t3205, prev_t25)
     artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
+    _attach_market_history_tags(auction, artifact)
     snapshot = MarketSnapshot(
         trade_date=trade_date,
         prior_trade_date=dates[-1],
@@ -923,17 +937,18 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if not cohorts:
         cohorts = _kline_cohorts(bars, dates)
     streaks = cohorts.get('official_streaks')
-    t25, t45 = _ticks(reader, trade_date, '09:25:00'), _ticks(reader, trade_date, '09:45:30')
+    t25, t45 = _ticks(reader, trade_date, AUCTION_TICK_CUTOFF), _ticks(reader, trade_date, '09:45:30')
     if not t25 or not t45: raise ValueError('missing intraday ticks')
     from .engine import resolve_strategy_specs
     from pathlib import Path
-    enabled = {spec.name for spec in resolve_strategy_specs(Path(shadow_dir) / 'strategies.json' if shadow_dir else None)}
+    active_specs = resolve_strategy_specs(Path(shadow_dir) / 'strategies.json' if shadow_dir else None)
+    enabled = {spec.name for spec in active_specs}
     if enabled & (_THEME_AUCTION_NAMES | {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'}):
         t3005 = _ticks_after(reader, trade_date, '09:30:05', '09:25:00')
         t3130 = _ticks_after(reader, trade_date, '09:31:30', '09:30:00')
         t32 = _ticks_after(reader, trade_date, '09:32:00', '09:30:00')
         t3205 = _ticks_after(reader, trade_date, '09:32:05', '09:32:00')
-        prev_t25 = _ticks(reader, prev, '09:25:00')
+        prev_t25 = _ticks(reader, prev, AUCTION_TICK_CUTOFF)
     else:
         t3005 = t3130 = t32 = t3205 = prev_t25 = {}
     rows = {}
@@ -982,24 +997,19 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if artifact and artifact.get('prev_date') != prev:
         artifact = None
     raw['preopen_market_history'] = artifact
-    t4500 = _ticks_after(reader, trade_date, '09:45:00', '09:43:59') if enabled & {'c6_ice_low_vol_45', 'dt_s3_seat_follow', 'sym_vol_clean_res', 'solo_vol3x_lift35'} else {}
+    t4500 = _ticks_after(reader, trade_date, T4500_TICK_CUTOFF, '09:43:59') if any(s.buy_quotes_attr == 'quotes_094500' or s.sell_quotes_attr == 'quotes_094500' for s in active_specs) else {}
     t3505, solo = {}, []
     if 'solo_vol3x_lift35' in enabled:
         t3505 = _ticks_after(reader, trade_date, '09:35:05', '09:35:00')
         registry, solo_members, solo_names = _solo_reference(reader, trade_date + 'T09:25:00+08:00')
         solo_members = _solo_anchor_members(reader, registry, solo_members, dates)
-        prior_auctions = [_ticks(reader, d, '09:25:00') for d in dates[-5:]]
+        prior_auctions = [_ticks(reader, d, AUCTION_TICK_CUTOFF) for d in dates[-5:]]
         solo = _solo_candidates(registry, solo_members, {**names, **solo_names}, t25, prior_auctions, t3505, artifact)
     _ice_fields(candidates, bars, dates, t4500, artifact)
     auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25, bool(enabled & _THEME_AUCTION_NAMES)) if enabled & (_THEME_AUCTION_NAMES | {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'}) else []
     if enabled & _THEME_AUCTION_NAMES:
         _attach_theme_auction_features(reader, trade_date, bars, dates, auction, t25)
-    for c in auction:
-        symbol = c['symbol']
-        c['in_key_monitoring'] = symbol in artifact['active_monitoring_symbols'] if artifact and isinstance(artifact.get('active_monitoring_symbols'), list) else None
-        tag = (artifact.get('dt_seat_tags') or {}).get(symbol, {}) if artifact else {}
-        c.update(tag)
-        c['dt_net_buy_ratio'] = tag.get('net_buy_ratio')
+    _attach_market_history_tags(auction, artifact)
     from .resonance import build_resonance_candidates
     resonance = build_resonance_candidates(bars, dates, resonance_cache, {c['symbol']: c for c in auction}, include_theme_followers=True) if enabled & {'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'} else []
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,

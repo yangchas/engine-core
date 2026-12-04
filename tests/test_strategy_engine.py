@@ -1155,7 +1155,7 @@ def test_live_email_inputs_forward_brake_fields(monkeypatch, tmp_path, enabled):
     monkeypatch.setattr(td_reader, 'TDReader', lambda **kwargs: SimpleNamespace(read=lambda *args: []))
     monkeypatch.setattr(adapters, '_bars', lambda *args: {'2026-11-30': {}})
     monkeypatch.setattr(adapters, '_ticks', lambda *args: {'600001': {}})
-    monkeypatch.setattr(adapters, '_ticks_after', lambda *args: {})
+    monkeypatch.setattr(adapters, '_ticks_after', lambda *args: adapters._ticks(*args[:3]))
     monkeypatch.setattr(adapters, '_read_names', lambda *args: {'600001': '名称一', '600002': '名称二', '600003': '名称三'})
     monkeypatch.setattr(adapters, '_auction_candidates', lambda *args: [])
     monkeypatch.setattr(resonance, 'build_resonance_candidates', lambda *args, **kwargs: [])
