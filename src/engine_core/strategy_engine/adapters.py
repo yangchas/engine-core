@@ -509,9 +509,7 @@ def _theme_auction_features(candidates, members, themes, t25, t20, streaks, ladd
             buckets[labels[symbol]].append(symbol)
     top = {name: (row.get('rank'), row.get('crowding_multiple')) for name, row in themes.items()}
     counts = defaultdict(int)
-    complete_ladder = ladder is not None and all(
-        row.get('streak_n') is not None and str(row.get('symbol') or '') in labels
-        for row in ladder if row.get('streak_n') in (None, 1))
+    complete_ladder = ladder is not None and all(row.get('streak_n') is not None for row in ladder)
     if complete_ladder:
         for row in ladder:
             if row.get('streak_n') == 1 and (label := labels.get(str(row.get('symbol') or ''))) in top:
