@@ -20,7 +20,6 @@ _TABLES = {
     "stock_listing": "stock_listing_latest",
 }
 _META_TABLE = "reference_snapshot_versions"
-_AS_OF_MARKER_LIMIT = 50
 _DB_RE = re.compile(r"^(?:core_data|core_dev_[a-z0-9_]{1,24})$")
 
 
@@ -275,16 +274,16 @@ class ReferenceSnapshotStore:
             markers = self._run(
                 f"SELECT version,row_count,sha256,source,available_at,request_count,elapsed_ms "
                 f"FROM {self.database}.{_META_TABLE} WHERE dataset={_literal(dataset)} "
-                f"AND snapshot_state='ACTIVE' ORDER BY ts DESC LIMIT {_AS_OF_MARKER_LIMIT}", fetch="all")
+                f"AND snapshot_state='ACTIVE' ORDER BY ts DESC", fetch="all")
         except Exception as exc:
             if td_object_missing(exc):
                 return None
             raise
-        for marker in markers:
+        eligible = [(visible, marker) for marker in markers
+                    if (visible := pit_time(marker[4])) is not None and visible <= cutoff]
+        if eligible:
+            _, marker = max(eligible, key=lambda item: item[0])
             version, row_count, digest, source, available_at, request_count, elapsed_ms = marker
-            visible_at = pit_time(available_at)
-            if visible_at is None or visible_at > cutoff:
-                continue
             data = self._rows_for_version(dataset, str(version))
             payloads = [payload_json(item["payload"]) for item in data]
             if len(data) != int(row_count) or rows_sha256(payloads) != str(digest):
