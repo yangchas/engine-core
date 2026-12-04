@@ -12,6 +12,51 @@ def _number(value):
     return isinstance(value, (float, int)) and isfinite(value)
 
 
+def _theme_pool(snapshot):
+    return [c for c in snapshot.auction_candidates
+            if _get(c, 'in_top10_theme') is True
+            and _get(c, 'streak') in (1, 2)
+            and (symbol := _get(c, 'symbol')) and not symbol.startswith(('4', '8', '92'))
+            and (name := _get(c, 'name')) and 'ST' not in name.upper() and '退' not in name]
+
+
+def _theme_result(snapshot, scored):
+    history = snapshot.regime_raw.get('preopen_market_history') or {}
+    limit = 1 if history.get('high_board_crowd_alert') is True else 3
+    chosen = scored[:limit]
+    picks = tuple((_get(c, 'symbol'), score, _get(c, 'price25'), _get(c, 'theme_label'))
+                  for c, score in chosen)
+    return SelectionResult(tuple(dict.fromkeys(p[3] for p in picks)), picks, {'selected': len(picks)})
+
+
+@dataclass(frozen=True)
+class ThemePeerRelay0925Selector:
+    def select(self, snapshot):
+        pool = [c for c in _theme_pool(snapshot)
+                if all(_number(_get(c, k)) for k in ('theme_loo_up_ratio', 'pos20', 'open_gap', 'theme_rank'))
+                and _get(c, 'theme_loo_up_ratio') >= .5 and _get(c, 'pos20') <= .67
+                and 0 <= _get(c, 'open_gap') <= .06]
+        pool.sort(key=lambda c: (-_get(c, 'theme_loo_up_ratio'), _get(c, 'pos20'),
+                                 _get(c, 'theme_rank'), _get(c, 'symbol')))
+        return _theme_result(snapshot, [(c, _get(c, 'theme_loo_up_ratio')) for c in pool])
+
+
+@dataclass(frozen=True)
+class ThemeFunnel1B2B0925Selector:
+    def select(self, snapshot):
+        keys = ('pos20', 'late_auc_lift', 'theme_loo_up_ratio', 'theme_crowding_multiple', 'theme_t1_1b_cnt', 'theme_rank')
+        pool = [c for c in _theme_pool(snapshot) if all(_number(_get(c, k)) for k in keys)
+                and _get(c, 'theme_crowding_multiple') <= 2 and _get(c, 'theme_t1_1b_cnt') >= 1]
+        def values(c):
+            return (-_get(c, 'pos20'), _get(c, 'late_auc_lift'), _get(c, 'theme_loo_up_ratio'))
+        vectors = [values(c) for c in pool]
+        def percentile(value, column):
+            return (sum(x < value for x in column) + (sum(x == value for x in column) - 1) / 2) / (len(column) - 1) if len(column) > 1 else .5
+        scored = [(c, sum(percentile(v, [row[i] for row in vectors]) for i, v in enumerate(values(c)))) for c in pool]
+        scored.sort(key=lambda item: (-item[1], _get(item[0], 'theme_rank'), _get(item[0], 'symbol')))
+        return _theme_result(snapshot, scored)
+
+
 @dataclass(frozen=True)
 class SoloVol3xLift35Selector:
     top_k: int = 3
