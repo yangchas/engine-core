@@ -13,6 +13,7 @@ from engine_core import report_mailer
 RECIPIENT = '412826313@qq.com'
 NAMES = ('main_a_p2', 'main_a_p2_lu_hold', 'baseline_pos20')
 STRATEGY_DISPLAY_NAMES = {
+    'unified_ab50_dtcool0': '三柱统一组合(双轨50%+dt冷却)',
     'theme_peer_relay_0925': '竞价同伴共振接力',
     'theme_funnel_1b2b_0925': '漏斗首板二板多因子',
     'solo_vol3x_lift35': '新独秀放量(09:35买)',
@@ -32,6 +33,7 @@ STRATEGY_DISPLAY_NAMES = {
 
 
 _SHORT_NAMES = {
+    'unified_ab50_dtcool0': '统一组合',
     'theme_peer_relay_0925': '竞价同伴共振接力',
     'theme_funnel_1b2b_0925': '漏斗首板二板多因子',
     'solo_vol3x_lift35': '新独秀35',
@@ -246,6 +248,16 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
     warning = _warning_text(payload) if _alert(payload) else None
     lines = [subject, _ice_gate(payload)]
     lines.extend(_risk_lines(payload))
+    unified = payload.get('unified_preopen') or {}
+    banner = '统一组合仓控：早盘≤50% ｜ 单票≤20% ｜ 熊市绿灯50%/牛市100%'
+    cooldown = '⚠️ 统一组合触发 dt_s3 连日冷却：今日 09:30 跳过龙虎榜信号'
+    unified_html = ''
+    if unified.get('enabled'):
+        lines.append(banner)
+        unified_html = f'<div style="padding:6px;background:#eff6ff">{_esc(banner)}</div>'
+        if unified.get('dt_cooled_today'):
+            lines.append(cooldown)
+            unified_html += f'<div style="padding:6px;color:#b91c1c;font-weight:bold;background:#fef2f2">{_esc(cooldown)}</div>'
     cards, scans = [], []
     for strategy in strategies:
         cname = _display_name(strategy['name'])
@@ -262,11 +274,17 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
             lines.append(f'{name} | {detail} | {instruction}')
             cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(name)}</strong> {_badge(short_name)}<br>{_esc(detail)}<br>{_esc(instruction)}'))
     note = '高位竞价开盘2分续强需等待 09:30-09:32 动量确认，09:32 单独发送。'
-    lines.append(note)
+    v1_enabled = payload.get('v1_enabled', True)
+    if v1_enabled:
+        lines.append(note)
+    else:
+        lines.append('统一组合仓控已启用' if unified.get('enabled') else 'V1 已停发')
     header = _compact_header('09:26', trade_date, total, _ice_gate(payload))
     risk_cards = _compact_warning(payload)
     footer = '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;border-top:1px solid #e5e7eb;padding-top:5px;color:#64748b;font-size:12px">⏳ 高位竞价2分续强需等待 · 09:30-09:32 动量确认 · 09:32 单独发送 <span>09:26</span></div>'
-    body = header + risk_cards + (''.join(cards) or _empty_picks()) + '<div style="font-weight:700;margin:5px 0 3px">策略扫描状态</div><div class="strategy-grid" style="display:flex;flex-wrap:wrap;gap:4px">' + ''.join(scans) + '</div>' + footer
+    if not v1_enabled:
+        footer = '<div style="border-top:1px solid #e5e7eb;padding-top:5px;color:#64748b;font-size:12px">' + ('统一组合仓控已启用' if unified.get('enabled') else 'V1 已停发') + '</div>'
+    body = header + unified_html + risk_cards + (''.join(cards) or _empty_picks()) + '<div style="font-weight:700;margin:5px 0 3px">策略扫描状态</div><div class="strategy-grid" style="display:flex;flex-wrap:wrap;gap:4px">' + ''.join(scans) + '</div>' + footer
     return _message(subject, lines, recipients, _compact_page(body))
 
 
@@ -340,7 +358,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         keys = ('theme_pool', 'after_universe', 'after_buyable', 'selected', 'gem_count')
         labels = ('板块池', '主板/创业板非ST', '可买', '精选 Top5')
     funnel_text = ' → '.join(f'{label} {funnel.get(key, "未知")}' for label, key in zip(labels, keys)) + f" (创业板 {funnel.get('gem_count', '未知')}只)"
-    badge = {'WARM_SOLO': ('偏暖独秀·满仓', '#d93025'), 'COLD_SOLO': ('偏冷独秀·半仓', '#b45309'), 'CROWDED': ('混战打架·空仓', '#6b7280'), 'RED': ('偏冷防御·空仓', '#188038'), 'BEAR_ICE': ('冰点策略', '#2563eb'), 'AUCTION_ON': ('竞价策略', '#b45309')}.get(regime['label'], (regime['label'], '#6b7280'))
+    badge = {'WARM_SOLO': ('偏暖独秀·满仓', '#d93025'), 'COLD_SOLO': ('偏冷独秀·半仓', '#b45309'), 'CROWDED': ('混战打架·空仓', '#6b7280'), 'RED': ('偏冷防御·空仓', '#188038'), 'BEAR_ICE': ('冰点策略', '#2563eb'), 'AUCTION_ON': ('竞价策略', '#b45309'), 'UNIFIED_ACTIVE': ('统一组合运行', '#2563eb'), 'UNIFIED_IDLE': ('统一组合空仓', '#6b7280')}.get(regime['label'], (regime['label'], '#6b7280'))
     gap, temp, top = metrics.get('gap'), metrics.get('temperature'), metrics.get('top100_avg_pct')
     top_cmp = '未知 vs -1.0%' if not isinstance(top, (int, float)) else f"{top:.2f}% {'>' if top > -1 else '≤'} -1.0%"
     explain = f"独秀差 {_comparison(gap, .60, 'pp')}；情绪温度 {_comparison(temp, 45, '°', 0)}；昨日 TOP100 {top_cmp}。"
@@ -360,6 +378,8 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     rows = []
     for e in selection.get('evidence', []):
         bt = buy_by_sym.get(e['symbol'])
+        if main.get('strategy') == 'unified_ab50_dtcool0':
+            continue
         if main.get('strategy') == 'solo_vol3x_lift35':
             rows.append([_esc(e['rank']), _esc(e['symbol']), _esc(e.get('reason', ''))])
             continue
@@ -399,7 +419,10 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         compact_trades = [f"{t['side']} {t['symbol']}{names.get(t['symbol'], '')} @{t['price']:.2f} ({_wan(t['qty']*t['price'])})" for t in execution['trades']]
         lines.append(f"\n{name}：现金={execution['cash']:.2f} 持仓={positions}")
         lines.extend(trade_lines or ['无买卖'])
-        compare.append([f"<strong>{_esc(name)}</strong>", _esc(record['regime']['label']), '<br>'.join(_esc(t) for t in compact_trades) or '无', _esc(_wan(execution['cash'])), _esc(positions)])
+        cooled = name == 'unified_ab50_dtcool0' and record['regime'].get('metrics', {}).get('dt_cooled')
+        if cooled:
+            lines.append('dt连日冷却跳过')
+        compare.append([f"<strong>{_esc(name)}</strong>", _esc(record['regime']['label'] + (' · dt连日冷却跳过' if cooled else '')), '<br>'.join(_esc(t) for t in compact_trades) or '无', _esc(_wan(execution['cash'])), _esc(positions)])
     preopen_lines = _preopen_summary(raw.get('preopen_market_history'), records)
     lines.extend(_risk_lines(market_history))
     if preopen_lines: lines.extend(['\n盘前监管与龙虎榜提示', *preopen_lines])
@@ -417,8 +440,14 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         for trade in buys_for_strategy:
             symbol = trade['symbol']
             name = (record.get('stock_names') or {}).get(symbol) or '未知'
-            evidence = next((e for e in record['selection'].get('evidence', []) if e.get('symbol') == symbol), {})
-            detail = f"价格 {_num(trade.get('price'))} / 涨幅 {_num(evidence.get('ret_45'), '%', True)} / 竞价额 {_wan(evidence.get('amt25_yuan'))}"
+            evidence = next((e for e in record['selection'].get('evidence', []) if e.get('batch_id') == trade.get('batch_id') and e.get('symbol') == symbol), {})
+            if not evidence:
+                evidence = next((e for e in record['selection'].get('evidence', []) if e.get('symbol') == symbol), {})
+            if strategy_name == 'unified_ab50_dtcool0':
+                detail = f"价格 {_num(trade.get('price'))} / 来源 {evidence.get('origin_short', '未知')} / 仓位 {_num(evidence.get('weight_pct'), '%')} ({_wan(evidence.get('amount_yuan'))})"
+                lines.append(f'{symbol} {name} | {detail}')
+            else:
+                detail = f"价格 {_num(trade.get('price'))} / 涨幅 {_num(evidence.get('ret_45'), '%', True)} / 竞价额 {_wan(evidence.get('amt25_yuan'))}"
             reason = '、'.join(record['regime'].get('reasons') or []) or '策略条件满足'
             buy_cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(symbol)} {_esc(name)}</strong> {_badge(short)}<br>{_esc(detail)}<br>买入原因：{_esc(reason)}'))
     cand_cards = evidence_table if main.get('strategy') == 'solo_vol3x_lift35' else ''.join(_compact_card(
@@ -474,7 +503,15 @@ def build_daily_summary_payload(trade_date, intraday_decisions=None, eod_marks=N
         pct = round(exposure * 100) if isinstance(exposure, (int, float)) else None
         label = regime.get('label', '未知')
         reasons = regime.get('reasons') or []
-        if pct == 0:
+        if label in ('UNIFIED_ACTIVE', 'UNIFIED_IDLE'):
+            metrics = regime.get('metrics') or {}
+            selection = rec.get('selection') or {}
+            themes = '/'.join(str(t) for t in selection.get('themes') or [])
+            picks = selection.get('picks') or []
+            chain = f'三柱统一(双轨50%+dt冷却) → {themes or "无成交"}({len(picks)}股)' if label == 'UNIFIED_ACTIVE' else 'UNIFIED_IDLE → 空仓观望'
+            if metrics.get('dt_cooled'):
+                chain += '（dt连日冷却跳过）'
+        elif pct == 0:
             chain = f"{reasons[0] if reasons else label} → 空仓观望"
         elif pct is None:
             chain = '盘中决策未知'
@@ -518,7 +555,7 @@ def _summary_lines(payload):
         exposure = f"{item['exposure_pct']}%" if item['exposure_pct'] is not None else '未知'
         nav = _num(item['nav'], digits=4)
         ret = _num(item['ret_pct'], '%', True)
-        lines.append(f"{branch} {item['name']} ｜ 仓位 {exposure} ｜ 推导：{item['derivation']} ｜ NAV {nav} ({ret})")
+        lines.append(f"{branch} {STRATEGY_DISPLAY_NAMES[item['name']] if item['name'] == 'unified_ab50_dtcool0' else item['name']} ｜ 仓位 {exposure} ｜ 推导：{item['derivation']} ｜ NAV {nav} ({ret})")
     return lines
 
 
