@@ -182,6 +182,16 @@ def _c6_preopen(args, trade_date):
     return response
 
 
+def _warm_plate_members_cache(td_config, trade_date):
+    try:
+        if not td_config or not Path(str(td_config)).exists():
+            return
+        from engine_core.sentiment_review.adapters.td_reader import TDReader
+        TDReader(config=td_config).read_members(f'{trade_date}T09:26:00+08:00', False)
+    except Exception:
+        pass
+
+
 def _auction_preopen(args, trade_date):
     payload = load_live_auction_preopen_inputs(trade_date, args.td_config, args.shadow_dir, args.stock_static)
     response = {'contract': 1, 'status': 'ok', 'artifacts': [], **payload}
@@ -193,6 +203,7 @@ def _auction_preopen(args, trade_date):
         options['subject_prefix'] = args.subject_prefix
     receipt = send_shadow_email(build_auction_preopen_email(trade_date, payload, **options))
     response.update(detail=f"auction_preopen completed ({payload['total_picks']} picks)", email_status=receipt.status, email_receipt=asdict(receipt))
+    _warm_plate_members_cache(args.td_config, trade_date)
     return response
 
 
