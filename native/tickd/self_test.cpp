@@ -942,6 +942,32 @@ bool run_self_test() {
     // Before the auction is fixed, level-1 is authoritative even when
     // lastPrice is populated with a different virtual price.
     AuctionCalculator auction_calculator;
+    RawTick zero_one_side{};
+    zero_one_side.ts_ms = make_local_ts_ms(2026, 12, 4, 9, 25, 0);
+    zero_one_side.bp_milli[0] = 11000; zero_one_side.bv[0] = 500000;
+    QuoteState zero_one_side_state;
+    auction_calculator.apply_tick(zero_one_side_state, zero_one_side, MarketPhase::Auction, true, false, true);
+    if (!expect(zero_one_side_state.auction.full_cutoffs[2].rest_bid_amt_yuan == 550000000,
+                "C1692 zero-amount one-sided final uses level-1 bid")) return false;
+    if (!expect(zero_one_side_state.auction.full_cutoffs[2].fallback_px_milli == 11000,
+                "C1692 zero-amount one-sided final keeps price")) return false;
+
+    RawTick zero_spread_pre{};
+    zero_spread_pre.ts_ms = make_local_ts_ms(2026, 12, 4, 9, 24, 57);
+    zero_spread_pre.bp_milli[0] = 105500; zero_spread_pre.ap_milli[0] = 105500;
+    QuoteState zero_spread_state;
+    auction_calculator.apply_tick(zero_spread_state, zero_spread_pre, MarketPhase::Auction, true, false, true);
+    RawTick zero_spread_final{};
+    zero_spread_final.ts_ms = make_local_ts_ms(2026, 12, 4, 9, 25, 2);
+    zero_spread_final.bp_milli[0] = 107240; zero_spread_final.ap_milli[0] = 107400;
+    zero_spread_final.bv[0] = 3; zero_spread_final.bv[1] = 99;
+    zero_spread_final.av[0] = 2; zero_spread_final.av[1] = 88;
+    auction_calculator.apply_tick(zero_spread_state, zero_spread_final, MarketPhase::Auction, true, false, true);
+    if (!expect(zero_spread_state.auction.full_cutoffs[2].fallback_px_milli == 105500,
+                "C1692 zero-amount spread preserves pre-match fallback")) return false;
+    if (!expect(zero_spread_state.auction.full_cutoffs[2].rest_bid_amt_yuan == 107240LL * 3 * 100 / 1000 &&
+                zero_spread_state.auction.full_cutoffs[2].rest_ask_amt_yuan == 107400LL * 2 * 100 / 1000,
+                "C1692 zero-amount spread uses level-1 amounts")) return false;
     // TD market_data1.stock_tick_v2, 2026-11-12: SELECT ts,px_milli,pc_milli,
     // amt_yuan,bp1_milli,ap1_milli,bv1,bv2,av1,av2 WHERE symbol='600103'
     // AND ts >= '2026-11-12 09:24:59' AND ts < '2026-11-12 09:25:03'.
