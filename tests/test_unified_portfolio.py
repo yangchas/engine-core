@@ -28,10 +28,10 @@ def test_auction_preopen_warms_plate_members_after_send(tmp_path, monkeypatch):
     trade_date = '2026-01-12'
     config = tmp_path / 'td_config'
     config.touch()
-    args = SimpleNamespace(td_config=config, shadow_dir=None, stock_static=None,
+    args = SimpleNamespace(td_config=config, shadow_dir=tmp_path, stock_static=None,
                            email_to='test@example.com', subject_prefix=None)
     events = []
-    monkeypatch.setattr(cli, 'load_live_auction_preopen_inputs', lambda *a: {'total_picks': 0})
+    monkeypatch.setattr(cli, 'load_live_auction_preopen_inputs', lambda *a: {'total_picks': 0, 'strategies': [{'name': C6, 'picks': []}]})
     monkeypatch.setattr(cli, 'build_auction_preopen_email', lambda *a, **kw: None)
     def send(*args):
         events.append('send')
@@ -219,12 +219,16 @@ def test_cli_unified_shadow_run_and_eod(tmp_path, monkeypatch):
     assert any(row['name'] == UNIFIED_PORTFOLIO_NAME for row in summary['strategies'])
 
 
-@pytest.mark.parametrize('missing', [B1, C6, DT, 'all'])
-def test_cli_unified_missing_pillars_raise(tmp_path, missing):
-    enabled = set() if missing == 'all' else {B1, C6, DT} - {missing}
-    _write_cli_config(tmp_path, enabled)
-    with pytest.raises(ValueError, match='unified portfolio requires pillars'):
-        cli.main(['shadow-run', '--trade-date', '2026-10-23', '--td-config', 'unused', '--shadow-dir', str(tmp_path)])
+def test_cli_unified_dynamic_pillars_and_all_off_skip(tmp_path, monkeypatch):
+    from dataclasses import replace
+    _write_cli_config(tmp_path, {B1, C6})
+    monkeypatch.setattr(cli, 'load_live_shadow_snapshot', lambda *a, **kw: replace(snap(), trade_date='2026-10-23', prior_trade_date='2026-10-22', asof_ts='2026-10-23T09:45:30'))
+    args = ['shadow-run', '--trade-date', '2026-10-23', '--td-config', 'unused', '--shadow-dir', str(tmp_path)]
+    cli.main(args)
+    assert (tmp_path / (UNIFIED_PORTFOLIO_NAME + '.jsonl')).exists()
+    _write_cli_config(tmp_path, set())
+    monkeypatch.setattr(cli, 'load_live_shadow_snapshot', lambda *a, **kw: pytest.fail('unexpected TD query'))
+    assert cli.main(args) is None
 
 
 def test_preopen_cooldown_pick_is_visually_skipped():
@@ -526,3 +530,44 @@ def test_unified_config_validation_and_loading(tmp_path):
             resolve_unified_config({UNIFIED_PORTFOLIO_NAME: {'params': params}})
     enabled, config, active = resolve_unified_config({UNIFIED_PORTFOLIO_NAME: {'enabled': True, 'pillars': [B1, 'invalid', C6]}})
     assert enabled and config.pillars == active == (B1, C6)
+
+
+def test_preopen_all_off_skips_email_and_c6_off_hides_ice_gate(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from engine_core.strategy_engine.mailer import build_auction_preopen_email, RECIPIENT
+    _write_cli_config(tmp_path, set())
+    monkeypatch.setattr(cli, 'load_live_auction_preopen_inputs', lambda *a: {'strategies': [], 'total_picks': 0})
+    monkeypatch.setattr(cli, 'send_shadow_email', lambda *a: pytest.fail('unexpected email'))
+    args = SimpleNamespace(td_config=None, shadow_dir=tmp_path, stock_static=None, email_to=RECIPIENT, subject_prefix=None)
+    assert cli._auction_preopen(args, '2026-10-23')['email_status'] == 'skipped'
+    msg = build_auction_preopen_email('2026-10-23', {'strategies': [{'name': DT, 'picks': []}], 'show_ice_gate': False, 'v1_enabled': False}, recipients=[RECIPIENT])
+    body = msg.get_body(preferencelist=('html',)).get_content() + msg.get_body(preferencelist=('plain',)).get_content()
+    assert '冰点门控' not in body
+    assert '冰点20cm大跌抄底' not in body
+    import json
+    from dataclasses import replace
+    from engine_core.strategy_engine.mailer import build_intraday_shadow_email
+    _write_cli_config(tmp_path, {C6})
+    monkeypatch.setattr(cli, 'load_live_shadow_snapshot', lambda *a, **kw: replace(snap(), trade_date='2026-10-23', prior_trade_date='2026-10-22', asof_ts='2026-10-23T09:45:30'))
+    cli.main(['shadow-run', '--trade-date', '2026-10-23', '--td-config', 'unused', '--shadow-dir', str(tmp_path)])
+    record = json.loads((tmp_path / (C6 + '.jsonl')).read_text())
+    msg = build_intraday_shadow_email('2026-10-23', {C6: record}, recipients=[RECIPIENT])
+    body = msg.get_body(preferencelist=('html',)).get_content() + msg.get_body(preferencelist=('plain',)).get_content()
+    assert all(term not in body for term in ('板块池', '大盘与板块', '候选观察'))
+
+
+def test_email_flag_false_hides_strategy_from_mail_while_running_ledger(tmp_path, monkeypatch):
+    import json
+    from dataclasses import replace
+    _write_cli_config(tmp_path, {B1})
+    path = tmp_path / 'strategies.json'
+    cfg = json.loads(path.read_text())
+    cfg[B1]['email'] = False
+    path.write_text(json.dumps(cfg))
+    monkeypatch.setattr(cli, 'load_live_shadow_snapshot', lambda *a, **kw: replace(snap(), trade_date='2026-10-23', prior_trade_date='2026-10-22', asof_ts='2026-10-23T09:45:30'))
+    cli.main(['shadow-run', '--trade-date', '2026-10-23', '--td-config', 'unused', '--shadow-dir', str(tmp_path)])
+    assert (tmp_path / (B1 + '.jsonl')).exists()
+    assert cli._email_shadow_names(tmp_path) == [UNIFIED_PORTFOLIO_NAME]
+    cfg[UNIFIED_PORTFOLIO_NAME]['email'] = False
+    path.write_text(json.dumps(cfg))
+    assert cli._email_shadow_names(tmp_path) == []

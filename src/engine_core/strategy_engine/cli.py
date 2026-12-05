@@ -8,7 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from .adapters import load_dataset, extract_regime_history, load_backtest_snapshots, load_live_shadow_snapshot, update_macro_regime_history, load_live_c6_preopen_inputs, load_live_auction_preopen_inputs, load_live_v1_open_inputs
-from .engine import RegimeHistoryStore, StrategyEngine, all_strategy_specs, default_strategy_specs, resolve_strategy_specs
+from .engine import RegimeHistoryStore, StrategyEngine, all_strategy_specs, default_strategy_specs, resolve_strategy_specs, load_strategies_config, resolve_unified_config, is_strategy_email_enabled
 from .ledger import SingleAccountLedger
 from .unified_portfolio import B1, C6, DT, UNIFIED_PORTFOLIO_NAME, UnifiedPortfolioConfig, run_unified_intraday
 from .mailer import build_intraday_shadow_email, build_eod_shadow_email, build_daily_summary_payload, render_daily_summary_md, send_shadow_email, build_c6_preopen_email, build_auction_preopen_email, build_v1_open_email
@@ -78,25 +78,31 @@ def _write_json(path, value):
     temp.replace(path)
 
 
+def _shadow_runtime_plan(root):
+    cfg = load_strategies_config(root / 'strategies.json')
+    specs = resolve_strategy_specs(root / 'strategies.json')
+    unified_on, unified_cfg, active_pillars = resolve_unified_config(cfg, {s.name for s in specs})
+    return cfg, specs, unified_on, unified_cfg, active_pillars
+
+
 def _unified_portfolio_enabled(root):
-    path = root / 'strategies.json'
-    if not path.exists():
-        return False
-    config = json.loads(path.read_text(encoding='utf-8'))
-    entry = config.get(UNIFIED_PORTFOLIO_NAME)
-    return isinstance(entry, dict) and entry.get('enabled') is True
+    _, _, enabled, _, pillars = _shadow_runtime_plan(root)
+    return enabled and bool(pillars)
 
 
 def _shadow_names(root):
-    names = [spec.name for spec in resolve_strategy_specs(root / 'strategies.json')]
-    if _unified_portfolio_enabled(root):
-        names.append(UNIFIED_PORTFOLIO_NAME)
-    return names
+    _, specs, enabled, _, pillars = _shadow_runtime_plan(root)
+    return [s.name for s in specs] + ([UNIFIED_PORTFOLIO_NAME] if enabled and pillars else [])
 
 
-def _read_day_records(root, trade_date, suffix):
+def _email_shadow_names(root):
+    cfg = load_strategies_config(root / 'strategies.json')
+    return [name for name in _shadow_names(root) if is_strategy_email_enabled(name, cfg, True)]
+
+
+def _read_day_records(root, trade_date, suffix, names=None):
     records = {}
-    for name in _shadow_names(root):
+    for name in _shadow_names(root) if names is None else names:
         path = root / (name + suffix)
         if not path.exists():
             continue
@@ -139,7 +145,7 @@ def _write_daily_summary(root, trade_date):
 
 def _send_from_logs(root, args, *, intraday):
     records = {}
-    for name in _shadow_names(root):
+    for name in _email_shadow_names(root):
         path = root / (name + ('.jsonl' if intraday else '.eod.jsonl'))
         if not path.exists() and not intraday:
             continue
@@ -156,7 +162,7 @@ def _send_from_logs(root, args, *, intraday):
         options['subject_prefix'] = args.subject_prefix
     if not intraday:
         options['shadow_dir'] = root
-        intraday_decisions = _read_day_records(root, args.trade_date, '.jsonl')
+        intraday_decisions = _read_day_records(root, args.trade_date, '.jsonl', names=_email_shadow_names(root))
         if intraday_decisions:
             options['intraday_decisions'] = intraday_decisions
         macro_record = _latest_macro_record(root, args.trade_date)
@@ -167,8 +173,14 @@ def _send_from_logs(root, args, *, intraday):
 
 
 def _c6_preopen(args, trade_date):
+    cfg = load_strategies_config(Path(args.shadow_dir) / 'strategies.json')
+    if not is_strategy_email_enabled(C6, cfg, True):
+        return {'contract': 1, 'status': 'ok', 'artifacts': [], 'detail': 'c6_preopen disabled', 'email_status': 'skipped'}
     payload = load_live_c6_preopen_inputs(trade_date, args.td_config, args.shadow_dir, args.stock_static)
     response = {'contract': 1, 'status': 'ok', 'artifacts': [], **payload}
+    if payload.get('email_enabled') is False:
+        response.update(detail='c6_preopen disabled', email_status='skipped')
+        return response
     if not payload['is_ice']:
         response.update(detail='skipped_non_ice', email_status='skipped')
         return response
@@ -195,6 +207,15 @@ def _warm_plate_members_cache(td_config, trade_date):
 def _auction_preopen(args, trade_date):
     payload = load_live_auction_preopen_inputs(trade_date, args.td_config, args.shadow_dir, args.stock_static)
     response = {'contract': 1, 'status': 'ok', 'artifacts': [], **payload}
+    email_strategies = [s for s in payload.get('strategies') or [] if s.get('email_enabled', True)]
+    need_warm = any('plate_members' in s.data_needs for s in resolve_strategy_specs(Path(args.shadow_dir) / 'strategies.json'))
+    if not email_strategies:
+        if need_warm:
+            _warm_plate_members_cache(args.td_config, trade_date)
+        response.update(detail='auction_preopen skipped (no enabled 09:26 email strategies)', email_status='skipped')
+        return response
+    payload['strategies'] = email_strategies
+    payload['total_picks'] = sum(len(s.get('picks') or []) for s in email_strategies)
     if not args.email_to:
         response.update(detail='auction_preopen completed (no email)', email_status='skipped')
         return response
@@ -203,14 +224,15 @@ def _auction_preopen(args, trade_date):
         options['subject_prefix'] = args.subject_prefix
     receipt = send_shadow_email(build_auction_preopen_email(trade_date, payload, **options))
     response.update(detail=f"auction_preopen completed ({payload['total_picks']} picks)", email_status=receipt.status, email_receipt=asdict(receipt))
-    _warm_plate_members_cache(args.td_config, trade_date)
+    if need_warm:
+        _warm_plate_members_cache(args.td_config, trade_date)
     return response
 
 
 def _v1_open(args, trade_date):
     payload = load_live_v1_open_inputs(trade_date, args.td_config, args.shadow_dir, args.stock_static)
     response = {'contract': 1, 'status': 'ok', 'artifacts': [], **payload}
-    if payload.get('v1_enabled') is False:
+    if payload.get('v1_enabled') is False or payload.get('email_enabled') is False:
         response.update(detail='v1_open disabled (v1_h3_cont_2m retired)', email_status='skipped')
         return response
     if not args.email_to:
@@ -393,17 +415,13 @@ def main(argv=None):
         root = Path(args.shadow_dir)
         root.mkdir(parents=True, exist_ok=True)
         store = RegimeHistoryStore(root/'regime_history.jsonl')
-        if _unified_portfolio_enabled(root):
-            specs = resolve_strategy_specs(root / 'strategies.json')
-            missing = {B1, C6, DT} - {spec.name for spec in specs}
-            if missing:
-                raise ValueError('unified portfolio requires pillars: ' + ', '.join(sorted(missing)))
-            if not any(s.buy_quotes_attr == 'quotes_093005' for s in specs) or not any('quotes_094500' in (s.buy_quotes_attr, s.sell_quotes_attr) for s in specs):
-                raise ValueError('unified portfolio requires 09:30:05 and 09:45:00 snapshot sources')
+        cfg, specs, unified_on, unified_cfg, active_pillars = _shadow_runtime_plan(root)
+        if not specs:
+            return None
         snapshot = load_live_shadow_snapshot(args.trade_date, args.td_config, args.kaipan_cache, args.stock_static, shadow_dir=root)
         from .adapters import _read_names
         static_names = _read_names(args.stock_static)
-        for spec in resolve_strategy_specs(root / 'strategies.json'):
+        for spec in specs:
             state = root/(spec.name+'.json')
             log = root/(spec.name+'.jsonl')
             saved = json.loads(state.read_text(encoding='utf-8')) if state.exists() else None
@@ -432,14 +450,9 @@ def main(argv=None):
                 raise ValueError('shadow runs must be chronological')
             if not saved or saved['last_trade_date'] != args.trade_date:
                 decisions = _read_day_records(root, args.trade_date, '.jsonl')
-                # A pillar can be disabled as a standalone ledger while still feeding the portfolio.
-                for spec in all_strategy_specs():
-                    if spec.name in ('b1_dual_green', 'c6_300_ice_pos20_top5', 'dt_s3_seat_follow') and spec.name not in decisions:
-                        regime = spec.regime.detect(snapshot, store.before(snapshot.trade_date))
-                        selection = spec.selector.select(snapshot)
-                        decisions[spec.name] = {'regime': asdict(regime), 'selection': asdict(selection), 'stock_names': {}}
-                ledger = SingleAccountLedger.from_dict(saved['ledger']) if saved else SingleAccountLedger(cost_bps=UnifiedPortfolioConfig().cost_bps)
-                decision, portfolio_state = run_unified_intraday(snapshot, decisions, ledger, (saved or {}).get('portfolio_state', {}))
+                decisions = {name: decisions[name] for name in active_pillars if name in decisions}
+                ledger = SingleAccountLedger.from_dict(saved['ledger']) if saved else SingleAccountLedger(cost_bps=unified_cfg.cost_bps)
+                decision, portfolio_state = run_unified_intraday(snapshot, decisions, ledger, (saved or {}).get('portfolio_state', {}), config=unified_cfg)
                 relevant = {p.symbol for p in ledger.positions} | {t['symbol'] for t in decision['execution']['trades']}
                 decision['stock_names'] = {**{s: static_names[s] for s in relevant if static_names.get(s)}, **(saved or {}).get('stock_names', {}), **decision['stock_names']}
                 lines = [l for l in log.read_text(encoding='utf-8').splitlines() if l.strip() and json.loads(l).get('trade_date') != args.trade_date] if log.exists() else []
