@@ -67,11 +67,13 @@ class SingleAccountLedger:
                     rejected += 1
                     continue
                 spend = min(self.cash, intent.target_weight * equity)
-                if spend <= 0:
+                if spend <= 1e-6:
                     continue
                 qty = spend / (px * (1 + fee))
                 gross = qty * px
                 self.cash = max(0.0, self.cash - gross * (1 + fee))
+                if self.cash <= 1e-6:
+                    self.cash = 0.0
                 self._batch += 1
                 batch = str(self._batch)
                 self.positions.append(Position(intent.symbol, qty, px, trade_date, batch))

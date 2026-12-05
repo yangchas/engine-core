@@ -13,6 +13,7 @@ from engine_core import report_mailer
 RECIPIENT = '412826313@qq.com'
 NAMES = ('main_a_p2', 'main_a_p2_lu_hold', 'baseline_pos20')
 STRATEGY_DISPLAY_NAMES = {
+    'unified_ab50_dtcool0': '三柱统一组合(双轨50%+dt冷却)',
     'theme_peer_relay_0925': '竞价同伴共振接力',
     'theme_funnel_1b2b_0925': '漏斗首板二板多因子',
     'solo_vol3x_lift35': '新独秀放量(09:35买)',
@@ -32,6 +33,7 @@ STRATEGY_DISPLAY_NAMES = {
 
 
 _SHORT_NAMES = {
+    'unified_ab50_dtcool0': '统一组合',
     'theme_peer_relay_0925': '竞价同伴共振接力',
     'theme_funnel_1b2b_0925': '漏斗首板二板多因子',
     'solo_vol3x_lift35': '新独秀35',
@@ -340,7 +342,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         keys = ('theme_pool', 'after_universe', 'after_buyable', 'selected', 'gem_count')
         labels = ('板块池', '主板/创业板非ST', '可买', '精选 Top5')
     funnel_text = ' → '.join(f'{label} {funnel.get(key, "未知")}' for label, key in zip(labels, keys)) + f" (创业板 {funnel.get('gem_count', '未知')}只)"
-    badge = {'WARM_SOLO': ('偏暖独秀·满仓', '#d93025'), 'COLD_SOLO': ('偏冷独秀·半仓', '#b45309'), 'CROWDED': ('混战打架·空仓', '#6b7280'), 'RED': ('偏冷防御·空仓', '#188038'), 'BEAR_ICE': ('冰点策略', '#2563eb'), 'AUCTION_ON': ('竞价策略', '#b45309')}.get(regime['label'], (regime['label'], '#6b7280'))
+    badge = {'WARM_SOLO': ('偏暖独秀·满仓', '#d93025'), 'COLD_SOLO': ('偏冷独秀·半仓', '#b45309'), 'CROWDED': ('混战打架·空仓', '#6b7280'), 'RED': ('偏冷防御·空仓', '#188038'), 'BEAR_ICE': ('冰点策略', '#2563eb'), 'AUCTION_ON': ('竞价策略', '#b45309'), 'UNIFIED_ACTIVE': ('统一组合运行', '#2563eb'), 'UNIFIED_IDLE': ('统一组合空仓', '#6b7280')}.get(regime['label'], (regime['label'], '#6b7280'))
     gap, temp, top = metrics.get('gap'), metrics.get('temperature'), metrics.get('top100_avg_pct')
     top_cmp = '未知 vs -1.0%' if not isinstance(top, (int, float)) else f"{top:.2f}% {'>' if top > -1 else '≤'} -1.0%"
     explain = f"独秀差 {_comparison(gap, .60, 'pp')}；情绪温度 {_comparison(temp, 45, '°', 0)}；昨日 TOP100 {top_cmp}。"
@@ -518,7 +520,7 @@ def _summary_lines(payload):
         exposure = f"{item['exposure_pct']}%" if item['exposure_pct'] is not None else '未知'
         nav = _num(item['nav'], digits=4)
         ret = _num(item['ret_pct'], '%', True)
-        lines.append(f"{branch} {item['name']} ｜ 仓位 {exposure} ｜ 推导：{item['derivation']} ｜ NAV {nav} ({ret})")
+        lines.append(f"{branch} {STRATEGY_DISPLAY_NAMES[item['name']] if item['name'] == 'unified_ab50_dtcool0' else item['name']} ｜ 仓位 {exposure} ｜ 推导：{item['derivation']} ｜ NAV {nav} ({ret})")
     return lines
 
 

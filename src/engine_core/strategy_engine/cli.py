@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from .adapters import load_dataset, extract_regime_history, load_backtest_snapshots, load_live_shadow_snapshot, update_macro_regime_history, load_live_c6_preopen_inputs, load_live_auction_preopen_inputs, load_live_v1_open_inputs
 from .engine import RegimeHistoryStore, StrategyEngine, all_strategy_specs, default_strategy_specs, resolve_strategy_specs
 from .ledger import SingleAccountLedger
+from .unified_portfolio import B1, C6, DT, UNIFIED_PORTFOLIO_NAME, UnifiedPortfolioConfig, run_unified_intraday
 from .mailer import build_intraday_shadow_email, build_eod_shadow_email, build_daily_summary_payload, render_daily_summary_md, send_shadow_email, build_c6_preopen_email, build_auction_preopen_email, build_v1_open_email
 from dataclasses import asdict
 from .market_history import run_market_history_sync, load_preopen_market_history, write_preopen_market_history_artifact
@@ -77,16 +78,32 @@ def _write_json(path, value):
     temp.replace(path)
 
 
+def _unified_portfolio_enabled(root):
+    path = root / 'strategies.json'
+    if not path.exists():
+        return False
+    config = json.loads(path.read_text(encoding='utf-8'))
+    entry = config.get(UNIFIED_PORTFOLIO_NAME)
+    return isinstance(entry, dict) and entry.get('enabled') is True
+
+
+def _shadow_names(root):
+    names = [spec.name for spec in resolve_strategy_specs(root / 'strategies.json')]
+    if _unified_portfolio_enabled(root):
+        names.append(UNIFIED_PORTFOLIO_NAME)
+    return names
+
+
 def _read_day_records(root, trade_date, suffix):
     records = {}
-    for spec in resolve_strategy_specs(root / 'strategies.json'):
-        path = root / (spec.name + suffix)
+    for name in _shadow_names(root):
+        path = root / (name + suffix)
         if not path.exists():
             continue
         matches = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()
                    if line.strip() and json.loads(line).get('trade_date') == trade_date]
         if matches:
-            records[spec.name] = matches[-1]
+            records[name] = matches[-1]
     return records
 
 
@@ -122,15 +139,15 @@ def _write_daily_summary(root, trade_date):
 
 def _send_from_logs(root, args, *, intraday):
     records = {}
-    for spec in resolve_strategy_specs(root / 'strategies.json'):
-        path = root / (spec.name + ('.jsonl' if intraday else '.eod.jsonl'))
+    for name in _shadow_names(root):
+        path = root / (name + ('.jsonl' if intraday else '.eod.jsonl'))
         if not path.exists() and not intraday:
             continue
         matches = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines()
                    if line.strip() and json.loads(line).get('trade_date') == args.trade_date]
         if not matches:
-            raise ValueError(f'missing shadow record: {spec.name} {args.trade_date}')
-        records[spec.name] = matches[-1]
+            raise ValueError(f'missing shadow record: {name} {args.trade_date}')
+        records[name] = matches[-1]
     if not records:
         return None
     builder = build_intraday_shadow_email if intraday else build_eod_shadow_email
@@ -299,8 +316,8 @@ def main(argv=None):
                 receipt = main(command)
             root = Path(args.shadow_dir)
             suffix = '.jsonl' if args.mode == 'intraday' else '.eod.jsonl'
-            artifacts = [str(root / (spec.name + suffix)) for spec in resolve_strategy_specs(root / 'strategies.json')
-                         if (root / (spec.name + suffix)).exists()]
+            artifacts = [str(root / (name + suffix)) for name in _shadow_names(root)
+                         if (root / (name + suffix)).exists()]
             response = {'contract': 1, 'status': 'ok', 'artifacts': artifacts,
                         'detail': f'{args.mode} completed for {trade_date}',
                         'email_status': receipt['status'] if receipt else 'skipped'}
@@ -362,6 +379,13 @@ def main(argv=None):
         root = Path(args.shadow_dir)
         root.mkdir(parents=True, exist_ok=True)
         store = RegimeHistoryStore(root/'regime_history.jsonl')
+        if _unified_portfolio_enabled(root):
+            specs = resolve_strategy_specs(root / 'strategies.json')
+            missing = {B1, C6, DT} - {spec.name for spec in specs}
+            if missing:
+                raise ValueError('unified portfolio requires pillars: ' + ', '.join(sorted(missing)))
+            if not any(s.buy_quotes_attr == 'quotes_093005' for s in specs) or not any('quotes_094500' in (s.buy_quotes_attr, s.sell_quotes_attr) for s in specs):
+                raise ValueError('unified portfolio requires 09:30:05 and 09:45:00 snapshot sources')
         snapshot = load_live_shadow_snapshot(args.trade_date, args.td_config, args.kaipan_cache, args.stock_static, shadow_dir=root)
         from .adapters import _read_names
         static_names = _read_names(args.stock_static)
@@ -386,6 +410,31 @@ def main(argv=None):
             log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
             _write_json(state, {**(saved or {}), 'last_trade_date': args.trade_date, 'ledger': ledger.to_dict(), 'stock_names': decision['stock_names']})
             print(json.dumps({'strategy': spec.name, 'regime': decision['regime']['label'], 'trades': len(decision['execution']['trades'])}, ensure_ascii=False))
+        if _unified_portfolio_enabled(root):
+            name = UNIFIED_PORTFOLIO_NAME
+            state_path, log = root / (name + '.json'), root / (name + '.jsonl')
+            saved = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else None
+            if saved and saved['last_trade_date'] > args.trade_date:
+                raise ValueError('shadow runs must be chronological')
+            if not saved or saved['last_trade_date'] != args.trade_date:
+                decisions = _read_day_records(root, args.trade_date, '.jsonl')
+                # A pillar can be disabled as a standalone ledger while still feeding the portfolio.
+                for spec in all_strategy_specs():
+                    if spec.name in ('b1_dual_green', 'c6_300_ice_pos20_top5', 'dt_s3_seat_follow') and spec.name not in decisions:
+                        regime = spec.regime.detect(snapshot, store.before(snapshot.trade_date))
+                        selection = spec.selector.select(snapshot)
+                        decisions[spec.name] = {'regime': asdict(regime), 'selection': asdict(selection), 'stock_names': {}}
+                ledger = SingleAccountLedger.from_dict(saved['ledger']) if saved else SingleAccountLedger(cost_bps=UnifiedPortfolioConfig().cost_bps)
+                decision, portfolio_state = run_unified_intraday(snapshot, decisions, ledger, (saved or {}).get('portfolio_state', {}))
+                relevant = {p.symbol for p in ledger.positions} | {t['symbol'] for t in decision['execution']['trades']}
+                decision['stock_names'] = {**{s: static_names[s] for s in relevant if static_names.get(s)}, **(saved or {}).get('stock_names', {}), **decision['stock_names']}
+                lines = [l for l in log.read_text(encoding='utf-8').splitlines() if l.strip() and json.loads(l).get('trade_date') != args.trade_date] if log.exists() else []
+                lines.append(json.dumps(decision, ensure_ascii=False, allow_nan=False))
+                temp_log = log.with_suffix(log.suffix + '.tmp')
+                temp_log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+                temp_log.replace(log)
+                _write_json(state_path, {**(saved or {}), 'last_trade_date': args.trade_date, 'ledger': ledger.to_dict(), 'stock_names': decision['stock_names'], 'portfolio_state': portfolio_state})
+                print(json.dumps({'strategy': name, 'regime': decision['regime']['label'], 'trades': len(decision['execution']['trades'])}, ensure_ascii=False))
         _write_daily_summary(root, args.trade_date)
         if args.email_to:
             return _send_from_logs(root, args, intraday=True)
@@ -402,8 +451,8 @@ def main(argv=None):
                 raise ValueError(f'duplicate daily bar: {args.trade_date} {symbol}')
             if symbol:
                 prices[symbol] = row.get('close')
-        for spec in resolve_strategy_specs(root / 'strategies.json'):
-            state = root / (spec.name + '.json')
+        for name in _shadow_names(root):
+            state = root / (name + '.json')
             if not state.exists():
                 continue
             saved = json.loads(state.read_text(encoding='utf-8'))
@@ -417,15 +466,20 @@ def main(argv=None):
                 if not isinstance(price, (int, float)) or not math.isfinite(price) or price <= 0:
                     raise ValueError(f'missing EOD close {args.trade_date} {pos.symbol}')
             mark = ledger.mark_eod(args.trade_date, prices)
-            mark['strategy'] = spec.name
+            mark['strategy'] = name
             mark['positions'] = ledger.to_dict()['positions']
             mark['stock_names'] = saved.get('stock_names', {})
-            eod_log = root / (spec.name + '.eod.jsonl')
+            eod_log = root / (name + '.eod.jsonl')
             lines = [l for l in eod_log.read_text(encoding='utf-8').splitlines() if l.strip() and json.loads(l).get('trade_date') != args.trade_date] if eod_log.exists() else []
             lines.append(json.dumps(mark, ensure_ascii=False, allow_nan=False))
-            eod_log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+            if name == UNIFIED_PORTFOLIO_NAME:
+                temp_log = eod_log.with_suffix(eod_log.suffix + '.tmp')
+                temp_log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+                temp_log.replace(eod_log)
+            else:
+                eod_log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
             _write_json(state, {**saved, 'last_eod_date': args.trade_date, 'ledger': ledger.to_dict()})
-            print(json.dumps({'strategy': spec.name, 'nav': mark['nav'], 'cash': mark['cash']}, ensure_ascii=False))
+            print(json.dumps({'strategy': name, 'nav': mark['nav'], 'cash': mark['cash']}, ensure_ascii=False))
         update_macro_regime_history(args.td_config, root / 'macro_regime_history.jsonl', end_date=args.trade_date)
         _write_daily_summary(root, args.trade_date)
         if args.email_to:
