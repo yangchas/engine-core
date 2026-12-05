@@ -104,9 +104,15 @@ bool AuctionCalculator::apply_tick(QuoteState& state, const RawTick& tick, Marke
                 snap.match_px_milli = match_px;
                 snap.match_pc_milli = tick.pc_milli;
             }
-            if (tick.bp_milli[0] > 0 && tick.ap_milli[0] > 0 && tick.ts_ms >= snap.fallback_ts_ms) {
+            const bool pre_match_book = local_ms < match_ms && tick.bp_milli[0] > 0 && tick.ap_milli[0] > 0;
+            const bool zero_final_one_side = local_ms >= match_ms && tick.amt_yuan == 0 &&
+                ((tick.bp_milli[0] > 0 && tick.ap_milli[0] == 0) ||
+                 (tick.ap_milli[0] > 0 && tick.bp_milli[0] == 0));
+            if ((pre_match_book || zero_final_one_side) && tick.ts_ms >= snap.fallback_ts_ms) {
                 snap.fallback_ts_ms = tick.ts_ms;
-                snap.fallback_px_milli = static_cast<int>((static_cast<int64_t>(tick.bp_milli[0]) + tick.ap_milli[0]) / 2);
+                snap.fallback_px_milli = pre_match_book
+                    ? static_cast<int>((static_cast<int64_t>(tick.bp_milli[0]) + tick.ap_milli[0]) / 2)
+                    : (tick.bp_milli[0] > 0 ? tick.bp_milli[0] : tick.ap_milli[0]);
                 snap.fallback_pc_milli = tick.pc_milli;
             }
             if (tick.ts_ms >= snap.ts_ms) {
@@ -114,7 +120,7 @@ bool AuctionCalculator::apply_tick(QuoteState& state, const RawTick& tick, Marke
                 snap.ts_ms = tick.ts_ms;
                 snap.latest_pc_milli = tick.pc_milli;
                 snap.match_amt_yuan = calc_match_amt_yuan(tick, MarketPhase::Auction);
-                const bool final_tick = local_ms >= match_ms && tick.amt_yuan > 0;
+                const bool final_tick = local_ms >= match_ms;
                 snap.rest_bid_amt_yuan = final_tick ? order_book_amount_yuan(tick.bp_milli[0], tick.bv[0]) : calc_rest_bid_amt_yuan(tick);
                 snap.rest_ask_amt_yuan = final_tick ? order_book_amount_yuan(tick.ap_milli[0], tick.av[0]) : calc_rest_ask_amt_yuan(tick);
             }
