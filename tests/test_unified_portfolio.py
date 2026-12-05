@@ -203,6 +203,12 @@ def test_preopen_cooldown_pick_is_visually_skipped():
     html = build_auction_preopen_email('2026-01-12', payload, recipients=[RECIPIENT]).get_body(preferencelist=('html',)).get_content()
     assert '冷却跳过' in html and '1px dashed #CBD5E1' in html
     assert '<table' not in html
+    assert 'padding:14px 14px 12px' in html
+    assert 'padding:9px 12px 5px;display:flex' in html
+    assert 'background:#F1F5F9;border-top:1px solid #E2E8F0' in html
+    assert 'background:#FFFBEB;color:#B45309;border:1px solid #FDE68A' in html
+    assert '<span style="color:#92400E;background:#FFFBEB">冷却跳过</span>' not in html
+    assert '<pre>' not in html
 
 
 def test_dispatch_unified_hierarchy_and_eod_priority():
@@ -229,3 +235,6 @@ def test_dispatch_unified_hierarchy_and_eod_priority():
     html = message.get_body(preferencelist=('html',)).get_content()
     assert html.index('统一组合') < html.index('龙虎榜')
     assert '<table' not in html and '<pre>' not in html
+    assert 'background:#EFF6FF;padding:10px 12px;display:flex' in html
+    assert 'flex:1 1 28%' in html
+    assert all(label in html for label in ('最大回撤 MDD%', '可用现金', '持仓市值'))

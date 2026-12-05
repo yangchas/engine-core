@@ -130,8 +130,22 @@ def _card(content):
     return f'<div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:10px;padding:12px;margin:8px 0;font-size:15px;overflow-wrap:anywhere">{content}</div>'
 
 
-def _badge(value):
-    return f'<span style="display:inline-block;background:#e0e7ff;color:#3730a3;border-radius:10px;padding:2px 8px;font-size:14px">{_esc(value)}</span>'
+_MONO = 'ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace'
+
+
+def _mono(value, extra_style=''):
+    return f'<span style="font-family:{_MONO};font-variant-numeric:tabular-nums;{extra_style}">{_esc(value)}</span>'
+
+
+def _badge(value, tone='neutral'):
+    colors = {
+        'neutral': 'background:#F1F5F9;color:#334155;border:1px solid #E2E8F0',
+        'unified': 'background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE',
+        'buy': 'background:#FEF2F2;color:#DC2626;border:1px solid #FECACA',
+        'warn': 'background:#FFFBEB;color:#B45309;border:1px solid #FDE68A',
+        'green': 'background:#ECFDF5;color:#047857;border:1px solid #A7F3D0',
+    }
+    return f'<span style="display:inline-block;border-radius:999px;padding:2px 8px;font-size:12px;font-weight:600;line-height:1.35;white-space:nowrap;{colors[tone]}">{_esc(value)}</span>'
 
 
 def _table(headers, rows):
@@ -140,7 +154,7 @@ def _table(headers, rows):
 
 
 def _section(title, content):
-    return f'<div style="padding:12px 10px;border-top:1px solid #E2E8F0"><div style="font-size:15px;font-weight:700;color:#111827;margin:0 0 8px">{_esc(title)}</div>{content}</div>'
+    return f'<div style="padding:12px 0 0;margin-top:10px;border-top:1px solid #E2E8F0"><div style="font-size:15px;font-weight:700;color:#111827;margin:0 0 8px"><span style="display:inline-block;width:3px;height:12px;background:#1D4ED8;margin-right:7px"></span>{_esc(title)}</div>{content}</div>'
 
 
 def _page(content):
@@ -156,27 +170,56 @@ def _named_symbols(payload, key):
 def _compact_page(content):
     return ('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">'
             '<style>@media only screen and (max-width:480px){.compact-col{width:100% !important;flex-basis:100% !important}.kpi-cell{flex-basis:46% !important;width:46% !important}}</style></head>'
-            '<body style="margin:0;background:#EEF2F6;color:#0F172A;font-family:-apple-system,BlinkMacSystemFont,PingFang SC,Hiragino Sans GB,Microsoft YaHei,Helvetica Neue,Arial,sans-serif;font-size:15px;line-height:1.45;font-variant-numeric:tabular-nums">'
+            '<body style="margin:0;background:#EEF2F6;color:#0F172A;font-family:-apple-system,BlinkMacSystemFont,&quot;PingFang SC&quot;,&quot;Hiragino Sans GB&quot;,&quot;Microsoft YaHei&quot;,&quot;Helvetica Neue&quot;,Arial,sans-serif;font-size:15px;line-height:1.45">'
             '<div style="max-width:600px;margin:0 auto;padding:10px 8px"><div style="background:#FFFFFF;border:1px solid #CBD5E1;border-radius:10px;overflow:hidden">'
-            + content + '</div></div></body></html>')
+            + content + '</div></div></div></body></html>')
 
 
 def _compact_header(clock, trade_date, count, extra='', accent=None, count_label=None):
     result = count_label or (f'触发{count}只' if count else '无买点')
-    accent = accent or ('#DC2626' if count else '#475569')
-    return (f'<div class="meta-row" style="background:#0F172A;color:#FFFFFF;padding:12px 14px;border-top:3px solid {accent}">'
+    accent = accent or ('#1D4ED8' if clock == '18:10' else '#DC2626' if count else '#475569')
+    return (f'<div class="meta-row" style="background:#0F172A;color:#FFFFFF;padding:13px 16px;border-top:3px solid {accent}">'
             f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px"><strong style="font-size:16px">{_esc(clock)} · {_esc(trade_date[5:])}</strong>'
             f'<strong style="background:{"#DC2626" if count and not count_label else "#334155"};color:#FFFFFF;border-radius:12px;padding:2px 8px">{_esc(result)}</strong></div>'
-            f'<div style="color:#CBD5E1;font-size:13px;margin-top:4px">{_esc(extra)}</div></div>')
+            f'<div style="color:#CBD5E1;font-size:13px;margin-top:4px">{_esc(extra)}</div></div><div style="padding:14px 14px 12px">')
 
 
 def _compact_card(content, accent='#DC2626', cooled=False):
     style = 'background:#F8FAFC;border:1px dashed #CBD5E1;color:#64748B' if cooled else f'background:#FFFFFF;border:1px solid #E2E8F0;border-left:3px solid {accent}'
-    return f'<div style="{style};border-radius:8px;padding:8px 10px;margin:6px 8px;font-size:15px;font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-variant-numeric:tabular-nums">{content}</div>'
+    return f'<div style="{style};border-radius:8px;padding:8px 10px;margin:0 0 8px;font-size:15px">{content}</div>'
+
+
+def _signal_card(title, badges, metrics, instruction, accent='#DC2626', cooled=False):
+    style = 'background:#F8FAFC;border:1px dashed #CBD5E1' if cooled else f'background:#FFFFFF;border:1px solid #E2E8F0;border-left:3px solid {accent}'
+    title_color = '#64748B' if cooled else '#0F172A'
+    metrics_color = '#64748B' if cooled else '#334155'
+    strip = '#F1F5F9' if cooled else '#F8FAFC'
+    return (f'<div style="{style};border-radius:8px;overflow:hidden;margin:0 0 8px">'
+            f'<div style="padding:9px 12px 5px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px"><strong style="font-size:16px;color:{title_color}">{_esc(title)}</strong><div>{badges}</div></div>'
+            f'<div style="padding:0 12px 8px;font-size:13.5px;color:{metrics_color};line-height:1.5">{metrics}</div>'
+            f'<div style="background:{strip};border-top:1px solid #E2E8F0;padding:6px 12px;font-size:12.5px;color:#475569;line-height:1.45">{_esc(instruction)}</div></div>')
 
 
 def _ledger(content, highlight=False):
-    return f'<div style="background:{"#EFF6FF" if highlight else "#FFFFFF"};border-bottom:1px solid #E2E8F0;padding:9px 2px;font-variant-numeric:tabular-nums">{content}</div>'
+    return f'<div style="padding:10px 4px;border-bottom:1px solid #E2E8F0">{content}</div>'
+
+
+def _footer(content):
+    return f'<div style="margin-top:12px;padding-top:8px;border-top:1px solid #E2E8F0;color:#64748B;font-size:12px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px">{content}</div>'
+
+
+def _eod_row(name, mark, deriv, positions):
+    ret = (mark['nav'] - 1) * 100
+    nav = _num(mark.get('nav'), digits=4)
+    mdd = _num(mark['max_drawdown'] * 100, '%') if isinstance(mark.get('max_drawdown'), (int, float)) else '未知'
+    cash = _wan(mark.get('cash'))
+    equity = mark.get('equity')
+    cash_raw = mark.get('cash')
+    value = _wan(equity - cash_raw) if isinstance(equity, (int, float)) and isinstance(cash_raw, (int, float)) else '未知'
+    if name == 'unified_ab50_dtcool0':
+        cells = ''.join(f'<div style="flex:1 1 28%;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;padding:6px 8px"><div style="font-size:11px;color:#64748B">{label}</div><strong style="font-size:14px">{_mono(val)}</strong></div>' for label, val in (('最大回撤 MDD%', mdd), ('可用现金', cash), ('持仓市值', value)))
+        return (f'<div style="background:#FFFFFF;border:1px solid #BFDBFE;border-left:4px solid #1D4ED8;border-radius:8px;overflow:hidden;margin:0 0 12px"><div style="background:#EFF6FF;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div><strong style="font-size:16px">统一组合</strong> {_badge("NAV " + nav, "unified")}</div>{_mono(_num(ret, "%", True), f"font-size:22px;font-weight:700;color:{_color(ret)}")}</div><div style="display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;border-bottom:1px solid #F1F5F9">{cells}</div><div style="padding:8px 12px;font-size:13px;color:#334155;line-height:1.55">推导：{_esc(deriv)}<br>持仓：{_esc(positions)}</div></div>')
+    return _ledger(f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px"><div><strong>{_esc(_SHORT_NAMES.get(name, name))}</strong> {_badge("NAV " + nav)}</div>{_mono(_num(ret, "%", True), f"font-weight:700;color:{_color(ret)}")}</div><div style="font-size:13px;color:#475569">推导：{_esc(deriv)}<br>最大回撤 MDD% {_mono(mdd)} ｜ 现金 {_mono(cash)} ｜ 持仓市值 {_mono(value)} ｜ 持仓：{_esc(positions)}</div>')
 
 
 def _kpis(items):
@@ -231,7 +274,7 @@ def _compact_warning(payload, warning=None):
 
 def _single_scan(name, picks):
     status = 'buy' if picks else 'empty'
-    return f'<div>策略扫描状态</div><div class="strategy-grid" style="display:flex;flex-wrap:wrap;gap:4px"><div class="compact-col" style="width:48%">{_esc(name)} {_badge(status)}</div></div>'
+    return f'<div>策略扫描状态</div><div class="strategy-grid" style="display:flex;flex-wrap:wrap;gap:4px"><div class="compact-col" style="width:48%">{_esc(name)} {_badge(status, 'buy' if status == 'buy' else 'neutral')}</div></div>'
 
 
 def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix=None):
@@ -246,7 +289,7 @@ def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix=No
                   f"09:25价 {_num(p.get('price25'))} / 涨幅 {_num(p.get('p25'), '%', True)} / 竞价额 {_wan(p.get('amt25_yuan'))}")
         name = f"{p['symbol']} {p.get('name') or '未知'}"
         lines.extend([name + ' ' + detail, instruction])
-        cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(name)}</strong> {_badge('冰点')}<br>{_esc(detail)}<br>买入原因：冰点低位；{_esc(instruction)}'))
+        cards.append(_signal_card(name, _badge('冰点', 'buy'), f'pos20 {_mono(_num(p.get("pos20_prev")))} | 昨跌% {_mono(_num(p.get("prev_pct_chg"), signed=True))} | 09:25价 {_mono(_num(p.get("price25")))} / 涨幅 {_mono(_num(p.get("p25"), "%", True), f"color:{_color(p.get('p25'))}")} / 竞价额 {_mono(_wan(p.get("amt25_yuan")))}', '买入原因：冰点低位；' + instruction))
     body = _compact_header('09:26', trade_date, len(picks), _ice_gate(payload))
     body += _compact_warning(payload)
     return _message(subject, lines, recipients, _compact_page(body + (''.join(cards) or _empty_picks()) + _single_scan('冰点', picks)))
@@ -276,8 +319,10 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
         reason = strategy.get('reason') or '未知'
         short_name = STRATEGY_DISPLAY_NAMES.get(strategy['name'], strategy['name']).split('(')[0]
         cooled_pick = bool(unified.get('enabled') and unified.get('dt_cooled_today') and strategy['name'] == 'dt_s3_seat_follow')
-        cool_label = '<span style="color:#92400E;background:#FFFBEB">冷却跳过</span>' if cooled_pick else ""
-        scans.append(f'<div class="compact-col" style="box-sizing:border-box;flex:1 1 48%;width:48%;padding:3px 5px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:5px"><strong>{_esc(short_name)}</strong> {_badge(strategy.get("status", "未知"))} {'<span style="color:#92400E;background:#FFFBEB">冷却跳过</span>' if cooled_pick else ""}</div>')
+        cool_label = _badge('冷却跳过', 'warn') if cooled_pick else ''
+        status = strategy.get('status', '未知')
+        scan_badge = cool_label if cooled_pick else _badge(status, 'buy' if status == 'buy' else 'neutral')
+        scans.append(f'<div class="compact-col" style="box-sizing:border-box;flex:1 1 48%;width:48%;padding:3px 5px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:5px"><strong>{_esc(short_name)}</strong> {scan_badge}</div>')
         lines.append(f'{cname} | {strategy.get("status", "")} | {reason}')
         for p in strategy.get('picks') or []:
             name = f"{p['symbol']} {p.get('name') or '未知'}"
@@ -286,8 +331,8 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
             sell = f'次日 {sell_time} 退出' if sell_time else '卖出时间未知'
             instruction = f"09:30:05 卖一挂单买入；{sell}；原因：{reason} {p.get('tag') or ''}"
             lines.append(f'{name} | {detail} | {instruction}')
-            html_instruction = '今日冷却跳过，不执行买入' if cooled_pick else instruction
-            cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(name)}</strong> {_badge(short_name)} {cool_label}<br>{_esc(detail)}<br>{_esc(html_instruction)}', cooled=cooled_pick))
+            html_instruction = '今日冷却跳过，不执行买入；原计划：' + instruction if cooled_pick else instruction
+            cards.append(_signal_card(name, _badge(short_name, 'neutral' if cooled_pick else 'buy') + cool_label, f'09:25价 {_mono(_num(p.get("price25")))} / 涨幅 {_mono(_num(p.get("p25"), "%", True), f"color:{_color(p.get('p25'))}")} / 竞价额 {_mono(_wan(p.get("amt25_yuan")))}', html_instruction, cooled=cooled_pick))
     note = '高位竞价开盘2分续强需等待 09:30-09:32 动量确认，09:32 单独发送。'
     v1_enabled = payload.get('v1_enabled', True)
     if v1_enabled:
@@ -296,9 +341,7 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
         lines.append('统一组合仓控已启用' if unified.get('enabled') else 'V1 已停发')
     header = _compact_header('09:26', trade_date, total, _ice_gate(payload))
     risk_cards = _compact_warning(payload)
-    footer = '<div style="display:flex;justify-content:space-between;flex-wrap:wrap;border-top:1px solid #e5e7eb;padding-top:5px;color:#64748b;font-size:12px">高位竞价2分续强需等待 · 09:30-09:32 动量确认 · 09:32 单独发送 <span>09:26</span></div>'
-    if not v1_enabled:
-        footer = '<div style="border-top:1px solid #e5e7eb;padding-top:5px;color:#64748b;font-size:12px">' + ('统一组合仓控已启用' if unified.get('enabled') else 'V1 已停发') + '</div>'
+    footer = _footer('高位竞价2分续强需等待 · 09:30-09:32 动量确认 · 09:32 单独发送 <span>09:26</span>' if v1_enabled else ('统一组合仓控已启用' if unified.get('enabled') else 'V1 已停发'))
     body = header + unified_html + risk_cards + (''.join(cards) or _empty_picks()) + '<div style="font-weight:700;margin:5px 0 3px">策略扫描状态</div><div class="strategy-grid" style="display:flex;flex-wrap:wrap;gap:4px">' + ''.join(scans) + '</div>' + footer
     return _message(subject, lines, recipients, _compact_page(body))
 
@@ -316,7 +359,7 @@ def build_v1_open_email(trade_date, payload, *, recipients, subject_prefix=None)
         detail = f"09:32价 {_num(p.get('price32'))} / 涨幅 {_num(p.get('p32'), '%', True)}；09:25涨幅 {_num(p.get('p25'), '%', True)} / 竞价额 {_wan(p.get('amt25_yuan'))}"
         reason = f"买入原因：开盘2分钟续强 {p.get('tag') or ''}"
         lines.append(f'{name} | {detail} | {reason} | {instruction}')
-        cards.append(_compact_card(f'<strong style="font-size:17px">{_esc(name)}</strong> {_badge('V1')}<br>{_esc(detail)}<br>{_esc(reason)}<br>{_esc(instruction)}'))
+        cards.append(_signal_card(name, _badge('V1', 'buy'), f'09:32价 {_mono(_num(p.get("price32")))} / 涨幅 {_mono(_num(p.get("p32"), "%", True), f"color:{_color(p.get('p32'))}")}；09:25涨幅 {_mono(_num(p.get("p25"), "%", True), f"color:{_color(p.get('p25'))}")} / 竞价额 {_mono(_wan(p.get("amt25_yuan")))}', reason + '；' + instruction))
     body = _compact_header('09:32', trade_date, len(picks), '开盘抢筹') + _compact_warning(payload) + (''.join(cards) or _empty_picks()) + _single_scan('V1', picks)
     return _message(subject, lines, recipients, _compact_page(body))
 
@@ -394,10 +437,12 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     equity_ref = main['execution'].get('equity_before_buys') or main['execution'].get('cash') or 1_000_000.0
     buy_by_sym = {t['symbol']: t for t in trades if t['side'] == 'BUY'}
     rows = []
-    for e in selection.get('evidence', []):
+    candidate_evidence = selection.get('evidence', [])
+    if main.get('strategy') == 'unified_ab50_dtcool0':
+        required = {'rank', 'symbol', 'name', 'theme', 'board', 'ret_25', 'ret_45', 'path_25_45', 'norm_accel', 'intraday_pos_45', 'amt_45_yi', 'ask1', 'prev_streak', 'prev_broken'}
+        candidate_evidence = next(([e for e in r['selection'].get('evidence', []) if required <= e.keys()] for name, r in records.items() if name != 'unified_ab50_dtcool0' and any(required <= e.keys() for e in r['selection'].get('evidence', []))), [])
+    for e in candidate_evidence:
         bt = buy_by_sym.get(e['symbol'])
-        if main.get('strategy') == 'unified_ab50_dtcool0':
-            continue
         if main.get('strategy') == 'solo_vol3x_lift35':
             rows.append([_esc(e['rank']), _esc(e['symbol']), _esc(e.get('reason', ''))])
             continue
@@ -456,7 +501,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         buys_for_strategy = [t for t in record['execution']['trades'] if t['side'] == 'BUY']
         short = _SHORT_NAMES.get(strategy_name, STRATEGY_DISPLAY_NAMES.get(strategy_name, strategy_name).split('(')[0])
         status = 'buy' if buys_for_strategy else 'empty'
-        scans.append(f'<div class="compact-col" style="box-sizing:border-box;flex:1 1 48%;width:48%;padding:3px 5px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:5px"><strong>{_esc(short)}</strong> {_badge(status)}</div>')
+        scans.append(f'<div class="compact-col" style="box-sizing:border-box;flex:1 1 48%;width:48%;padding:3px 5px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:5px"><strong>{_esc(short)}</strong> {_badge(status, 'buy' if status == 'buy' else 'neutral')}</div>')
         for trade in buys_for_strategy:
             symbol = trade['symbol']
             name = (record.get('stock_names') or {}).get(symbol) or '未知'
@@ -465,15 +510,19 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
                 evidence = next((e for e in record['selection'].get('evidence', []) if e.get('symbol') == symbol), {})
             if strategy_name == 'unified_ab50_dtcool0':
                 detail = f"价格 {_num(trade.get('price'))} / 来源 {evidence.get('origin_short', '未知')} / 仓位 {_num(evidence.get('weight_pct'), '%')} ({_wan(evidence.get('amount_yuan'))})"
+                metrics_html = f'价格 {_mono(_num(trade.get("price")))} / 来源 {_esc(evidence.get("origin_short", "未知"))} / 仓位 {_mono(_num(evidence.get("weight_pct"), "%"))} ({_mono(_wan(evidence.get("amount_yuan")))})'
                 lines.append(f'{symbol} {name} | {detail}')
             else:
                 detail = f"价格 {_num(trade.get('price'))} / 涨幅 {_num(evidence.get('ret_45'), '%', True)} / 竞价额 {_wan(evidence.get('amt25_yuan'))}"
+                metrics_html = f'价格 {_mono(_num(trade.get("price")))} / 涨幅 {_mono(_num(evidence.get("ret_45"), "%", True), f"color:{_color(evidence.get('ret_45'))}")} / 竞价额 {_mono(_wan(evidence.get("amt25_yuan")))}'
             reason = '、'.join(record['regime'].get('reasons') or []) or '策略条件满足'
-            content = f'<strong style="font-size:17px">{_esc(symbol)} {_esc(name)}</strong> {_badge(short)}<br>{_esc(detail)}<br>买入原因：{_esc(reason)}'
+            content = f'<strong style="font-size:16px">{_esc(symbol)} {_esc(name)}</strong> {_badge(short, 'buy')}<br>{_esc(detail)}<br>买入原因：{_esc(reason)}'
             if has_unified and strategy_name != 'unified_ab50_dtcool0':
                 sub_cards.append(_ledger(content))
             else:
-                buy_cards.append(_compact_card(content, accent='#1D4ED8' if has_unified else '#DC2626'))
+                origin = evidence.get('origin', strategy_name)
+                timing = {'c6_300_ice_pos20_top5': '09:30:05 买入；次日 09:45 退出', 'dt_s3_seat_follow': '09:30:05 买入；次日 09:45 退出', 'b1_dual_green': '09:45 买入；退出时间以策略为准'}.get(origin, '买入与退出时间以策略为准')
+                buy_cards.append(_signal_card(f'{symbol} {name}', _badge(short, 'unified' if has_unified else 'buy'), metrics_html, timing + '；买入原因：' + reason, accent='#1D4ED8' if has_unified else '#DC2626'))
     cand_cards = evidence_table if main.get('strategy') == 'solo_vol3x_lift35' else ''.join(_ledger(
         f"<strong>#{row[0]}</strong> {row[1]} {_badge(row[2])}<br>"
         f"09:25→09:45 {row[3]} ｜ 归一化分 {row[4]} ｜ 09:45成交额 {row[6]} ｜ 卖一 {row[7]} ｜ 昨日基因 {row[9]}"
@@ -491,7 +540,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         + _section('大盘与板块', env_html + f'<div style="margin-top:4px">{pills}</div>{funnel_html}')
         + _section('候选观察', trigger_line + cand_cards)
         + _section('持仓对照', compare_cards)
-        + f'<div style="color:#9ca3af;font-size:12px;padding-top:6px;border-top:1px solid #eef2f7">来源：{_esc(provenance)} ｜ 只读影子验证，不构成交易指令</div>'
+        + _footer(f'来源：{_esc(provenance)} ｜ 只读影子验证，不构成交易指令')
     )
     return _message(subject, lines, recipients, markup)
 
@@ -625,15 +674,9 @@ def _legacy_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=No
         short = _SHORT_NAMES.get(name, name)
         lines.append(f"\n{cname}: NAV={mark['nav']:.4f} 累计收益%={ret:+.2f} MDD%={mark['max_drawdown']*100:.2f} 现金={mark['cash']:.2f} 持仓市值={mark['equity']-mark['cash']:.2f}")
         lines.append('持仓：' + positions)
-        nav_badge = _badge(f"NAV {_num(mark.get('nav'), digits=4)}")
-        cards.append(((lambda content: _compact_card(content, accent='#1D4ED8')) if name == 'unified_ab50_dtcool0' else _ledger)(
-            f'<strong style="font-size:16px">{_esc(short)}</strong> {nav_badge} '
-            f'<strong style="font-size:{24 if name == "unified_ab50_dtcool0" else 15}px;color:{_color(ret)}">{_esc(_num(ret, "%", True))}</strong><br>'
-            f'最大回撤 MDD% {_esc(_num(mark["max_drawdown"]*100, "%"))} ｜ 现金 {_esc(_wan(mark["cash"]))} ｜ 持仓市值 {_esc(_wan(mark["equity"]-mark["cash"]))}<br>'
-            f'持仓：{_esc(positions)}'
-        ))
+        cards.append(_eod_row(name, mark, '未知', positions))
     header = _compact_header('18:10', trade_date, len(records), '盘后复盘', count_label=f'{len(records)}策略')
-    footer = '<div style="color:#9ca3af;font-size:12px;padding-top:6px;border-top:1px solid #eef2f7">只读影子验证，不构成交易指令</div>'
+    footer = _footer('只读影子验证，不构成交易指令')
     return _message(subject, lines, recipients, _compact_page(header + _eod_macro_card(macro_record) + ''.join(cards) + footer))
 
 
@@ -656,19 +699,13 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None
         ret = item.get('ret_pct')
         positions = _positions(mark.get('positions', []), mark.get('stock_names', {}))
         deriv = item.get('derivation') or '未知'
-        nav_badge = _badge(f"NAV {_num(mark.get('nav'), digits=4)}")
-        cards.append(((lambda content: _compact_card(content, accent='#1D4ED8')) if name == 'unified_ab50_dtcool0' else _ledger)(
-            f'<strong style="font-size:16px">{_esc(short)}</strong> {nav_badge} '
-            f'<strong style="font-size:{24 if name == "unified_ab50_dtcool0" else 15}px;color:{_color(ret)}">{_esc(_num(ret, "%", True))}</strong><br>'
-            f'推导：{_esc(deriv)}<br>'
-            f'MDD {_esc(_num(mark.get("max_drawdown", 0)*100, "%"))} ｜ 现金 {_esc(_wan(mark.get("cash")))} ｜ 持仓市值 {_esc(_wan(mark.get("equity", 0) - mark.get("cash", 0)))} ｜ 持仓：{_esc(positions)}'
-        ))
+        cards.append(_eod_row(name, mark, deriv, positions))
     if recap:
         lines.extend(['盘前监管与龙虎榜复盘摘要', *recap])
     recap_html = _compact_warning(artifact) if artifact else ''
     header = _compact_header('18:10', trade_date, len(by_name_marks), '多策略推导线与仓位', count_label=f'{len(by_name_marks)}策略')
-    footer = '<div style="color:#9ca3af;font-size:12px;padding-top:6px;border-top:1px solid #eef2f7">只读影子验证，不构成交易指令</div>'
-    return _message(subject, lines, recipients, _compact_page(header + _eod_macro_card(macro_record) + recap_html + ''.join(cards) + footer))
+    footer = _footer('只读影子验证，不构成交易指令')
+    return _message(subject, lines, recipients, _compact_page(header + _eod_macro_card(macro_record) + ''.join(cards) + recap_html + footer))
 
 
 class _LocalMailState:
