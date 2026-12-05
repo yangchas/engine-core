@@ -9,6 +9,7 @@ from email.utils import getaddresses
 from pathlib import Path
 
 from engine_core import report_mailer
+from .engine import spec_by_name
 
 RECIPIENT = '412826313@qq.com'
 NAMES = ('main_a_p2', 'main_a_p2_lu_hold', 'baseline_pos20')
@@ -59,7 +60,7 @@ def _warning_text(payload):
 
 
 def _subject(groups, empty, payload, prefix=None):
-    parts = [f"{_SHORT_NAMES.get(name, name)}: " + '/'.join((p.get('name') or p['symbol'])[:2] if p.get('name') else p['symbol'] for p in picks)
+    parts = [f"{_short_name(name)}: " + '/'.join((p.get('name') or p['symbol'])[:2] if p.get('name') else p['symbol'] for p in picks)
              for name, picks in groups if picks]
     subject = ' | '.join(parts) or empty
     count = payload.get('active_monitoring_count')
@@ -75,8 +76,19 @@ def _ice_gate(payload):
 
 
 def _display_name(name):
-    cn = STRATEGY_DISPLAY_NAMES.get(name)
+    spec = spec_by_name().get(name)
+    cn = (spec.display_name if spec else None) or STRATEGY_DISPLAY_NAMES.get(name)
     return f'{cn} [{name}]' if cn else name
+
+
+def _short_name(name):
+    spec = spec_by_name().get(name)
+    return (spec.short_name if spec else None) or _SHORT_NAMES.get(name, name)
+
+
+def _sell_time_label(name):
+    spec = spec_by_name().get(name)
+    return spec.sell_time_label if spec else None
 
 
 def _message(subject, lines, recipients, markup):
@@ -219,7 +231,7 @@ def _eod_row(name, mark, deriv, positions):
     if name == 'unified_ab50_dtcool0':
         cells = ''.join(f'<div style="flex:1 1 28%;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;padding:6px 8px"><div style="font-size:11px;color:#64748B">{label}</div><strong style="font-size:14px">{_mono(val)}</strong></div>' for label, val in (('最大回撤 MDD%', mdd), ('可用现金', cash), ('持仓市值', value)))
         return (f'<div style="background:#FFFFFF;border:1px solid #BFDBFE;border-left:4px solid #1D4ED8;border-radius:8px;overflow:hidden;margin:0 0 12px"><div style="background:#EFF6FF;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div><strong style="font-size:16px">统一组合</strong> {_badge("NAV " + nav, "unified")}</div>{_mono(_num(ret, "%", True), f"font-size:22px;font-weight:700;color:{_color(ret)}")}</div><div style="display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;border-bottom:1px solid #F1F5F9">{cells}</div><div style="padding:8px 12px;font-size:13px;color:#334155;line-height:1.55">推导：{_esc(deriv)}<br>持仓：{_esc(positions)}</div></div>')
-    return _ledger(f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px"><div><strong>{_esc(_SHORT_NAMES.get(name, name))}</strong> {_badge("NAV " + nav)}</div>{_mono(_num(ret, "%", True), f"font-weight:700;color:{_color(ret)}")}</div><div style="font-size:13px;color:#475569">推导：{_esc(deriv)}<br>最大回撤 MDD% {_mono(mdd)} ｜ 现金 {_mono(cash)} ｜ 持仓市值 {_mono(value)} ｜ 持仓：{_esc(positions)}</div>')
+    return _ledger(f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px"><div><strong>{_esc(_short_name(name))}</strong> {_badge("NAV " + nav)}</div>{_mono(_num(ret, "%", True), f"font-weight:700;color:{_color(ret)}")}</div><div style="font-size:13px;color:#475569">推导：{_esc(deriv)}<br>最大回撤 MDD% {_mono(mdd)} ｜ 现金 {_mono(cash)} ｜ 持仓市值 {_mono(value)} ｜ 持仓：{_esc(positions)}</div>')
 
 
 def _kpis(items):
@@ -282,7 +294,8 @@ def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix=No
     subject = _subject([('c6_300_ice_pos20_top5', picks)], '冰点无买点', payload, subject_prefix)
     instruction = '09:30:05 卖一挂单等权买入（50%资金袖），次日 09:45 卖一退出；若一字涨停买不到直接放弃、不替补'
     cards = []
-    lines = [subject, _ice_gate(payload)]
+    show_ice = payload.get('show_ice_gate', True)
+    lines = [subject] + ([_ice_gate(payload)] if show_ice else [])
     lines.extend(_risk_lines(payload))
     for p in picks:
         detail = (f"pos20 {_num(p.get('pos20_prev'))} | 昨跌% {_num(p.get('prev_pct_chg'), signed=True)} | "
@@ -298,26 +311,28 @@ def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix=No
 def build_auction_preopen_email(trade_date, payload, *, recipients, subject_prefix=None):
     total = payload.get('total_picks', 0)
     temp = payload.get('prev_eod_temp')
-    strategies = payload.get('strategies') or []
+    strategies = [s for s in payload.get('strategies') or [] if s.get('email_enabled', True)]
     subject = _subject([(s['name'], s.get('picks') or []) for s in strategies], '竞价无买点', payload, subject_prefix)
     warning = _warning_text(payload) if _alert(payload) else None
-    lines = [subject, _ice_gate(payload)]
+    show_ice = payload.get('show_ice_gate', True)
+    lines = [subject] + ([_ice_gate(payload)] if show_ice else [])
     lines.extend(_risk_lines(payload))
     unified = payload.get('unified_preopen') or {}
-    banner = '统一组合仓控：早盘≤50% ｜ 单票≤20% ｜ 熊市绿灯50%/牛市100%'
+    pct = lambda key, default: f"{unified.get(key, default) * 100:g}%"
+    banner = f"统一组合仓控：早盘≤{pct('morning_cap', .5)} ｜ 单票≤{pct('single_stock_cap', .2)} ｜ 熊市绿灯{pct('b1_bear_green_cap', .5)}/牛市{pct('b1_bull_cap', 1)}"
     cooldown = '⚠️ 统一组合触发 dt_s3 连日冷却：今日 09:30 跳过龙虎榜信号'
     unified_html = ''
     if unified.get('enabled'):
         lines.append(banner)
         unified_html = f'<div style="padding:8px 10px;background:#EFF6FF;border:1px solid #BFDBFE;border-radius:6px;color:#1E3A8A;font-size:13px">{_esc(banner)}</div>'
-        if unified.get('dt_cooled_today'):
+        if unified.get('dt_cooled_today') and (not strategies or any(s['name'] == 'dt_s3_seat_follow' for s in strategies)):
             lines.append(cooldown)
             unified_html += f'<div style="padding:6px;color:#b91c1c;font-weight:bold;background:#fef2f2">{_esc(cooldown)}</div>'
     cards, scans = [], []
     for strategy in strategies:
         cname = _display_name(strategy['name'])
         reason = strategy.get('reason') or '未知'
-        short_name = STRATEGY_DISPLAY_NAMES.get(strategy['name'], strategy['name']).split('(')[0]
+        short_name = _display_name(strategy['name']).split('(')[0].split(' [')[0]
         cooled_pick = bool(unified.get('enabled') and unified.get('dt_cooled_today') and strategy['name'] == 'dt_s3_seat_follow')
         cool_label = _badge('冷却跳过', 'warn') if cooled_pick else ''
         status = strategy.get('status', '未知')
@@ -327,7 +342,7 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
         for p in strategy.get('picks') or []:
             name = f"{p['symbol']} {p.get('name') or '未知'}"
             detail = f"09:25价 {_num(p.get('price25'))} / 涨幅 {_num(p.get('p25'), '%', True)} / 竞价额 {_wan(p.get('amt25_yuan'))}"
-            sell_time = {'theme_peer_relay_0925': '09:45', 'theme_funnel_1b2b_0925': '09:45', 'solo_vol3x_lift35': '09:45', 'c6_300_ice_pos20_top5': '09:45', 'dt_s3_seat_follow': '09:45', 'sym_vol_clean_res': '09:45', 'sym_3b_res_auc_pos': '09:31:30', 'sym_succ_auc_pos': '09:31:30', 'solo_shd_break_pos': '09:31:30'}.get(strategy['name'])
+            sell_time = _sell_time_label(strategy['name'])
             sell = f'次日 {sell_time} 退出' if sell_time else '卖出时间未知'
             instruction = f"09:30:05 卖一挂单买入；{sell}；原因：{reason} {p.get('tag') or ''}"
             lines.append(f'{name} | {detail} | {instruction}')
@@ -339,7 +354,7 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
         lines.append(note)
     else:
         lines.append('统一组合仓控已启用' if unified.get('enabled') else 'V1 已停发')
-    header = _compact_header('09:26', trade_date, total, _ice_gate(payload))
+    header = _compact_header('09:26', trade_date, total, _ice_gate(payload) if show_ice else '')
     risk_cards = _compact_warning(payload)
     footer = _footer('高位竞价2分续强需等待 · 09:30-09:32 动量确认 · 09:32 单独发送 <span>09:26</span>' if v1_enabled else ('统一组合仓控已启用' if unified.get('enabled') else 'V1 已停发'))
     body = header + unified_html + risk_cards + (''.join(cards) or _empty_picks()) + '<div style="font-weight:700;margin:5px 0 3px">策略扫描状态</div><div class="strategy-grid" style="display:flex;flex-wrap:wrap;gap:4px">' + ''.join(scans) + '</div>' + footer
@@ -400,7 +415,10 @@ def _preopen_summary(artifact, records):
 
 def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_prefix=None):
     records = _by_name(decisions)
-    main = next(iter(records.values()))
+    catalog = spec_by_name()
+    sector_record = next((r for name, r in records.items() if getattr(catalog.get(name), 'uses_sector_funnel', False)), None)
+    main = sector_record or next(iter(records.values()))
+    show_sector = bool(sector_record or any('theme_pool' in (r.get('selection', {}).get('funnel_counts') or {}) or r.get('selection', {}).get('theme_details') or any(e.get('theme') for e in r.get('selection', {}).get('evidence', []) if isinstance(e, dict)) for r in records.values()))
     regime, selection = main['regime'], main['selection']
     metrics, raw = regime['metrics'], main.get('regime_raw', {})
     trades = main['execution']['trades']
@@ -470,7 +488,9 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     evidence_table = ''.join(_compact_card('<br>'.join(f'{_esc(label)}：{cell}' for label, cell in zip(evidence_labels, row))) for row in rows) if rows else '<div style="color:#6b7280">暂无通过护栏的候选</div>'
     compare = []
     lines = [f'影子策略 {trade_date}', '大盘环境与因子 10：', f"temp45={temp} top100={top} gap={gap} pos20={raw.get('pos20_med')} regime={regime['label']} target_exposure={regime['target_exposure']}", explain, 'B1 Top3 主线板块：' + ', '.join(str(t['theme']) + ' ' + _num(t.get('p45'), '%', True) for t in details), '选股漏斗：' + funnel_text, '漏斗明细：' + ' → '.join(f'{key}={funnel.get(key, "未知")}' for key in keys)]
-    if regime['target_exposure'] == 0:
+    if not show_sector:
+        lines = [f'影子策略 {trade_date}']
+    if show_sector and regime['target_exposure'] == 0:
         lines.append('今日环境未满足出手条件，坚决空仓观望；今日候补观察（未买入）')
     for e in selection.get('evidence', []):
         lines.append('买入证据：' + ' | '.join(f'{k}={v}' for k, v in e.items()))
@@ -486,9 +506,12 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         if cooled:
             lines.append('dt连日冷却跳过')
         compare.append([f"<strong>{_esc(name)}</strong>", _esc(record['regime']['label'] + (' · dt连日冷却跳过' if cooled else '')), '<br>'.join(_esc(t) for t in compact_trades) or '无', _esc(_wan(execution['cash'])), _esc(positions)])
-    preopen_lines = _preopen_summary(raw.get('preopen_market_history'), records)
+    preopen_artifact = raw.get('preopen_market_history')
+    if isinstance(preopen_artifact, dict) and 'dt_s3_seat_follow' not in records:
+        preopen_artifact = {**preopen_artifact, 'dt_seat_tags': {}}
+    preopen_lines = _preopen_summary(preopen_artifact, records)
     lines.extend(_risk_lines(market_history))
-    if preopen_lines: lines.extend(['\n盘前监管与龙虎榜提示', *preopen_lines])
+    if preopen_lines: lines.extend(['\n盘前监管与龙虎榜提示' if 'dt_s3_seat_follow' in records else '\n盘前监管提示', *preopen_lines])
     sources = main.get('source_metadata') or {}
     provenance = '；'.join(f'{k}={sources.get(k, "未知")}' for k in ('membership', 'kaipan', 'stock_names'))
     lines.append('\n数据来源：' + provenance + '；只读影子策略，不构成交易指令。')
@@ -499,7 +522,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     scans = []
     for strategy_name, record in records.items():
         buys_for_strategy = [t for t in record['execution']['trades'] if t['side'] == 'BUY']
-        short = _SHORT_NAMES.get(strategy_name, STRATEGY_DISPLAY_NAMES.get(strategy_name, strategy_name).split('(')[0])
+        short = _short_name(strategy_name)
         status = 'buy' if buys_for_strategy else 'empty'
         scans.append(f'<div class="compact-col" style="box-sizing:border-box;flex:1 1 48%;width:48%;padding:3px 5px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:5px"><strong>{_esc(short)}</strong> {_badge(status, 'buy' if status == 'buy' else 'neutral')}</div>')
         for trade in buys_for_strategy:
@@ -528,7 +551,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         f"09:25→09:45 {row[3]} ｜ 归一化分 {row[4]} ｜ 09:45成交额 {row[6]} ｜ 卖一 {row[7]} ｜ 昨日基因 {row[9]}"
     ) for row in rows) if rows else '<div style="color:#6b7280">暂无通过护栏的候选</div>'
     compare_cards = ''.join(_ledger(
-        f"<strong>{_esc(_SHORT_NAMES.get(r_name, r_name))}</strong> {_badge(c_row[1])}<br>"
+        f"<strong>{_esc(_short_name(r_name))}</strong> {_badge(c_row[1])}<br>"
         f"买卖：{c_row[2]} ｜ 现金：{c_row[3]}<br>持仓：{c_row[4]}"
     , highlight=r_name == 'unified_ab50_dtcool0') for r_name, c_row in sorted(zip(records, compare), key=lambda x: x[0] != 'unified_ab50_dtcool0'))
     markup = _compact_page(
@@ -537,8 +560,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         + (_section('统一组合实盘指令', ('<div style="color:#92400E;background:#FFFBEB;padding:8px">dt连日冷却跳过</div>' if has_unified and records['unified_ab50_dtcool0']['regime'].get('metrics', {}).get('dt_cooled') else '') + (''.join(buy_cards) or _empty_picks())) if has_unified else (''.join(buy_cards) or _empty_picks()))
         + (_section('子柱原始信号对照', ''.join(sub_cards)) if sub_cards else '')
         + '<div style="font-weight:700;margin:5px 0 3px">策略扫描状态</div><div class="strategy-grid" style="display:flex;flex-wrap:wrap;gap:4px">' + ''.join(scans) + '</div>'
-        + _section('大盘与板块', env_html + f'<div style="margin-top:4px">{pills}</div>{funnel_html}')
-        + _section('候选观察', trigger_line + cand_cards)
+        + (_section('大盘与板块', env_html + f'<div style="margin-top:4px">{pills}</div>{funnel_html}') + _section('候选观察', trigger_line + cand_cards) if show_sector else '')
         + _section('持仓对照', compare_cards)
         + _footer(f'来源：{_esc(provenance)} ｜ 只读影子验证，不构成交易指令')
     )
@@ -639,7 +661,7 @@ def render_daily_summary_md(trade_date, intraday_decisions=None, eod_marks=None,
 
 
 def _eod_subject(trade_date, first_name, nav, ret_pct, macro_record=None, prefix=None):
-    short = _SHORT_NAMES.get(first_name, first_name)
+    short = _short_name(first_name)
     macro_tag = f" | 明日宏观:{macro_record['macro_state']}" if macro_record and macro_record.get('macro_state') else ''
     subject = f"盘后复盘 {trade_date[5:]}{macro_tag} | {short} NAV={_num(nav, digits=4)} ({_num(ret_pct, '%', True)})"
     return f'{prefix} {subject}' if prefix else subject
@@ -671,7 +693,7 @@ def _legacy_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=No
         positions = _positions(mark.get('positions', []), mark.get('stock_names', {}))
         ret = (mark['nav'] - 1) * 100
         cname = _display_name(name)
-        short = _SHORT_NAMES.get(name, name)
+        short = _short_name(name)
         lines.append(f"\n{cname}: NAV={mark['nav']:.4f} 累计收益%={ret:+.2f} MDD%={mark['max_drawdown']*100:.2f} 现金={mark['cash']:.2f} 持仓市值={mark['equity']-mark['cash']:.2f}")
         lines.append('持仓：' + positions)
         cards.append(_eod_row(name, mark, '未知', positions))
@@ -683,7 +705,11 @@ def _legacy_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=No
 def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None, intraday_decisions=None, macro_record=None, shadow_dir=None):
     from .market_history import read_preopen_market_history_artifact
     artifact = read_preopen_market_history_artifact(shadow_dir, trade_date) if shadow_dir else None
-    recap = _preopen_summary(artifact, _by_name(intraday_decisions or {}))
+    decision_records = _by_name(intraday_decisions or {})
+    recap_artifact = artifact
+    if isinstance(artifact, dict) and 'dt_s3_seat_follow' not in decision_records:
+        recap_artifact = {**artifact, 'dt_seat_tags': {}}
+    recap = _preopen_summary(recap_artifact, decision_records)
     if not intraday_decisions and not recap:
         return _legacy_eod_shadow_email(trade_date, marks, recipients=recipients, subject_prefix=subject_prefix, macro_record=macro_record)
     payload = build_daily_summary_payload(trade_date, intraday_decisions, marks, macro_record)
@@ -695,13 +721,13 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None
     cards = []
     for name, mark in sorted(by_name_marks.items(), key=lambda pair: pair[0] != 'unified_ab50_dtcool0'):
         item = deriv_by_name.get(name, {})
-        short = _SHORT_NAMES.get(name, name)
+        short = _short_name(name)
         ret = item.get('ret_pct')
         positions = _positions(mark.get('positions', []), mark.get('stock_names', {}))
         deriv = item.get('derivation') or '未知'
         cards.append(_eod_row(name, mark, deriv, positions))
     if recap:
-        lines.extend(['盘前监管与龙虎榜复盘摘要', *recap])
+        lines.extend(['盘前监管与龙虎榜复盘摘要' if 'dt_s3_seat_follow' in decision_records else '盘前监管复盘摘要', *recap])
     recap_html = _compact_warning(artifact) if artifact else ''
     header = _compact_header('18:10', trade_date, len(by_name_marks), '多策略推导线与仓位', count_label=f'{len(by_name_marks)}策略')
     footer = _footer('只读影子验证，不构成交易指令')

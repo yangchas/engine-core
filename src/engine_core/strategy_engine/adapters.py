@@ -703,13 +703,25 @@ def _regulatory_names(artifact, names):
             **{key: artifact.get(key) or [] for key in keys}}
 
 
+def _spec_meta(spec, catalog):
+    from types import SimpleNamespace
+    fallback = catalog.get(spec.name)
+    fields = ('data_needs', 'mail_slots', 'uses_ice_gate', 'uses_sector_funnel')
+    return SimpleNamespace(**{name: getattr(spec, name, getattr(fallback, name, () if name in ('data_needs', 'mail_slots') else False)) for name in fields})
+
+
+def _collect_data_needs(specs, catalog):
+    return set().union(*(getattr(_spec_meta(spec, catalog), 'data_needs', ()) for spec in specs))
+
+
 def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_static_path=None):
     import json
     from datetime import date, timedelta
     from math import isfinite
     from pathlib import Path
     from engine_core.sentiment_review.adapters.td_reader import TDReader
-    from .engine import RegimeHistoryStore, resolve_strategy_specs
+    from .engine import RegimeHistoryStore, resolve_strategy_specs, spec_by_name, load_strategies_config, resolve_unified_config, is_strategy_email_enabled
+    from .unified_portfolio import DT, UNIFIED_PORTFOLIO_NAME
     from .market_history import read_preopen_market_history_artifact
     from .resonance import build_resonance_candidates
 
@@ -718,6 +730,21 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     history = RegimeHistoryStore(root / 'macro_regime_history.jsonl').before(trade_date)
     last = history[-1] if history else {}
     temp = last.get('eod_temp')
+    cfg = load_strategies_config(root / 'strategies.json')
+    specs = resolve_strategy_specs(root / 'strategies.json')
+    catalog = spec_by_name()
+    enabled_names = {s.name for s in specs}
+    preopen_specs = [s for s in specs if '0926' in getattr(_spec_meta(s, catalog), 'mail_slots', ())]
+    email_specs = [s for s in preopen_specs if is_strategy_email_enabled(s.name, cfg, getattr(s, 'enabled', True))]
+    unified_on, unified_cfg, active_pillars = resolve_unified_config(cfg, enabled_names)
+    if not preopen_specs:
+        artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
+        names = _read_names(stock_static_path)
+        return {'trade_date': trade_date, 'artifact': artifact, **(artifact or {}), **_regulatory_names(artifact, names),
+                'prev_eod_temp': temp, 'prev_date': last.get('trade_date'), 'is_ice': isinstance(temp, (int, float)) and temp <= 25,
+                'strategies': [], 'total_picks': 0, 'active_strategy_count': 0, 'email_strategy_count': 0,
+                'show_ice_gate': False, 'unified_preopen': {'enabled': False}, 'v1_enabled': 'v1_h3_cont_2m' in enabled_names}
+    needs = _collect_data_needs(preopen_specs, catalog)
     if not isinstance(temp, (int, float)) or isinstance(temp, bool) or not isfinite(temp):
         raise ValueError('missing prior eod_temp')
     is_ice = temp <= 25.0
@@ -730,10 +757,8 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     if not ticks:
         raise ValueError('missing 09:25 ticks')
     names, stock_names_source = _live_names(reader, f'{trade_date}T09:25:00+08:00', stock_static_path)
-    specs = resolve_strategy_specs(root / 'strategies.json')
-    enabled_names = {spec.name for spec in specs}
-    theme_enabled = bool(_THEME_AUCTION_NAMES & enabled_names)
-    prev_t25 = _ticks(reader, dates[-1], AUCTION_TICK_CUTOFF) if enabled_names & (_RESONANCE_NAMES | {'v1_h3_cont_2m'}) else {}
+    theme_enabled = 'theme_auction' in needs
+    prev_t25 = _ticks(reader, dates[-1], AUCTION_TICK_CUTOFF) if 'prev_t25' in needs else {}
     auction = _auction_candidates(bars, dates, names, ticks, {}, ticks, {}, prev_t25, theme_enabled)
     for row in auction:
         px = ticks.get(row['symbol'], {}).get('px_milli')
@@ -742,9 +767,7 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
         _attach_theme_auction_features(reader, trade_date, bars, dates, auction, ticks)
     artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
     _attach_market_history_tags(auction, artifact)
-    cfg_path = root / 'strategies.json'
-    cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.exists() else {}
-    if enabled_names & _RESONANCE_NAMES:
+    if 'resonance' in needs:
         from engine_core.sentiment_review.adapters.kaipan_cache import load_kaipan_cache
         cache_dir = cfg.get('kaipan_cache_dir') if isinstance(cfg, dict) else None
         cache = load_kaipan_cache(cache_dir) if cache_dir else []
@@ -766,16 +789,13 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
         resonance_candidates=tuple(resonance),
         quotes_093005=ticks,
     )
-    preopen_names = _THEME_AUCTION_NAMES | {'c6_300_ice_pos20_top5', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'}
     auction_by_sym = {c['symbol']: c for c in auction}
     strategies = []
     total_picks = 0
-    for spec in specs:
-        if spec.name not in preopen_names:
-            continue
+    for spec in preopen_specs:
         regime = spec.regime.detect(snapshot, [])
         if regime.target_exposure <= 0:
-            strategies.append({'name': spec.name, 'regime': regime.label, 'status': 'skipped', 'reason': ','.join(regime.reasons) or regime.label, 'picks': []})
+            strategies.append({'name': spec.name, 'email_enabled': is_strategy_email_enabled(spec.name, cfg, getattr(spec, 'enabled', True)), 'regime': regime.label, 'status': 'skipped', 'reason': ','.join(regime.reasons) or regime.label, 'picks': []})
             continue
         selection = spec.selector.select(snapshot)
         picks = []
@@ -793,19 +813,27 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
         total_picks += len(picks)
         strategies.append({
             'name': spec.name,
+            'email_enabled': is_strategy_email_enabled(spec.name, cfg, getattr(spec, 'enabled', True)),
             'regime': regime.label,
             'status': 'buy' if picks else 'empty',
             'reason': f'选出{len(picks)}只' if picks else '无符合条件标的',
             'picks': picks,
         })
-    unified_enabled = isinstance(cfg, dict) and isinstance(cfg.get('unified_ab50_dtcool0'), dict) and cfg['unified_ab50_dtcool0'].get('enabled') is True
+    unified_mail_on = unified_on and bool(active_pillars) and is_strategy_email_enabled(UNIFIED_PORTFOLIO_NAME, cfg, False)
     unified_preopen = {'enabled': False}
-    if unified_enabled:
-        state_path = root / 'unified_ab50_dtcool0.json'
-        saved = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {}
-        last_dt = (saved.get('portfolio_state') or {}).get('last_dt_signal_date')
-        unified_preopen = {'enabled': True, 'dt_cooled_today': bool(last_dt and dates[-1] and last_dt == dates[-1]), 'morning_cap': 0.50, 'single_stock_cap': 0.20, 'b1_bear_green_cap': 0.50}
+    if unified_mail_on:
+        cooled = False
+        if DT in active_pillars and unified_cfg.dt_cooldown:
+            state_path = root / (UNIFIED_PORTFOLIO_NAME + '.json')
+            saved = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {}
+            last_dt = (saved.get('portfolio_state') or {}).get('last_dt_signal_date')
+            cooled = bool(last_dt and last_dt == dates[-1])
+        unified_preopen = {'enabled': True, 'dt_cooled_today': cooled, 'active_pillars': active_pillars,
+                           'morning_cap': unified_cfg.morning_cap, 'single_stock_cap': unified_cfg.single_stock_cap,
+                           'b1_bear_green_cap': unified_cfg.b1_bear_green_cap, 'b1_bull_cap': unified_cfg.b1_bull_cap}
     return {
+        'active_strategy_count': len(preopen_specs), 'email_strategy_count': len(email_specs),
+        'show_ice_gate': any(getattr(_spec_meta(s, catalog), 'uses_ice_gate', False) for s in email_specs),
         'v1_enabled': 'v1_h3_cont_2m' in enabled_names,
         'unified_preopen': unified_preopen,
         **_regulatory_names(artifact, names),
@@ -832,11 +860,18 @@ def load_live_v1_open_inputs(trade_date, td_config, shadow_dir, stock_static_pat
     from math import isfinite
     from pathlib import Path
     from engine_core.sentiment_review.adapters.td_reader import TDReader
-    from .engine import resolve_strategy_specs
+    from .engine import resolve_strategy_specs, load_strategies_config, is_strategy_email_enabled
     from .market_history import read_preopen_market_history_artifact
 
     day = date.fromisoformat(trade_date)
     root = Path(shadow_dir)
+    specs = [s for s in resolve_strategy_specs(root / 'strategies.json') if s.name == 'v1_h3_cont_2m']
+    cfg = load_strategies_config(root / 'strategies.json')
+    if not specs:
+        artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
+        names = _read_names(stock_static_path)
+        return {'trade_date': trade_date, 'artifact': artifact, **(artifact or {}), **_regulatory_names(artifact, names),
+                'enabled': False, 'v1_enabled': False, 'email_enabled': False, 'picks': [], 'total_picks': 0}
     reader = TDReader(config=td_config)
     bars = _bars(reader, (day - timedelta(days=90)).isoformat(), (day - timedelta(days=1)).isoformat())
     dates = sorted(d for d in bars if d < trade_date)
@@ -892,7 +927,7 @@ def load_live_v1_open_inputs(trade_date, td_config, shadow_dir, stock_static_pat
             'amt25_yuan': meta.get('amt25_yuan'),
             'tag': pick[3] if len(pick) > 3 else '竞价',
         })
-    return {'trade_date': trade_date, 'enabled': True, 'v1_enabled': True, 'picks': picks, 'total_picks': len(picks), **alert_fields}
+    return {'trade_date': trade_date, 'enabled': True, 'v1_enabled': True, 'email_enabled': is_strategy_email_enabled('v1_h3_cont_2m', cfg, True), 'picks': picks, 'total_picks': len(picks), **alert_fields}
 
 def _cache_available_by(records, cutoff):
     from datetime import datetime
@@ -961,9 +996,14 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if not dates: raise ValueError('missing prior daily bars')
     prev = dates[-1]
     cutoff = trade_date+'T09:45:30+08:00'
-    member_snapshot = reader.read_members(cutoff, False)
-    fallback = not member_snapshot or not member_snapshot.get('rows')
-    if fallback: member_snapshot = reader.read_members(None, True)
+    from .engine import resolve_strategy_specs, spec_by_name
+    active_specs = resolve_strategy_specs(Path(shadow_dir) / 'strategies.json' if shadow_dir else None)
+    needs = _collect_data_needs(active_specs, spec_by_name())
+    member_snapshot, fallback = {'rows': []}, False
+    if 'plate_members' in needs:
+        member_snapshot = reader.read_members(cutoff, False)
+        fallback = not member_snapshot or not member_snapshot.get('rows')
+        if fallback: member_snapshot = reader.read_members(None, True)
     members, member_names = _members(member_snapshot)
     live_names, stock_names_source = _live_names(reader, cutoff, stock_static_path)
     names = {**member_names, **live_names}
@@ -976,7 +1016,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     from .engine import resolve_strategy_specs
     active_specs = resolve_strategy_specs(Path(shadow_dir) / 'strategies.json' if shadow_dir else None)
     enabled = {spec.name for spec in active_specs}
-    resonance_cache, resonance_source = _resonance_cache(reader, cache, dates, trade_date) if enabled & _RESONANCE_NAMES else ([], 'disabled')
+    resonance_cache, resonance_source = _resonance_cache(reader, cache, dates, trade_date) if 'resonance' in needs else ([], 'disabled')
     cohorts = _cohorts(cache, prev, cutoff)
     kaipan_source = 'kaipan_cache' if cohorts else 'daily_kline_v1_fallback'
     if not cohorts:
@@ -984,11 +1024,11 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     streaks = cohorts.get('official_streaks')
     t25, t45 = _ticks(reader, trade_date, AUCTION_TICK_CUTOFF), _ticks(reader, trade_date, '09:45:30')
     if not t25 or not t45: raise ValueError('missing intraday ticks')
-    t3005 = _ticks_after(reader, trade_date, '09:30:05', '09:25:00') if any(s.buy_quotes_attr == 'quotes_093005' for s in active_specs) else {}
-    t3130 = _ticks_after(reader, trade_date, '09:31:30', '09:30:00') if any(s.sell_quotes_attr == 'quotes_093130' for s in active_specs) else {}
-    t32 = _ticks_after(reader, trade_date, '09:32:00', '09:30:00') if 'v1_h3_cont_2m' in enabled else {}
-    t3205 = _ticks_after(reader, trade_date, '09:32:05', '09:32:00') if 'v1_h3_cont_2m' in enabled else {}
-    prev_t25 = _ticks(reader, prev, AUCTION_TICK_CUTOFF) if enabled & (_RESONANCE_NAMES | {'v1_h3_cont_2m'}) else {}
+    t3005 = _ticks_after(reader, trade_date, '09:30:05', '09:25:00') if 't3005' in needs else {}
+    t3130 = _ticks_after(reader, trade_date, '09:31:30', '09:30:00') if 't3130' in needs else {}
+    t32 = _ticks_after(reader, trade_date, '09:32:00', '09:30:00') if 't32' in needs else {}
+    t3205 = _ticks_after(reader, trade_date, '09:32:05', '09:32:00') if 't3205' in needs else {}
+    prev_t25 = _ticks(reader, prev, AUCTION_TICK_CUTOFF) if 'prev_t25' in needs else {}
     rows = {}
     for symbol, tick in t45.items():
         k = bars[prev].get(symbol, {})
@@ -1035,21 +1075,21 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if artifact and artifact.get('prev_date') != prev:
         artifact = None
     raw['preopen_market_history'] = artifact
-    t4500 = _ticks_after(reader, trade_date, T4500_TICK_CUTOFF, '09:43:59') if any(s.buy_quotes_attr == 'quotes_094500' or s.sell_quotes_attr == 'quotes_094500' for s in active_specs) else {}
+    t4500 = _ticks_after(reader, trade_date, T4500_TICK_CUTOFF, '09:43:59') if 't4500' in needs else {}
     t3505, solo = {}, []
-    if 'solo_vol3x_lift35' in enabled:
+    if 'solo_vol3x' in needs:
         t3505 = _ticks_after(reader, trade_date, '09:35:05', '09:35:00')
         registry, solo_members, solo_names = _solo_reference(reader, trade_date + 'T09:25:00+08:00')
         solo_members = _solo_anchor_members(reader, registry, solo_members, dates)
         prior_auctions = [_ticks(reader, d, AUCTION_TICK_CUTOFF) for d in dates[-5:]]
         solo = _solo_candidates(registry, solo_members, {**names, **solo_names}, t25, prior_auctions, t3505, artifact)
     _ice_fields(candidates, bars, dates, t4500, artifact)
-    auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25, bool(enabled & _THEME_AUCTION_NAMES)) if enabled & (_THEME_AUCTION_NAMES | {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'}) else []
-    if enabled & _THEME_AUCTION_NAMES:
+    auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25, 'theme_auction' in needs) if 'auction' in needs else []
+    if 'theme_auction' in needs:
         _attach_theme_auction_features(reader, trade_date, bars, dates, auction, t25)
     _attach_market_history_tags(auction, artifact)
     from .resonance import build_resonance_candidates
-    resonance = build_resonance_candidates(bars, dates, resonance_cache, {c['symbol']: c for c in auction}, include_theme_followers=True) if enabled & _RESONANCE_NAMES else []
+    resonance = build_resonance_candidates(bars, dates, resonance_cache, {c['symbol']: c for c in auction}, include_theme_followers=True) if 'resonance' in needs else []
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
                           quotes_094500=t4500,
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,
