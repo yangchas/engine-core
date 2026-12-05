@@ -737,12 +737,12 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     preopen_specs = [s for s in specs if '0926' in getattr(_spec_meta(s, catalog), 'mail_slots', ())]
     email_specs = [s for s in preopen_specs if is_strategy_email_enabled(s.name, cfg, getattr(s, 'enabled', True))]
     unified_on, unified_cfg, active_pillars = resolve_unified_config(cfg, enabled_names)
-    if not preopen_specs:
+    if not preopen_specs or not email_specs:
         artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
         names = _read_names(stock_static_path)
         return {'trade_date': trade_date, 'artifact': artifact, **(artifact or {}), **_regulatory_names(artifact, names),
                 'prev_eod_temp': temp, 'prev_date': last.get('trade_date'), 'is_ice': isinstance(temp, (int, float)) and temp <= 25,
-                'strategies': [], 'total_picks': 0, 'active_strategy_count': 0, 'email_strategy_count': 0,
+                'strategies': [], 'total_picks': 0, 'active_strategy_count': len(preopen_specs), 'email_strategy_count': 0,
                 'show_ice_gate': False, 'unified_preopen': {'enabled': False}, 'v1_enabled': 'v1_h3_cont_2m' in enabled_names}
     needs = _collect_data_needs(preopen_specs, catalog)
     if not isinstance(temp, (int, float)) or isinstance(temp, bool) or not isfinite(temp):
@@ -867,11 +867,11 @@ def load_live_v1_open_inputs(trade_date, td_config, shadow_dir, stock_static_pat
     root = Path(shadow_dir)
     specs = [s for s in resolve_strategy_specs(root / 'strategies.json') if s.name == 'v1_h3_cont_2m']
     cfg = load_strategies_config(root / 'strategies.json')
-    if not specs:
+    if not specs or not is_strategy_email_enabled('v1_h3_cont_2m', cfg, True):
         artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
         names = _read_names(stock_static_path)
         return {'trade_date': trade_date, 'artifact': artifact, **(artifact or {}), **_regulatory_names(artifact, names),
-                'enabled': False, 'v1_enabled': False, 'email_enabled': False, 'picks': [], 'total_picks': 0}
+                'enabled': bool(specs), 'v1_enabled': bool(specs), 'email_enabled': False, 'picks': [], 'total_picks': 0}
     reader = TDReader(config=td_config)
     bars = _bars(reader, (day - timedelta(days=90)).isoformat(), (day - timedelta(days=1)).isoformat())
     dates = sorted(d for d in bars if d < trade_date)
@@ -1013,8 +1013,6 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
         config = json.loads(config_path.read_text(encoding='utf-8')) if config_path.exists() else {}
         kaipan_cache_dir = config.get('kaipan_cache_dir')
     cache = load_kaipan_cache(kaipan_cache_dir) if kaipan_cache_dir else []
-    from .engine import resolve_strategy_specs
-    active_specs = resolve_strategy_specs(Path(shadow_dir) / 'strategies.json' if shadow_dir else None)
     enabled = {spec.name for spec in active_specs}
     resonance_cache, resonance_source = _resonance_cache(reader, cache, dates, trade_date) if 'resonance' in needs else ([], 'disabled')
     cohorts = _cohorts(cache, prev, cutoff)
@@ -1075,7 +1073,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if artifact and artifact.get('prev_date') != prev:
         artifact = None
     raw['preopen_market_history'] = artifact
-    t4500 = _ticks_after(reader, trade_date, T4500_TICK_CUTOFF, '09:43:59') if 't4500' in needs else {}
+    t4500 = _ticks_after(reader, trade_date, T4500_TICK_CUTOFF, '09:43:59') if 't4500' in needs else None
     t3505, solo = {}, []
     if 'solo_vol3x' in needs:
         t3505 = _ticks_after(reader, trade_date, '09:35:05', '09:35:00')
@@ -1083,7 +1081,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
         solo_members = _solo_anchor_members(reader, registry, solo_members, dates)
         prior_auctions = [_ticks(reader, d, AUCTION_TICK_CUTOFF) for d in dates[-5:]]
         solo = _solo_candidates(registry, solo_members, {**names, **solo_names}, t25, prior_auctions, t3505, artifact)
-    _ice_fields(candidates, bars, dates, t4500, artifact)
+    _ice_fields(candidates, bars, dates, t4500 or {}, artifact)
     auction = _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25, 'theme_auction' in needs) if 'auction' in needs else []
     if 'theme_auction' in needs:
         _attach_theme_auction_features(reader, trade_date, bars, dates, auction, t25)

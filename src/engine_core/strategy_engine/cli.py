@@ -128,12 +128,13 @@ def _latest_macro_record(root, trade_date):
 
 
 def _write_daily_summary(root, trade_date):
-    intraday = _read_day_records(root, trade_date, '.jsonl')
-    eod = _read_day_records(root, trade_date, '.eod.jsonl')
+    email_names = _email_shadow_names(root)
+    intraday = _read_day_records(root, trade_date, '.jsonl', names=email_names)
+    eod = _read_day_records(root, trade_date, '.eod.jsonl', names=email_names)
     macro = _latest_macro_record(root, trade_date)
-    if not intraday and not eod:
-        return None
     summary_dir = root / 'daily_summary'
+    if not intraday and not eod and not (summary_dir / f'{trade_date}.json').exists():
+        return None
     summary_dir.mkdir(parents=True, exist_ok=True)
     _write_json(summary_dir / f'{trade_date}.json', build_daily_summary_payload(trade_date, intraday, eod, macro))
     path = summary_dir / f'{trade_date}.md'
@@ -417,6 +418,7 @@ def main(argv=None):
         store = RegimeHistoryStore(root/'regime_history.jsonl')
         cfg, specs, unified_on, unified_cfg, active_pillars = _shadow_runtime_plan(root)
         if not specs:
+            _write_daily_summary(root, args.trade_date)
             return None
         snapshot = load_live_shadow_snapshot(args.trade_date, args.td_config, args.kaipan_cache, args.stock_static, shadow_dir=root)
         from .adapters import _read_names
