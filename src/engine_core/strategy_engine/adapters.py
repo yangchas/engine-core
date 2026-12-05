@@ -522,6 +522,7 @@ def _auction_candidates(bars, dates, names, t25, t32, t3005, t3205, prev_t25, in
 
 
 _THEME_AUCTION_NAMES = {'theme_peer_relay_0925', 'theme_funnel_1b2b_0925'}
+_RESONANCE_NAMES = {'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'}
 
 
 def _theme_auction_features(candidates, members, themes, t25, t20, streaks, ladder):
@@ -732,7 +733,8 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     specs = resolve_strategy_specs(root / 'strategies.json')
     enabled_names = {spec.name for spec in specs}
     theme_enabled = bool(_THEME_AUCTION_NAMES & enabled_names)
-    auction = _auction_candidates(bars, dates, names, ticks, {}, ticks, {}, _ticks(reader, dates[-1], AUCTION_TICK_CUTOFF), theme_enabled)
+    prev_t25 = _ticks(reader, dates[-1], AUCTION_TICK_CUTOFF) if enabled_names & (_RESONANCE_NAMES | {'v1_h3_cont_2m'}) else {}
+    auction = _auction_candidates(bars, dates, names, ticks, {}, ticks, {}, prev_t25, theme_enabled)
     for row in auction:
         px = ticks.get(row['symbol'], {}).get('px_milli')
         row['price25'] = px / 1000 if isinstance(px, (int, float)) and isfinite(px) and px > 0 else None
@@ -740,13 +742,16 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
         _attach_theme_auction_features(reader, trade_date, bars, dates, auction, ticks)
     artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
     _attach_market_history_tags(auction, artifact)
-    from engine_core.sentiment_review.adapters.kaipan_cache import load_kaipan_cache
     cfg_path = root / 'strategies.json'
     cfg = json.loads(cfg_path.read_text(encoding='utf-8')) if cfg_path.exists() else {}
-    cache_dir = cfg.get('kaipan_cache_dir') if isinstance(cfg, dict) else None
-    cache = load_kaipan_cache(cache_dir) if cache_dir else []
-    resonance_cache, resonance_source = _resonance_cache(reader, cache, dates, trade_date)
-    resonance = build_resonance_candidates(bars, dates, resonance_cache, {c['symbol']: c for c in auction}, include_theme_followers=True)
+    if enabled_names & _RESONANCE_NAMES:
+        from engine_core.sentiment_review.adapters.kaipan_cache import load_kaipan_cache
+        cache_dir = cfg.get('kaipan_cache_dir') if isinstance(cfg, dict) else None
+        cache = load_kaipan_cache(cache_dir) if cache_dir else []
+        resonance_cache, resonance_source = _resonance_cache(reader, cache, dates, trade_date)
+        resonance = build_resonance_candidates(bars, dates, resonance_cache, {c['symbol']: c for c in auction}, include_theme_followers=True)
+    else:
+        resonance, resonance_source = [], 'disabled'
     regime_raw = {'prev_eod_temp': temp, 'macro_as_of': last.get('trade_date'), 'preopen_market_history': artifact}
     snapshot = MarketSnapshot(
         trade_date=trade_date,
@@ -968,7 +973,10 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
         config = json.loads(config_path.read_text(encoding='utf-8')) if config_path.exists() else {}
         kaipan_cache_dir = config.get('kaipan_cache_dir')
     cache = load_kaipan_cache(kaipan_cache_dir) if kaipan_cache_dir else []
-    resonance_cache, resonance_source = _resonance_cache(reader, cache, dates, trade_date)
+    from .engine import resolve_strategy_specs
+    active_specs = resolve_strategy_specs(Path(shadow_dir) / 'strategies.json' if shadow_dir else None)
+    enabled = {spec.name for spec in active_specs}
+    resonance_cache, resonance_source = _resonance_cache(reader, cache, dates, trade_date) if enabled & _RESONANCE_NAMES else ([], 'disabled')
     cohorts = _cohorts(cache, prev, cutoff)
     kaipan_source = 'kaipan_cache' if cohorts else 'daily_kline_v1_fallback'
     if not cohorts:
@@ -976,18 +984,11 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     streaks = cohorts.get('official_streaks')
     t25, t45 = _ticks(reader, trade_date, AUCTION_TICK_CUTOFF), _ticks(reader, trade_date, '09:45:30')
     if not t25 or not t45: raise ValueError('missing intraday ticks')
-    from .engine import resolve_strategy_specs
-    from pathlib import Path
-    active_specs = resolve_strategy_specs(Path(shadow_dir) / 'strategies.json' if shadow_dir else None)
-    enabled = {spec.name for spec in active_specs}
-    if enabled & (_THEME_AUCTION_NAMES | {'c6_300_ice_pos20_top5', 'v1_h3_cont_2m', 'dt_s3_seat_follow', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'}):
-        t3005 = _ticks_after(reader, trade_date, '09:30:05', '09:25:00')
-        t3130 = _ticks_after(reader, trade_date, '09:31:30', '09:30:00')
-        t32 = _ticks_after(reader, trade_date, '09:32:00', '09:30:00')
-        t3205 = _ticks_after(reader, trade_date, '09:32:05', '09:32:00')
-        prev_t25 = _ticks(reader, prev, AUCTION_TICK_CUTOFF)
-    else:
-        t3005 = t3130 = t32 = t3205 = prev_t25 = {}
+    t3005 = _ticks_after(reader, trade_date, '09:30:05', '09:25:00') if any(s.buy_quotes_attr == 'quotes_093005' for s in active_specs) else {}
+    t3130 = _ticks_after(reader, trade_date, '09:31:30', '09:30:00') if any(s.sell_quotes_attr == 'quotes_093130' for s in active_specs) else {}
+    t32 = _ticks_after(reader, trade_date, '09:32:00', '09:30:00') if 'v1_h3_cont_2m' in enabled else {}
+    t3205 = _ticks_after(reader, trade_date, '09:32:05', '09:32:00') if 'v1_h3_cont_2m' in enabled else {}
+    prev_t25 = _ticks(reader, prev, AUCTION_TICK_CUTOFF) if enabled & (_RESONANCE_NAMES | {'v1_h3_cont_2m'}) else {}
     rows = {}
     for symbol, tick in t45.items():
         k = bars[prev].get(symbol, {})
@@ -1048,7 +1049,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
         _attach_theme_auction_features(reader, trade_date, bars, dates, auction, t25)
     _attach_market_history_tags(auction, artifact)
     from .resonance import build_resonance_candidates
-    resonance = build_resonance_candidates(bars, dates, resonance_cache, {c['symbol']: c for c in auction}, include_theme_followers=True) if enabled & {'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'} else []
+    resonance = build_resonance_candidates(bars, dates, resonance_cache, {c['symbol']: c for c in auction}, include_theme_followers=True) if enabled & _RESONANCE_NAMES else []
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
                           quotes_094500=t4500,
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,

@@ -344,3 +344,102 @@ def test_td_reader_auction_query_windows(monkeypatch):
     reader.read_ticks('2026-11-16', '09:25:05')
     assert 'kaipanla_fenbi2' in cursor.queries[1]
     assert "ts >= '2026-11-16 09:25:00'" in cursor.queries[1]
+
+
+def test_members_redis_cache_version_integrity_and_failure(monkeypatch):
+    import gzip
+    import json
+    import sys
+    from pathlib import Path
+    from unittest.mock import MagicMock
+    from engine_core.sentiment_review.adapters import td_reader
+    from engine_core.data_pipeline import reference_snapshot_td
+
+    fixture = Path(__file__).parent / 'fixtures/real/core_artifacts/c594/plate_members/2026-10-28/current/rows.jsonl.gz'
+    with gzip.open(fixture, 'rt', encoding='utf-8') as stream:
+        rows = [json.loads(next(stream))]
+    result = {'version': 'v1', 'sha256': 'digest1', 'row_count': len(rows), 'rows': rows}
+    marker = [tuple(result[k] for k in ('version', 'row_count', 'sha256'))]
+    store = MagicMock()
+    store.__enter__.return_value = store
+    store.read_as_of.side_effect = lambda *args: dict(result)
+    monkeypatch.setitem(sys.modules, 'taos', MagicMock())
+    monkeypatch.setattr(reference_snapshot_td, 'ReferenceSnapshotStore', lambda **kwargs: store)
+    monkeypatch.setattr(td_reader, '_resolve_members_marker', lambda *args: marker[0])
+    client = MagicMock()
+    values = {}
+    client.get.side_effect = values.get
+    client.set.side_effect = lambda key, value, ex: values.update({key: value})
+    monkeypatch.setattr(td_reader, '_redis_cache_client', lambda: client)
+    reader = td_reader.TDReader()
+    assert reader.read_members('2026-10-29T09:25:00+08:00', False) == result
+    client.set.assert_called_once()
+    assert client.set.call_args.kwargs['ex'] == 86400
+    assert client.set.call_args.args[0] == 'core:cache:data:plate_members:v1'
+    assert reader.read_members('2026-10-29T09:25:00+08:00', False) == result
+    assert store.read_as_of.call_count == 1
+    result.update(version='v2', sha256='digest2')
+    marker[0] = ('v2', len(rows), 'digest2')
+    assert reader.read_members('2026-10-29T09:25:00+08:00', False) == result
+    assert store.read_as_of.call_count == 2
+    broken = dict(result, sha256='corrupt')
+    values['core:cache:data:plate_members:v2'] = gzip.compress(json.dumps(broken).encode())
+    assert reader.read_members('2026-10-29T09:25:00+08:00', False) == result
+    assert store.read_as_of.call_count == 3
+    client.get.side_effect = ConnectionError('injected')
+    client.set.side_effect = ConnectionError('injected')
+    assert reader.read_members('2026-10-29T09:25:00+08:00', False) == result
+    assert store.read_as_of.call_count == 4
+
+
+def test_members_marker_selection_matches_snapshot_store(monkeypatch):
+    import json
+    from pathlib import Path
+    from unittest.mock import MagicMock
+    from engine_core.sentiment_review.adapters.td_reader import _resolve_members_marker
+
+    recorded = json.loads((Path(__file__).parent / 'fixtures/real/td/outputs/reference_snapshot_plate_members_latest.json').read_text())['value']
+    marker = (recorded['version'], recorded['row_count'], recorded['sha256'], recorded['available_at'])
+    store = MagicMock(database='core_data')
+    store._run.return_value = marker
+    assert _resolve_members_marker(store, None, True) == marker[:3]
+    assert 'ORDER BY ts DESC LIMIT 1' in store._run.call_args.args[0]
+    store._run.return_value = [marker]
+    assert _resolve_members_marker(store, recorded['available_at'], False) == marker[:3]
+    assert _resolve_members_marker(store, '2020-01-01T00:00:00+00:00', False) is None
+    assert _resolve_members_marker(store, '2026-01-01T00:00:00', False) is None
+
+
+def test_live_shadow_three_pillars_skip_retired_queries(tmp_path, monkeypatch):
+    import gzip
+    import json
+    from pathlib import Path
+    from unittest.mock import MagicMock
+    from engine_core.sentiment_review.adapters import td_reader
+    from engine_core.strategy_engine import adapters
+
+    _write_cli_config(tmp_path, {B1, C6, DT})
+    fixture = Path(__file__).parent / 'fixtures/real/core_artifacts/c522/daily_kline/2026-10-23/formal/rows.jsonl.gz'
+    with gzip.open(fixture, 'rt', encoding='utf-8') as stream:
+        daily = [json.loads(line) for line in stream]
+    ticks = _recorded_auction_ticks()
+    day, prev = '2026-11-17', '2026-10-23'
+    calls = []
+    reader = MagicMock()
+    reader.read_members.return_value = {'rows': []}
+    monkeypatch.setattr(td_reader, 'TDReader', lambda **kwargs: reader)
+    monkeypatch.setattr(adapters, '_bars', lambda *args: {prev: {str(row['symbol']): row for row in daily}})
+    monkeypatch.setattr(adapters, '_live_names', lambda *args: ({}, 'fixture'))
+    def read_ticks(reader, date, cutoff):
+        calls.append((date, cutoff))
+        return {str(row['symbol']): row for row in ticks}
+    def read_after(reader, date, cutoff, lower):
+        calls.append((date, cutoff))
+        return {str(row['symbol']): row for row in ticks}
+    monkeypatch.setattr(adapters, '_ticks', read_ticks)
+    monkeypatch.setattr(adapters, '_ticks_after', read_after)
+    snapshot = adapters.load_live_shadow_snapshot(day, 'cfg', shadow_dir=tmp_path)
+    assert snapshot.source_metadata['resonance_source'] == 'disabled'
+    assert not any(c.args and c.args[0] == 'limit_up_detail' for c in reader.read.call_args_list)
+    assert all((day, cutoff) not in calls for cutoff in ('09:31:30', '09:32:00', '09:32:05'))
+    assert (prev, adapters.AUCTION_TICK_CUTOFF) not in calls
