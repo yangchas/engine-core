@@ -86,3 +86,9 @@ class TDReader:
         from engine_core.data_pipeline.reference_snapshot_td import ReferenceSnapshotStore
         with ReferenceSnapshotStore(connect=lambda: taos.connect(**self.connect_options)) as store:
             return store.read_latest('plate_members') if retrospective else store.read_as_of('plate_members', asof)
+
+    def read_stock_static(self, asof=None, retrospective=False):
+        import taos
+        from engine_core.data_pipeline.reference_snapshot_td import ReferenceSnapshotStore
+        with ReferenceSnapshotStore(connect=lambda: taos.connect(**self.connect_options)) as store:
+            return store.read_latest('stock_static') if retrospective or asof is None else store.read_as_of('stock_static', asof)

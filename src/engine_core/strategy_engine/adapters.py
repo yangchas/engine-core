@@ -63,6 +63,31 @@ def _read_names(path):
         return {r['symbol']: r.get('name') for r in map(json.loads, stream) if r.get('symbol')}
 
 
+def _live_names(reader, cutoff, stock_static_path=None):
+    fallback = {k: v for k, v in _read_names(stock_static_path).items() if v}
+    read = getattr(reader, 'read_stock_static', None)
+    if callable(read):
+        try:
+            snap = read(cutoff, False)
+            source = 'td_stock_static_as_of'
+            if not snap or not snap.get('rows'):
+                snap = read(None, True)
+                source = 'td_stock_static_latest'
+            if snap and snap.get('rows'):
+                names = {}
+                for row in snap['rows']:
+                    symbol = str(row.get('symbol') or '')
+                    name = str(row.get('name') or '').strip()
+                    if symbol and name:
+                        if row.get('is_st') is True and 'ST' not in name.upper():
+                            name = 'ST' + name
+                        names[symbol] = name
+                return {**fallback, **names}, source
+        except Exception:
+            pass
+    return fallback, 'static_fallback_may_be_retrospective'
+
+
 def _members(snapshot):
     from collections import defaultdict
     members, names = defaultdict(set), defaultdict(set)
@@ -650,7 +675,7 @@ def load_live_c6_preopen_inputs(trade_date, td_config, shadow_dir, stock_static_
     ticks = _ticks(reader, trade_date, '09:25:00')
     if not ticks:
         raise ValueError('missing 09:25 ticks')
-    names = _read_names(stock_static_path)
+    names, _ = _live_names(reader, f'{trade_date}T09:25:00+08:00', stock_static_path)
     rows = _auction_candidates(bars, dates, names, ticks, {}, {}, {}, {})
     for row in rows:
         bar = bars[dates[-1]].get(row['symbol'], {})
@@ -703,7 +728,7 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     ticks = _ticks(reader, trade_date, AUCTION_TICK_CUTOFF)
     if not ticks:
         raise ValueError('missing 09:25 ticks')
-    names = _read_names(stock_static_path)
+    names, stock_names_source = _live_names(reader, f'{trade_date}T09:25:00+08:00', stock_static_path)
     specs = resolve_strategy_specs(root / 'strategies.json')
     enabled_names = {spec.name for spec in specs}
     theme_enabled = bool(_THEME_AUCTION_NAMES & enabled_names)
@@ -731,7 +756,7 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
         candidates=(),
         quotes_0945={},
         regime_raw=regime_raw,
-        source_metadata={'mode': 'auction_preopen', 'resonance_source': resonance_source, 'preopen_quote_proxy': AUCTION_TICK_CUTOFF},
+        source_metadata={'mode': 'auction_preopen', 'resonance_source': resonance_source, 'preopen_quote_proxy': AUCTION_TICK_CUTOFF, 'stock_names': stock_names_source},
         auction_candidates=tuple(auction),
         resonance_candidates=tuple(resonance),
         quotes_093005=ticks,
@@ -818,7 +843,7 @@ def load_live_v1_open_inputs(trade_date, td_config, shadow_dir, stock_static_pat
     prev_t25 = _ticks(reader, dates[-1], AUCTION_TICK_CUTOFF)
     if not t25 or not t32:
         raise ValueError('missing 09:25 or 09:32 ticks')
-    names = _read_names(stock_static_path)
+    names, _ = _live_names(reader, f'{trade_date}T09:32:05+08:00', stock_static_path)
     auction = _auction_candidates(bars, dates, names, t25, t32, {}, t3205, prev_t25)
     artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
     _attach_market_history_tags(auction, artifact)
@@ -935,7 +960,8 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     fallback = not member_snapshot or not member_snapshot.get('rows')
     if fallback: member_snapshot = reader.read_members(None, True)
     members, member_names = _members(member_snapshot)
-    names = {**member_names, **{k: v for k, v in _read_names(stock_static_path).items() if v}}
+    live_names, stock_names_source = _live_names(reader, cutoff, stock_static_path)
+    names = {**member_names, **live_names}
     if kaipan_cache_dir is None and shadow_dir:
         import json
         config_path = Path(shadow_dir) / 'strategies.json'
@@ -1030,7 +1056,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
                           source_metadata={'membership': 'latest_fallback' if fallback else 'as_of', 'kaipan': kaipan_source, 'resonance_source': resonance_source,
                                            'solo_source_cutoff': trade_date + 'T09:25:00+08:00' if 'solo_vol3x_lift35' in enabled else None,
                                            'solo_data_status': ('CANDIDATES_PRESENT' if solo else 'EMPTY_OR_INSUFFICIENT') if 'solo_vol3x_lift35' in enabled else 'DISABLED',
-                                           'stock_names': 'static_fallback_may_be_retrospective'})
+                                           'stock_names': stock_names_source})
 
 
 def update_macro_regime_history(td_config, out_path, start_date='2026-05-12', end_date=None):
