@@ -238,3 +238,42 @@ def test_dispatch_unified_hierarchy_and_eod_priority():
     assert 'background:#EFF6FF;padding:10px 12px;display:flex' in html
     assert 'flex:1 1 28%' in html
     assert all(label in html for label in ('最大回撤 MDD%', '可用现金', '持仓市值'))
+
+
+def test_live_names_replays_recorded_td_and_fallback(monkeypatch):
+    import json
+    from pathlib import Path
+    from engine_core.sentiment_review.adapters.td_reader import TDReader
+    from engine_core.strategy_engine.adapters import _live_names
+
+    fixture = Path(__file__).parent / 'fixtures/real/td_stock_static_2026-11-16_001381_1341.json'
+    recorded = json.loads(fixture.read_text(encoding='utf-8'))
+    row = json.loads(recorded['rows'][0][recorded['columns'].index('payload')])
+    local = next((Path(__file__).parent / 'fixtures/real/core_artifacts/c651/stock_static').rglob('rows.jsonl.gz'))
+    reader = TDReader()
+    monkeypatch.setattr(reader, 'read_stock_static', lambda *args: {'rows': [row]})
+    names, source = _live_names(reader, '2026-11-16T09:25:00+08:00', local)
+    assert names['001381'] == '皇冠新材'
+    assert source == 'td_stock_static_as_of'
+
+    # Inject an inconsistent ST flag into a recorded row to exercise the guard.
+    row['is_st'] = True
+    names, source = _live_names(reader, '2026-11-16T09:25:00+08:00', local)
+    assert names['001381'] == 'ST皇冠新材'
+    row['is_st'] = False
+
+    def latest_only(asof, retrospective):
+        return {'rows': [row]} if retrospective else None
+    monkeypatch.setattr(reader, 'read_stock_static', latest_only)
+    names, source = _live_names(reader, '2026-11-16T09:25:00+08:00', local)
+    assert names['001381'] == '皇冠新材'
+    assert source == 'td_stock_static_latest'
+
+    from engine_core.strategy_engine.adapters import _read_names
+    expected = {k: v for k, v in _read_names(local).items() if v}
+    monkeypatch.setattr(reader, 'read_stock_static', lambda *args: None)
+    assert _live_names(reader, '2026-11-16T09:25:00+08:00', local) == (expected, 'static_fallback_may_be_retrospective')
+    def unavailable(*args):
+        raise ConnectionError('injected TD failure')
+    monkeypatch.setattr(reader, 'read_stock_static', unavailable)
+    assert _live_names(reader, '2026-11-16T09:25:00+08:00', local) == (expected, 'static_fallback_may_be_retrospective')
