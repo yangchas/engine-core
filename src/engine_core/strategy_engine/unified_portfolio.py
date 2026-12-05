@@ -86,7 +86,7 @@ def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=Unifi
     for pos in list(ledger.positions):
         if pos.buy_date >= snapshot.trade_date:
             continue
-        quotes = (snapshot.quotes_0945 if snapshot.quotes_094500 is None else snapshot.quotes_094500) if origins.get(pos.batch_id) == DT else snapshot.quotes_0945
+        quotes = (snapshot.quotes_0945 if snapshot.quotes_094500 is None or (DT not in config.pillars and not snapshot.quotes_094500) else snapshot.quotes_094500) if origins.get(pos.batch_id) == DT else snapshot.quotes_0945
         quote = quotes.get(pos.symbol, {})
         px = _price(quote, 'bp')
         intents.append(asdict(OrderIntent('SELL', pos.symbol, reason='T1_SYNC_EXIT')))

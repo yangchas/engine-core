@@ -319,7 +319,10 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
     lines.extend(_risk_lines(payload))
     unified = payload.get('unified_preopen') or {}
     pct = lambda key, default: f"{unified.get(key, default) * 100:g}%"
-    banner = f"统一组合仓控：早盘≤{pct('morning_cap', .5)} ｜ 单票≤{pct('single_stock_cap', .2)} ｜ 熊市绿灯{pct('b1_bear_green_cap', .5)}/牛市{pct('b1_bull_cap', 1)}"
+    active_pillars = unified.get('active_pillars')
+    banner = f"统一组合仓控：早盘≤{pct('morning_cap', .5)} ｜ 单票≤{pct('single_stock_cap', .2)}"
+    if active_pillars is None or 'b1_dual_green' in active_pillars:
+        banner += f" ｜ 熊市绿灯{pct('b1_bear_green_cap', .5)}/牛市{pct('b1_bull_cap', 1)}"
     cooldown = '⚠️ 统一组合触发 dt_s3 连日冷却：今日 09:30 跳过龙虎榜信号'
     unified_html = ''
     if unified.get('enabled'):
@@ -353,10 +356,10 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
     if v1_enabled:
         lines.append(note)
     else:
-        lines.append('统一组合仓控已启用' if unified.get('enabled') else 'V1 已停发')
+        lines.append('统一组合仓控已启用' if unified.get('enabled') else '竞价预判模式')
     header = _compact_header('09:26', trade_date, total, _ice_gate(payload) if show_ice else '')
     risk_cards = _compact_warning(payload)
-    footer = _footer('高位竞价2分续强需等待 · 09:30-09:32 动量确认 · 09:32 单独发送 <span>09:26</span>' if v1_enabled else ('统一组合仓控已启用' if unified.get('enabled') else 'V1 已停发'))
+    footer = _footer('高位竞价2分续强需等待 · 09:30-09:32 动量确认 · 09:32 单独发送 <span>09:26</span>' if v1_enabled else ('统一组合仓控已启用' if unified.get('enabled') else '竞价预判模式'))
     body = header + unified_html + risk_cards + (''.join(cards) or _empty_picks()) + '<div style="font-weight:700;margin:5px 0 3px">策略扫描状态</div><div class="strategy-grid" style="display:flex;flex-wrap:wrap;gap:4px">' + ''.join(scans) + '</div>' + footer
     return _message(subject, lines, recipients, _compact_page(body))
 
@@ -604,7 +607,8 @@ def build_daily_summary_payload(trade_date, intraday_decisions=None, eod_marks=N
             selection = rec.get('selection') or {}
             themes = '/'.join(str(t) for t in selection.get('themes') or [])
             picks = selection.get('picks') or []
-            chain = f'三柱统一(双轨50%+dt冷却) → {themes or "无成交"}({len(picks)}股)' if label == 'UNIFIED_ACTIVE' else 'UNIFIED_IDLE → 空仓观望'
+            mcap = metrics.get('morning_cap', 0.5)
+            chain = f'统一组合(早盘≤{mcap * 100:g}%) → {themes or "无成交"}({len(picks)}股)' if label == 'UNIFIED_ACTIVE' else 'UNIFIED_IDLE → 空仓观望'
             if metrics.get('dt_cooled'):
                 chain += '（dt连日冷却跳过）'
         elif pct == 0:

@@ -229,6 +229,8 @@ def test_cli_unified_dynamic_pillars_and_all_off_skip(tmp_path, monkeypatch):
     _write_cli_config(tmp_path, set())
     monkeypatch.setattr(cli, 'load_live_shadow_snapshot', lambda *a, **kw: pytest.fail('unexpected TD query'))
     assert cli.main(args) is None
+    import json
+    assert json.loads((tmp_path / 'daily_summary/2026-10-23.json').read_text())['strategies'] == []
 
 
 def test_preopen_cooldown_pick_is_visually_skipped():
@@ -571,3 +573,72 @@ def test_email_flag_false_hides_strategy_from_mail_while_running_ledger(tmp_path
     cfg[UNIFIED_PORTFOLIO_NAME]['email'] = False
     path.write_text(json.dumps(cfg))
     assert cli._email_shadow_names(tmp_path) == []
+
+
+@pytest.mark.parametrize('q4500', [None, {}])
+def test_unified_disabling_dt_sells_overnight_dt_without_lockup(q4500):
+    from engine_core.strategy_engine.unified_portfolio import UnifiedPortfolioConfig
+    ledger = SingleAccountLedger(initial_cash=1000, cost_bps=0)
+    ledger.cash = 0
+    ledger.positions = [Position('old', 100, 10, '2026-01-09', '1')]
+    result, _ = run_unified_intraday(snap({'old': quote()}, q4500=q4500), {}, ledger,
+                                     {'position_pillars': {'1': DT}}, UnifiedPortfolioConfig(pillars=(C6, B1)))
+    assert result['execution']['sell_lockups'] == 0
+    assert [t['side'] for t in result['execution']['trades']] == ['SELL']
+
+
+def test_daily_summary_excludes_email_false_and_clears_stale_file(tmp_path):
+    import json
+    _write_cli_config(tmp_path, {C6, B1})
+    path = tmp_path / 'strategies.json'
+    cfg = json.loads(path.read_text())
+    cfg[C6]['email'] = False
+    cfg[UNIFIED_PORTFOLIO_NAME]['email'] = False
+    path.write_text(json.dumps(cfg))
+    for name in (C6, B1):
+        record = {'strategy': name, 'trade_date': '2026-01-12', 'regime': {}, 'selection': {}}
+        (tmp_path / (name + '.jsonl')).write_text(json.dumps(record) + '\n')
+    summary_path = tmp_path / 'daily_summary/2026-01-12.json'
+    cli._write_daily_summary(tmp_path, '2026-01-12')
+    assert [s['name'] for s in json.loads(summary_path.read_text())['strategies']] == [B1]
+    cfg[B1]['email'] = False
+    path.write_text(json.dumps(cfg))
+    cli._write_daily_summary(tmp_path, '2026-01-12')
+    assert json.loads(summary_path.read_text())['strategies'] == []
+    assert C6 not in (summary_path.with_suffix('.md')).read_text()
+
+
+def test_preopen_and_v1_skip_td_queries_when_email_false(tmp_path, monkeypatch):
+    import json
+    from engine_core.sentiment_review.adapters.td_reader import TDReader
+    from engine_core.strategy_engine.adapters import load_live_auction_preopen_inputs, load_live_v1_open_inputs
+    v1 = 'v1_h3_cont_2m'
+    _write_cli_config(tmp_path, {C6, v1})
+    path = tmp_path / 'strategies.json'
+    cfg = json.loads(path.read_text())
+    for name in (C6, v1, UNIFIED_PORTFOLIO_NAME):
+        cfg[name]['email'] = False
+    path.write_text(json.dumps(cfg))
+    monkeypatch.setattr(TDReader, '__init__', lambda *a, **kw: pytest.fail('unexpected TDReader'))
+    preopen = load_live_auction_preopen_inputs('2026-01-12', None, tmp_path)
+    opening = load_live_v1_open_inputs('2026-01-12', None, tmp_path)
+    assert preopen['active_strategy_count'] >= 1 and preopen['email_strategy_count'] == 0
+    assert preopen['strategies'] == [] and preopen['total_picks'] == 0
+    assert opening['enabled'] and opening['v1_enabled'] and not opening['email_enabled']
+    assert opening['picks'] == [] and opening['total_picks'] == 0
+    assert 'artifact' in preopen and 'artifact' in opening
+    assert set(preopen).issuperset({'symbol_names', 'newly_monitored_symbols', 'sev_pos_trigger_symbols'})
+    assert set(opening).issuperset({'symbol_names', 'newly_monitored_symbols', 'sev_pos_trigger_symbols'})
+
+
+def test_unified_mail_copy_adapts_to_pillars_params_and_disabled_state():
+    payload = {'v1_enabled': False, 'unified_preopen': {'enabled': True, 'active_pillars': [C6], 'morning_cap': .3}}
+    message = build_auction_preopen_email('2026-01-12', payload, recipients=[RECIPIENT])
+    for part in message.iter_parts():
+        assert '早盘≤30%' in part.get_content() and '熊市绿灯' not in part.get_content()
+    payload['unified_preopen']['enabled'] = False
+    for part in build_auction_preopen_email('2026-01-12', payload, recipients=[RECIPIENT]).iter_parts():
+        assert '竞价预判模式' in part.get_content() and 'V1 已停发' not in part.get_content()
+    record = {'regime': {'label': 'UNIFIED_ACTIVE', 'metrics': {'morning_cap': .3}}, 'selection': {}}
+    result = build_daily_summary_payload('2026-01-12', {UNIFIED_PORTFOLIO_NAME: record})
+    assert '早盘≤30%' in result['strategies'][0]['derivation']
