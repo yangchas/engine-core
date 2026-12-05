@@ -194,3 +194,38 @@ def test_cli_unified_missing_pillars_raise(tmp_path, missing):
     _write_cli_config(tmp_path, enabled)
     with pytest.raises(ValueError, match='unified portfolio requires pillars'):
         cli.main(['shadow-run', '--trade-date', '2026-10-23', '--td-config', 'unused', '--shadow-dir', str(tmp_path)])
+
+
+def test_preopen_cooldown_pick_is_visually_skipped():
+    payload = {'v1_enabled': False, 'total_picks': 1,
+               'unified_preopen': {'enabled': True, 'dt_cooled_today': True},
+               'strategies': [{'name': DT, 'status': 'buy', 'picks': [{'symbol': '300001'}]}]}
+    html = build_auction_preopen_email('2026-01-12', payload, recipients=[RECIPIENT]).get_body(preferencelist=('html',)).get_content()
+    assert '冷却跳过' in html and '1px dashed #CBD5E1' in html
+    assert '<table' not in html
+
+
+def test_dispatch_unified_hierarchy_and_eod_priority():
+    ledger = SingleAccountLedger(initial_cash=1000, cost_bps=0)
+    decision, _ = run_unified_intraday(snap({'x': quote()}, {'x': quote()}), {C6: signal(['x'])}, ledger, {})
+    import copy
+    pillar = copy.deepcopy(decision)
+    pillar['strategy'] = DT
+    pillar['regime']['label'] = 'AUCTION_ON'
+    pillar['selection']['themes'] = []
+    pillar['selection']['picks'] = []
+    pillar['selection']['evidence'] = []
+    records = {DT: pillar, UNIFIED_PORTFOLIO_NAME: decision}
+    html = build_intraday_shadow_email('2026-01-12', records, recipients=[RECIPIENT]).get_body(preferencelist=('html',)).get_content()
+    assert html.index('统一组合实盘指令') < html.index('子柱原始信号对照')
+    assert '<table' not in html and '<pre>' not in html
+    mark = ledger.mark_eod('2026-01-12', {'x': 11})
+    mark.update(strategy=UNIFIED_PORTFOLIO_NAME, positions=ledger.to_dict()['positions'], stock_names={})
+    marks = {DT: dict(mark, strategy=DT), UNIFIED_PORTFOLIO_NAME: mark}
+    summary = build_daily_summary_payload('2026-01-12', records, marks)
+    assert '竞价候选(0股)' in summary['strategies'][0]['derivation']
+    message = build_eod_shadow_email('2026-01-12', marks, recipients=[RECIPIENT], intraday_decisions=records)
+    assert '统一组合 NAV=' in str(message['Subject'])
+    html = message.get_body(preferencelist=('html',)).get_content()
+    assert html.index('统一组合') < html.index('龙虎榜')
+    assert '<table' not in html and '<pre>' not in html
