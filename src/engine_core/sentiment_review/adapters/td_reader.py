@@ -1,5 +1,55 @@
 """Explicit read-only TDengine boundary; importing this module requires no taos."""
-from datetime import date
+from datetime import date, datetime
+import gzip
+import json
+import os
+
+
+def _redis_cache_client():
+    try:
+        import redis
+        options = dict(socket_connect_timeout=0.5, socket_timeout=1.5)
+        url = os.environ.get('REDIS_URL')
+        if url:
+            return redis.Redis.from_url(url, **options)
+        return redis.Redis(host=os.environ.get('REDIS_HOST', '127.0.0.1'),
+                           port=int(os.environ.get('REDIS_PORT', '6379')),
+                           db=int(os.environ.get('REDIS_DB', '0')), **options)
+    except Exception:
+        return None
+
+
+def _resolve_members_marker(store, asof, retrospective):
+    from engine_core.data_pipeline.td_sink import td_object_missing
+
+    def pit_time(value):
+        if not isinstance(value, str) or not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+            return parsed.astimezone() if parsed.tzinfo else None
+        except ValueError:
+            return None
+
+    latest = retrospective or asof is None
+    cutoff = None if latest else pit_time(asof)
+    if not latest and cutoff is None:
+        return None
+    try:
+        sql = (f"SELECT version,row_count,sha256,available_at FROM {store.database}.reference_snapshot_versions "
+               "WHERE dataset='plate_members' AND snapshot_state='ACTIVE' ORDER BY ts DESC")
+        markers = store._run(sql + (' LIMIT 1' if latest else ''), fetch='one' if latest else 'all')
+    except Exception as exc:
+        if td_object_missing(exc):
+            return None
+        raise
+    if latest:
+        marker = markers
+    else:
+        eligible = [(visible, item) for item in markers
+                    if (visible := pit_time(item[3])) is not None and visible <= cutoff]
+        marker = max(eligible, key=lambda item: item[0])[1] if eligible else None
+    return (str(marker[0]), int(marker[1]), str(marker[2])) if marker else None
 
 
 def _fill_prematch_auction_tick(row):
@@ -112,7 +162,29 @@ class TDReader:
         import taos
         from engine_core.data_pipeline.reference_snapshot_td import ReferenceSnapshotStore
         with ReferenceSnapshotStore(connect=lambda: taos.connect(**self.connect_options)) as store:
-            return store.read_latest('plate_members') if retrospective else store.read_as_of('plate_members', asof)
+            marker = _resolve_members_marker(store, asof, retrospective)
+            client = _redis_cache_client() if marker else None
+            if client is not None:
+                try:
+                    version, row_count, sha256 = marker
+                    raw = client.get(f'core:cache:data:plate_members:{version}')
+                    cached = json.loads(gzip.decompress(raw)) if raw else None
+                    if (isinstance(cached, dict) and cached.get('version') == version
+                            and cached.get('sha256') == sha256 and cached.get('row_count') == row_count
+                            and isinstance(cached.get('rows'), list) and len(cached['rows']) == row_count):
+                        return cached
+                except Exception:
+                    pass
+            result = store.read_latest('plate_members') if retrospective else store.read_as_of('plate_members', asof)
+            if result and result.get('version') and result.get('sha256'):
+                try:
+                    client = client or _redis_cache_client()
+                    if client is not None:
+                        payload = json.dumps(result, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+                        client.set(f"core:cache:data:plate_members:{result['version']}", gzip.compress(payload, compresslevel=1), ex=86400)
+                except Exception:
+                    pass
+            return result
 
     def read_stock_static(self, asof=None, retrospective=False):
         import taos
