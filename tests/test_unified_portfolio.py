@@ -277,3 +277,70 @@ def test_live_names_replays_recorded_td_and_fallback(monkeypatch):
         raise ConnectionError('injected TD failure')
     monkeypatch.setattr(reader, 'read_stock_static', unavailable)
     assert _live_names(reader, '2026-11-16T09:25:00+08:00', local) == (expected, 'static_fallback_may_be_retrospective')
+
+
+def _recorded_auction_ticks():
+    import json
+    from pathlib import Path
+    path = Path(__file__).parent / 'fixtures/real/td_stock_tick_2026-11-16_002425_092430_092600_1344.json'
+    captured = json.loads(path.read_text(encoding='utf-8'))
+    return [dict(zip(captured['columns'], row)) for row in captured['rows']]
+
+
+def test_prematch_auction_tick_from_recorded_td():
+    from engine_core.sentiment_review.adapters.td_reader import _fill_prematch_auction_tick
+
+    prematch, final = _recorded_auction_ticks()[-2:]
+    # Fault injection on real rows exercises zero-amount final and unmatched book guards.
+    final['amt_yuan'] = 0
+    original = final.copy()
+    assert _fill_prematch_auction_tick(final) == original
+    assert _fill_prematch_auction_tick(prematch)['amt_yuan'] == 132898032
+    assert prematch['vol_units'] == 304812
+    unmatched = _recorded_auction_ticks()[-2]
+    unmatched['ap1_milli'] += 10
+    assert _fill_prematch_auction_tick(unmatched)['amt_yuan'] == 0
+    missing_price = _recorded_auction_ticks()[-2]
+    missing_price['px_milli'] = None
+    assert _fill_prematch_auction_tick(missing_price)['px_milli'] == 4360
+    assert missing_price['amt_yuan'] == 132898032
+
+
+def test_td_reader_auction_query_windows(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from engine_core.sentiment_review.adapters.td_reader import TDReader
+
+    captured = _recorded_auction_ticks()
+    class Cursor:
+        def __init__(self, empty):
+            self.empty = empty
+            self.queries = []
+            self.description = [(name,) for name in captured[0]]
+        def execute(self, sql):
+            self.queries.append(sql)
+        def fetchall(self):
+            return [] if self.empty else [tuple(captured[-2].values())]
+        def close(self):
+            pass
+    class Connection:
+        def __init__(self, cursor):
+            self.cur = cursor
+        def cursor(self):
+            return self.cur
+        def close(self):
+            pass
+    cursor = Cursor(False)
+    monkeypatch.setitem(sys.modules, 'taos', SimpleNamespace(connect=lambda **kw: Connection(cursor)))
+    reader = TDReader()
+    rows = reader.read_ticks('2026-11-16', '09:25:05')
+    assert "ts >= '2026-11-16 09:24:30'" in cursor.queries[0]
+    assert rows[0]['amt_yuan'] == 132898032
+    cursor.queries.clear()
+    reader.read_ticks('2026-11-16', '09:20:00')
+    assert "ts >= '2026-11-16 09:20:00'" in cursor.queries[0]
+    cursor.empty = True
+    cursor.queries.clear()
+    reader.read_ticks('2026-11-16', '09:25:05')
+    assert 'kaipanla_fenbi2' in cursor.queries[1]
+    assert "ts >= '2026-11-16 09:25:00'" in cursor.queries[1]
