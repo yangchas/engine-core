@@ -704,7 +704,9 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     if not ticks:
         raise ValueError('missing 09:25 ticks')
     names = _read_names(stock_static_path)
-    theme_enabled = bool(_THEME_AUCTION_NAMES & {spec.name for spec in resolve_strategy_specs(root / 'strategies.json')})
+    specs = resolve_strategy_specs(root / 'strategies.json')
+    enabled_names = {spec.name for spec in specs}
+    theme_enabled = bool(_THEME_AUCTION_NAMES & enabled_names)
     auction = _auction_candidates(bars, dates, names, ticks, {}, ticks, {}, _ticks(reader, dates[-1], AUCTION_TICK_CUTOFF), theme_enabled)
     for row in auction:
         px = ticks.get(row['symbol'], {}).get('px_milli')
@@ -738,7 +740,7 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     auction_by_sym = {c['symbol']: c for c in auction}
     strategies = []
     total_picks = 0
-    for spec in resolve_strategy_specs(root / 'strategies.json'):
+    for spec in specs:
         if spec.name not in preopen_names:
             continue
         regime = spec.regime.detect(snapshot, [])
@@ -766,7 +768,16 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
             'reason': f'选出{len(picks)}只' if picks else '无符合条件标的',
             'picks': picks,
         })
+    unified_enabled = isinstance(cfg, dict) and isinstance(cfg.get('unified_ab50_dtcool0'), dict) and cfg['unified_ab50_dtcool0'].get('enabled') is True
+    unified_preopen = {'enabled': False}
+    if unified_enabled:
+        state_path = root / 'unified_ab50_dtcool0.json'
+        saved = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else {}
+        last_dt = (saved.get('portfolio_state') or {}).get('last_dt_signal_date')
+        unified_preopen = {'enabled': True, 'dt_cooled_today': bool(last_dt and dates[-1] and last_dt == dates[-1]), 'morning_cap': 0.50, 'single_stock_cap': 0.20, 'b1_bear_green_cap': 0.50}
     return {
+        'v1_enabled': 'v1_h3_cont_2m' in enabled_names,
+        'unified_preopen': unified_preopen,
         **_regulatory_names(artifact, names),
         'trade_date': trade_date,
         'prev_eod_temp': temp,
@@ -832,7 +843,7 @@ def load_live_v1_open_inputs(trade_date, td_config, shadow_dir, stock_static_pat
                     'prev_date': (artifact or {}).get('prev_date'),
                     'near_severe_rooms': (artifact or {}).get('near_severe_rooms') or {}}
     if not specs:
-        return {'trade_date': trade_date, 'enabled': False, 'picks': [], 'total_picks': 0, **alert_fields}
+        return {'trade_date': trade_date, 'enabled': False, 'v1_enabled': False, 'picks': [], 'total_picks': 0, **alert_fields}
     spec = specs[0]
     selection = spec.selector.select(snapshot)
     auction_by_sym = {c['symbol']: c for c in auction}
@@ -851,7 +862,7 @@ def load_live_v1_open_inputs(trade_date, td_config, shadow_dir, stock_static_pat
             'amt25_yuan': meta.get('amt25_yuan'),
             'tag': pick[3] if len(pick) > 3 else '竞价',
         })
-    return {'trade_date': trade_date, 'enabled': True, 'picks': picks, 'total_picks': len(picks), **alert_fields}
+    return {'trade_date': trade_date, 'enabled': True, 'v1_enabled': True, 'picks': picks, 'total_picks': len(picks), **alert_fields}
 
 def _cache_available_by(records, cutoff):
     from datetime import datetime

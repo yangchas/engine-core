@@ -11,9 +11,55 @@ def test_dust_does_not_create_ghost_buy():
 
 from engine_core.strategy_engine.contracts import MarketSnapshot, Position
 from engine_core.strategy_engine.unified_portfolio import run_unified_intraday, C6, DT, B1, UNIFIED_PORTFOLIO_NAME
-from engine_core.strategy_engine.mailer import build_intraday_shadow_email, build_eod_shadow_email, build_daily_summary_payload, render_daily_summary_md, RECIPIENT
+from engine_core.strategy_engine.mailer import build_auction_preopen_email, build_intraday_shadow_email, build_eod_shadow_email, build_daily_summary_payload, render_daily_summary_md, RECIPIENT
 from engine_core.strategy_engine import cli
 import pytest
+
+
+def test_preopen_retired_v1_and_cooldown_banner():
+    payload = {'v1_enabled': False, 'unified_preopen': {'enabled': True, 'dt_cooled_today': True}}
+    message = build_auction_preopen_email('2026-01-12', payload, recipients=[RECIPIENT])
+    for part in message.iter_parts():
+        content = part.get_content()
+        assert '09:32' not in content
+        assert '统一组合仓控' in content
+        assert 'dt_s3 连日冷却' in content
+
+
+def test_v1_disabled_never_sends(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(cli, 'load_live_v1_open_inputs', lambda *args: {'v1_enabled': False, 'total_picks': 0})
+    def fail_send(*args):
+        pytest.fail('disabled V1 must not send mail')
+    monkeypatch.setattr(cli, 'send_shadow_email', fail_send)
+    args = SimpleNamespace(td_config=None, shadow_dir=None, stock_static=None, email_to='test@example.com', subject_prefix=None)
+    result = cli._v1_open(args, '2026-01-12')
+    assert result['detail'] == 'v1_open disabled (v1_h3_cont_2m retired)'
+    assert result['email_status'] == 'skipped'
+
+
+def test_unified_evidence_and_mail_rendering():
+    ledger = SingleAccountLedger(initial_cash=1000, cost_bps=0)
+    c6 = signal(['early'])
+    c6['selection']['evidence'] = [{'symbol': 'early', 'ret_45': 2.5, 'amt25_yuan': 100000}]
+    decisions = {C6: c6, DT: signal(['dt']), B1: signal(['late'], 'BULL')}
+    result, _ = run_unified_intraday(snap({'late': quote()}, {'early': quote(), 'dt': quote()}), decisions, ledger, {'last_dt_signal_date': '2026-01-09'})
+    metrics = result['regime']['metrics']
+    assert metrics == {'dt_cooled': True, 'active_pillars': [C6, B1], 'morning_cap': .5, 'single_stock_cap': .2, 'b1_bear_green_cap': .5}
+    assert result['selection']['themes'] == ['冰点', '双模绿灯']
+    first = result['selection']['evidence'][0]
+    assert {k: first[k] for k in ('symbol', 'origin', 'origin_short', 'price', 'amount_yuan', 'weight_pct', 'ret_45', 'amt25_yuan')} == {'symbol': 'early', 'origin': C6, 'origin_short': '冰点', 'price': 10, 'amount_yuan': 200, 'weight_pct': 20, 'ret_45': 2.5, 'amt25_yuan': 100000}
+    records = {UNIFIED_PORTFOLIO_NAME: result}
+    mark = ledger.mark_eod('2026-01-12', {'early': 10, 'late': 10})
+    mark.update(strategy=UNIFIED_PORTFOLIO_NAME, positions=ledger.to_dict()['positions'], stock_names={})
+    marks = {UNIFIED_PORTFOLIO_NAME: mark}
+    summary = build_daily_summary_payload('2026-01-12', records, marks)['strategies'][0]['derivation']
+    assert '冰点/双模绿灯' in summary and 'dt连日冷却跳过' in summary and '板块未知' not in summary
+    for message in (build_intraday_shadow_email('2026-01-12', records, recipients=[RECIPIENT]), build_eod_shadow_email('2026-01-12', marks, recipients=[RECIPIENT], intraday_decisions=records)):
+        for part in message.iter_parts():
+            content = part.get_content()
+            assert '涨幅 未知' not in content and '竞价额 未知' not in content and '板块未知' not in content
+            assert 'dt连日冷却跳过' in content
 
 
 def snap(quotes=None, q30=None, q4500=None):

@@ -8,6 +8,7 @@ UNIFIED_PORTFOLIO_NAME = 'unified_ab50_dtcool0'
 C6 = 'c6_300_ice_pos20_top5'
 DT = 'dt_s3_seat_follow'
 B1 = 'b1_dual_green'
+PILLAR_SHORT_NAMES = {C6: '冰点', DT: '龙虎榜', B1: '双模绿灯'}
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,7 @@ def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=Unifi
         ca += min(remainder - extra, ccap - ca)
     else:
         ca, da = min(budget, ccap), min(budget, dcap)
-    trades, intents = [], []
+    trades, intents, evidence = [], [], []
     rejected = lockups = 0
     def buy(group, amount, quotes, origin, equity_cap):
         nonlocal rejected
@@ -72,6 +73,11 @@ def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=Unifi
             for trade in result['trades']:
                 origins[trade['batch_id']] = origin
                 trades.append(trade)
+                source = next((e for e in pillar_decisions.get(origin, {}).get('selection', {}).get('evidence', []) if e.get('symbol') == symbol), {})
+                amount_yuan = trade['qty'] * trade['price']
+                item = {'symbol': symbol, 'origin': origin, 'origin_short': PILLAR_SHORT_NAMES[origin], 'price': trade['price'], 'amount_yuan': amount_yuan, 'weight_pct': amount_yuan / equity_cap * 100, 'batch_id': trade['batch_id']}
+                item.update({key: source[key] for key in ('ret_45', 'amt25_yuan') if key in source})
+                evidence.append(item)
     buy(c6, ca, snapshot.quotes_093005 or {}, C6, prev_eq)
     buy(active_dt, da, snapshot.quotes_093005 or {}, DT, prev_eq)
     # Sell batches individually: identical symbols may belong to different pillars and quote times.
@@ -105,9 +111,10 @@ def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=Unifi
     for decision in pillar_decisions.values():
         names.update(decision.get('stock_names', {}))
     selected = c6 + active_dt + b1_picks
+    active_pillars = [name for name in (C6, DT, B1) if any(e['origin'] == name for e in evidence)]
     decision = {'strategy': UNIFIED_PORTFOLIO_NAME, 'trade_date': snapshot.trade_date,
-                'regime': {'label': 'UNIFIED_ACTIVE' if selected else 'UNIFIED_IDLE', 'target_exposure': min(1.0, post_held / post_eq) if post_eq else 0.0, 'max_single_weight': config.single_stock_cap, 'metrics': {'dt_cooled': cooled}, 'reasons': []},
-                'selection': {'themes': [], 'picks': selected, 'funnel_counts': {'selected': len(selected)}, 'evidence': []},
+                'regime': {'label': 'UNIFIED_ACTIVE' if selected else 'UNIFIED_IDLE', 'target_exposure': min(1.0, post_held / post_eq) if post_eq else 0.0, 'max_single_weight': config.single_stock_cap, 'metrics': {'dt_cooled': cooled, 'active_pillars': active_pillars, 'morning_cap': config.morning_cap, 'single_stock_cap': config.single_stock_cap, 'b1_bear_green_cap': config.b1_bear_green_cap}, 'reasons': []},
+                'selection': {'themes': [PILLAR_SHORT_NAMES[name] for name in active_pillars], 'picks': selected, 'funnel_counts': {'selected': len(selected)}, 'evidence': evidence},
                 'intents': intents, 'execution': {'trades': trades, 'sell_lockups': lockups, 'rejected': rejected, 'equity_before_buys': prev_eq, 'cash': ledger.cash},
                 'stock_names': names, 'positions': ledger.to_dict()['positions'], 'regime_raw': snapshot.regime_raw, 'source_metadata': snapshot.source_metadata}
     return decision, state

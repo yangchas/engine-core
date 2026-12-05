@@ -199,6 +199,9 @@ def _auction_preopen(args, trade_date):
 def _v1_open(args, trade_date):
     payload = load_live_v1_open_inputs(trade_date, args.td_config, args.shadow_dir, args.stock_static)
     response = {'contract': 1, 'status': 'ok', 'artifacts': [], **payload}
+    if payload.get('v1_enabled') is False:
+        response.update(detail='v1_open disabled (v1_h3_cont_2m retired)', email_status='skipped')
+        return response
     if not args.email_to:
         response.update(detail='v1_open completed (no email)', email_status='skipped')
         return response
