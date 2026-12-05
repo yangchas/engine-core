@@ -16,6 +16,37 @@ from engine_core.strategy_engine import cli
 import pytest
 
 
+def test_auction_preopen_warms_plate_members_after_send(tmp_path, monkeypatch):
+    from dataclasses import dataclass
+    from types import SimpleNamespace
+    from engine_core.sentiment_review.adapters.td_reader import TDReader
+
+    @dataclass
+    class Receipt:
+        status: str = 'sent'
+
+    trade_date = '2026-01-12'
+    config = tmp_path / 'td_config'
+    config.touch()
+    args = SimpleNamespace(td_config=config, shadow_dir=None, stock_static=None,
+                           email_to='test@example.com', subject_prefix=None)
+    events = []
+    monkeypatch.setattr(cli, 'load_live_auction_preopen_inputs', lambda *a: {'total_picks': 0})
+    monkeypatch.setattr(cli, 'build_auction_preopen_email', lambda *a, **kw: None)
+    def send(*args):
+        events.append('send')
+        return Receipt()
+    def warm(self, cutoff, retrospective):
+        events.append(('warm', cutoff, retrospective))
+        raise RuntimeError('cache unavailable')
+    monkeypatch.setattr(cli, 'send_shadow_email', send)
+    monkeypatch.setattr(TDReader, 'read_members', warm)
+    result = cli._auction_preopen(args, trade_date)
+    assert events == ['send', ('warm', f'{trade_date}T09:26:00+08:00', False)]
+    assert result['status'] == 'ok'
+    assert result['email_status'] == 'sent'
+
+
 def test_preopen_retired_v1_and_cooldown_banner():
     payload = {'v1_enabled': False, 'unified_preopen': {'enabled': True, 'dt_cooled_today': True}}
     message = build_auction_preopen_email('2026-01-12', payload, recipients=[RECIPIENT])
