@@ -49,6 +49,33 @@
 namespace tickd {
 namespace {
 
+class RecordingRedisExecutor final : public IRedisCommandExecutor {
+public:
+    explicit RecordingRedisExecutor(std::vector<std::string>& calls) : calls_(calls) {}
+    RedisExecutionResult preflight() override { return {}; }
+    RedisExecutionResult execute(const std::vector<RedisCommand>&) override {
+        calls_.push_back("redis");
+        RedisExecutionResult result;
+        result.ok = !fail;
+        return result;
+    }
+    bool fail = false;
+private:
+    std::vector<std::string>& calls_;
+};
+
+class RecordingTDExecutor final : public ITDengineCommandExecutor {
+public:
+    explicit RecordingTDExecutor(std::vector<std::string>& calls) : calls_(calls) {}
+    TDengineExecutionResult preflight() override { return {}; }
+    TDengineExecutionResult execute(const std::vector<std::string>&) override {
+        calls_.push_back("tdengine");
+        return {};
+    }
+private:
+    std::vector<std::string>& calls_;
+};
+
 int64_t make_local_ts_ms(int year, int month, int day, int hour, int minute, int second) {
     std::tm tm{};
     tm.tm_year = year - 1900;
@@ -1755,6 +1782,23 @@ bool run_self_test() {
     NullRedisCommandExecutor null_redis_executor;
     NullTDengineCommandExecutor null_td_executor_for_runtime;
     RuntimeExecutionCoordinator coordinator(null_redis_executor, null_td_executor_for_runtime);
+    std::vector<std::string> execution_order;
+    RecordingRedisExecutor recording_redis(execution_order);
+    RecordingTDExecutor recording_td(execution_order);
+    RuntimeExecutionCoordinator recording_coordinator(recording_redis, recording_td);
+    RuntimePipelineResult order_result;
+    if (!expect(recording_coordinator.execute_and_commit(pipeline, order_result).ok &&
+                execution_order == std::vector<std::string>({"tdengine", "redis"}),
+                "batch commits tdengine before redis")) return false;
+    execution_order.clear();
+    if (!expect(recording_coordinator.execute_clock_and_commit(pipeline, order_result).ok &&
+                execution_order == std::vector<std::string>({"redis", "tdengine"}),
+                "clock commits redis before tdengine")) return false;
+    execution_order.clear();
+    recording_redis.fail = true;
+    if (!expect(!recording_coordinator.execute_clock_and_commit(pipeline, order_result).ok &&
+                execution_order == std::vector<std::string>({"redis"}),
+                "clock redis failure skips tdengine")) return false;
     const RuntimeExecutionResult execution_result = coordinator.execute_and_commit(pipeline, pipeline_result);
     if (!expect(execution_result.ok, "runtime execution coordinator ok")) return false;
     if (!expect(execution_result.redis_committed_quotes > 0, "runtime execution coordinator commit count")) return false;

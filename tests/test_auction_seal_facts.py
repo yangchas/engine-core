@@ -7,6 +7,31 @@ from engine_core.data_pipeline.auction_seal_facts import build_facts
 REAL = Path(__file__).parent / 'fixtures' / 'real'
 
 
+def test_last_final_tick_is_used():
+    ticks = [{'ts': '2026-11-16 09:25:01', 'px_milli': 11000, 'bp1_milli': 11000, 'bv1': 2},
+             {'ts': '2026-11-16 09:25:03', 'px_milli': 11000, 'bp1_milli': 11000, 'bv1': 7}]
+    result = build_facts('2026-11-16', {'000001': {'price_milli': 11000, 'pre_close_milli': 10000}},
+                         {'000001': '2020-01-01'},
+                         ['2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13', '2026-11-16'],
+                         lambda _: ticks)
+    row = result['rows'][0]
+    assert row['seal_volume'] == 700
+    assert row['source_tick_ts'] == '2026-11-16T09:25:03+08:00'
+
+
+def test_last_pre_auction_tick_outside_57_is_used():
+    ticks = [{'ts': '2026-11-16 09:24:57', 'px_milli': 11000, 'bp1_milli': 11000, 'bv2': 2},
+             {'ts': '2026-11-16 09:24:59', 'px_milli': 11000, 'bp1_milli': 11000, 'bv2': 7}]
+    result = build_facts('2026-11-16', {'000001': {'price_milli': 11000, 'pre_close_milli': 10000}},
+                         {'000001': '2020-01-01'},
+                         ['2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13', '2026-11-16'],
+                         lambda _: ticks)
+    row = result['rows'][0]
+    assert row['seal_amount_yuan'] == 7700
+    assert row['source_tick_ts'] == '2026-11-16T09:24:59+08:00'
+    assert row['basis'] == 'pre_0924_57'
+
+
 def test_real_auction_candidates_and_tick_seals():
     with gzip.open(REAL / 'c1256/auction.json.gz', 'rt') as f:
         auction = json.load(f)

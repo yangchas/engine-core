@@ -180,7 +180,7 @@ RuntimeLoopStats RuntimeLoop::run() {
                 stats.last_clock_logical_ts_ms = clock_result.runtime_stats.logical_ts_ms;
                 stats.last_batch_redis_commands = clock_result.redis_commands.size();
                 stats.last_batch_tdengine_statements = clock_result.tdengine_statements.size();
-                RuntimeExecutionResult clock_execution = coordinator_.execute_and_commit(
+                RuntimeExecutionResult clock_execution = coordinator_.execute_clock_and_commit(
                     pipeline_,
                     clock_result
                 );
@@ -259,7 +259,7 @@ RuntimeLoopStats RuntimeLoop::run() {
             stats.last_clock_logical_ts_ms = clock_result.runtime_stats.logical_ts_ms;
             stats.last_batch_redis_commands = clock_result.redis_commands.size();
             stats.last_batch_tdengine_statements = clock_result.tdengine_statements.size();
-            RuntimeExecutionResult execution_result = coordinator_.execute_and_commit(pipeline_, clock_result);
+            RuntimeExecutionResult execution_result = coordinator_.execute_clock_and_commit(pipeline_, clock_result);
             if (!execution_result.ok) {
                 stats.ok = false;
                 stats.failure_stage = execution_result.tdengine.ok ? "commit.redis.clock" : "commit.tdengine.clock";
@@ -387,7 +387,7 @@ RuntimeLoopStats RuntimeLoop::run() {
                     static_cast<uint32_t>(stats.clock_events + 1)
                 );
                 stats.last_clock_logical_ts_ms = cutoff_result.runtime_stats.logical_ts_ms;
-                RuntimeExecutionResult cutoff_execution = coordinator_.execute_and_commit(pipeline_, cutoff_result);
+                RuntimeExecutionResult cutoff_execution = coordinator_.execute_clock_and_commit(pipeline_, cutoff_result);
                 if (!cutoff_execution.ok) {
                     execution_result = std::move(cutoff_execution);
                     source_batch_ok = false;
