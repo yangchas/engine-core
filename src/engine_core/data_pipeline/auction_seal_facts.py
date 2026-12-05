@@ -57,8 +57,8 @@ def build_facts(trade_date, auction, listings, trading_dates, fetch_ticks):
             continue
         ticks = sorted(fetch_ticks(symbol), key=lambda r: str(r['ts']))
         final = [t for t in ticks if f'{trade_date} 09:25:00' <= str(t['ts'])[:19] < f'{trade_date} 09:26:00']
-        pre_ticks = [t for t in ticks if str(t['ts'])[:19] == f'{trade_date} 09:24:57']
-        tick = final[0] if final else pre_ticks[-1] if pre_ticks else None
+        pre_ticks = [t for t in ticks if f'{trade_date} 09:24:30' <= str(t['ts'])[:19] < f'{trade_date} 09:25:00']
+        tick = final[-1] if final else pre_ticks[-1] if pre_ticks else None
         basis = 'final_0925' if final else 'pre_0924_57' if pre_ticks else None
         volume = amount = stamp = None
         if tick:
@@ -108,7 +108,7 @@ def run(trade_date, *, redis_client=None, store=None):
                            f"WHERE symbol='{symbol}' AND ts>='{day} 09:24:30' AND ts<='{day} 09:26:00' ORDER BY ts")
             ticks = [dict(zip(columns, row)) for row in cursor.fetchall()]
             if not any(f'{day} 09:25:00' <= str(t['ts'])[:19] < f'{day} 09:26:00'
-                       or str(t['ts'])[:19] == f'{day} 09:24:57' for t in ticks):
+                       or f'{day} 09:24:30' <= str(t['ts'])[:19] < f'{day} 09:25:00' for t in ticks):
                 raise ConnectionError(f'auction_tick_unavailable:{symbol}')
             return ticks
         finally:

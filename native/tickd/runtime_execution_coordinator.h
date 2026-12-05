@@ -30,10 +30,12 @@ public:
 
     RuntimePreflightResult preflight(bool check_redis, bool check_tdengine);
     RuntimeExecutionResult execute_and_commit(RuntimePipeline& pipeline, const RuntimePipelineResult& batch_result);
+    RuntimeExecutionResult execute_clock_and_commit(RuntimePipeline& pipeline, const RuntimePipelineResult& clock_result);
     RuntimePreflightResult recheck_after_reset(bool check_redis, bool check_tdengine);
     void reset_all_connections();
 
 private:
+    RuntimeExecutionResult execute_ordered(RuntimePipeline& pipeline, const RuntimePipelineResult& result, bool redis_first);
     IRedisCommandExecutor& redis_executor_;
     ITDengineCommandExecutor& tdengine_executor_;
 };
