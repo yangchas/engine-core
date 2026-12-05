@@ -1,6 +1,7 @@
 """Composition and dated rolling history."""
 from dataclasses import asdict, dataclass, replace
 import json
+import math
 from pathlib import Path
 from .regime import WeatherSoloRegime, PrevWeatherSoloRegime, MacroB1Regime, AlwaysOnBaselineRegime, BearIceRegime, AuctionAlwaysOnRegime
 from .selector import MainThemeNormalizedAccelSelector, LowPos20SectorSelector, ChiNextIceBigDropSelector, HighPosAuctionContSelector, DragonTigerSeatSelector, ExtremeIceLowVol45Selector, SoloVol3xLift35Selector, ThemePeerRelay0925Selector, ThemeFunnel1B2B0925Selector
@@ -58,6 +59,15 @@ class StrategySpec:
     sell_quotes_attr: str = 'quotes_0945'
     buy_before_sell: bool = False
     sell_on_new_signal: bool = False
+    display_name: str = ''
+    short_name: str = ''
+    mail_slots: tuple[str, ...] = ('0946', '1810')
+    sell_time_label: str = '09:45'
+    data_needs: frozenset[str] = frozenset()
+    uses_ice_gate: bool = False
+    uses_sector_funnel: bool = False
+    strict_buy_quotes: bool = False
+    strict_execution_fallback: bool = False
 
 
 class StrategyEngine:
@@ -69,19 +79,19 @@ class StrategyEngine:
         regime = self.spec.regime.detect(snapshot, history)
         selection = self.spec.selector.select(snapshot)
         buy_quotes = getattr(snapshot, self.spec.buy_quotes_attr)
-        if self.spec.name in ('c6_ice_low_vol_45', 'solo_vol3x_lift35'):
+        if self.spec.strict_buy_quotes:
             buy_quotes = buy_quotes if buy_quotes is not None else {}
         else:
             buy_quotes = buy_quotes or snapshot.quotes_0945
         sell_quotes = getattr(snapshot, self.spec.sell_quotes_attr)
-        if sell_quotes is None: sell_quotes = {} if self.spec.name in ('c6_ice_low_vol_45', 'solo_vol3x_lift35') else snapshot.quotes_0945
+        if sell_quotes is None: sell_quotes = {} if self.spec.strict_buy_quotes else snapshot.quotes_0945
         buy_before_sell = self.spec.buy_before_sell
         if self.spec.sell_on_new_signal and regime.target_exposure > 0 and selection.picks:
             sell_quotes = buy_quotes
             buy_before_sell = False
         policy_snapshot = replace(snapshot, quotes_0945=sell_quotes)
         intents = self.spec.policy.plan(policy_snapshot, regime, selection, self.ledger.positions)
-        execution_fallback = {} if self.spec.name == 'solo_vol3x_lift35' else snapshot.quotes_0945
+        execution_fallback = {} if self.spec.strict_execution_fallback else snapshot.quotes_0945
         executed = self.ledger.execute_intraday(snapshot.trade_date, intents, execution_fallback, buy_quotes=buy_quotes, sell_quotes=sell_quotes, buy_before_sell=buy_before_sell)
         if self.history_store:
             self.history_store.append({**snapshot.regime_raw, 'trade_date': snapshot.trade_date, 'time': '09:45'}, overwrite=True)
@@ -99,7 +109,7 @@ class StrategyEngine:
 
 def all_strategy_specs():
     old = MainThemeNormalizedAccelSelector()
-    return (StrategySpec('b1_low_pos20', MacroB1Regime(), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='macro'),
+    specs = (StrategySpec('b1_low_pos20', MacroB1Regime(), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='macro'),
             StrategySpec('solo_vol3x_lift35', PrevWeatherSoloRegime(), SoloVol3xLift35Selector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_093505', sell_quotes_attr='quotes_094500', buy_before_sell=False, sell_on_new_signal=True, enabled=False),
             StrategySpec('b1_dual_green', MacroB1Regime(True, .30), LowPos20SectorSelector(prefer_up45_in_bear=True), SyncSwitchPortfolioPolicy()),
             StrategySpec('baseline_low_pos20', AlwaysOnBaselineRegime(), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='baseline', enabled=False),
@@ -116,6 +126,7 @@ def all_strategy_specs():
             StrategySpec('solo_shd_break_pos', AuctionAlwaysOnRegime(), SoloUpperShadowBreakoutSelector(), SyncSwitchPortfolioPolicy(True), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_093130', buy_before_sell=True, enabled=True),
             StrategySpec('main_a_p2', WeatherSoloRegime(), old, SyncSwitchPortfolioPolicy(), enabled=False),
             StrategySpec('main_a_p2_lu_hold', WeatherSoloRegime(), old, SyncSwitchPortfolioPolicy(True), enabled=False))
+    return tuple(replace(spec, **_metadata(spec.name)) for spec in specs)
 
 
 def default_strategy_specs():
@@ -123,19 +134,108 @@ def default_strategy_specs():
 
 
 def resolve_strategy_specs(config_path=None):
-    specs = all_strategy_specs()
+    cfg = load_strategies_config(config_path)
+    return tuple(spec for spec in all_strategy_specs()
+                 if is_strategy_enabled(spec.name, cfg, spec.enabled))
+
+# Describes the existing adapter and mail paths for later integration.
+_NAMES = {
+    'b1_low_pos20': ('牛市低位板块(09:45买)', '牛市低位'),
+    'solo_vol3x_lift35': ('新独秀放量(09:35买)', '新独秀35'),
+    'b1_dual_green': ('牛熊双模快打(09:45买)', '双模绿灯'),
+    'baseline_low_pos20': ('无门控低位对照(09:45买)', '无门控'),
+    'r2_b1_ice25_s6': ('牛市+极冰抄底(09:45买)', '极冰抄底'),
+    'c6_300_ice_pos20_top5': ('冰点20cm大跌抄底(09:30买)', '冰点'),
+    'c6_ice_low_vol_45': ('极冰企稳(09:45买)', '极冰企稳'),
+    'theme_peer_relay_0925': ('竞价同伴共振接力', '竞价同伴共振接力'),
+    'theme_funnel_1b2b_0925': ('漏斗首板二板多因子', '漏斗首板二板多因子'),
+    'dt_s3_seat_follow': ('龙虎榜优质席位跟随(09:30买)', '龙虎榜'),
+    'v1_h3_cont_2m': ('高位竞价开盘2分续强(09:32买)', 'V1'),
+    'sym_3b_res_auc_pos': ('3B龙头共生首板高开(09:30买)', '3B共生'),
+    'sym_succ_auc_pos': ('题材身位继承与卡位共振(09:30买)', '身位卡位'),
+    'sym_vol_clean_res': ('3B龙头缩量首板共振(09:30买)', '3B缩量'),
+    'solo_shd_break_pos': ('主板独秀上影突破(09:30买)', '独秀突破'),
+    'main_a_p2': ('main_a_p2', '主线A2'),
+    'main_a_p2_lu_hold': ('main_a_p2_lu_hold', '主线A2锁'),
+}
+_SECTOR = {'b1_low_pos20', 'b1_dual_green', 'baseline_low_pos20', 'r2_b1_ice25_s6', 'main_a_p2', 'main_a_p2_lu_hold'}
+_ICE = {'c6_300_ice_pos20_top5', 'c6_ice_low_vol_45', 'r2_b1_ice25_s6'}
+_THEME = {'theme_peer_relay_0925', 'theme_funnel_1b2b_0925'}
+_RESONANCE = {'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'sym_vol_clean_res', 'solo_shd_break_pos'}
+_PREOPEN = _THEME | _RESONANCE | {'c6_300_ice_pos20_top5', 'dt_s3_seat_follow'}
+
+
+def _metadata(name):
+    needs = set()
+    if name in _SECTOR: needs.add('plate_members')
+    if name in _PREOPEN or name == 'v1_h3_cont_2m': needs.add('auction')
+    if name in _THEME: needs.update(('theme_auction', 'plate_members'))
+    if name in _RESONANCE: needs.add('resonance')
+    if name in _RESONANCE or name == 'v1_h3_cont_2m': needs.add('prev_t25')
+    if name == 'solo_vol3x_lift35': needs.update(('solo_vol3x', 't3505', 't4500'))
+    if name in _PREOPEN: needs.add('t3005')
+    if name in {'v1_h3_cont_2m', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'solo_shd_break_pos'}: needs.add('t3130')
+    if name == 'v1_h3_cont_2m': needs.update(('t32', 't3205'))
+    if name in _THEME | {'dt_s3_seat_follow', 'sym_vol_clean_res', 'c6_ice_low_vol_45'}: needs.add('t4500')
+    display, short = _NAMES[name]
+    return dict(display_name=display, short_name=short,
+                mail_slots=(('0926', '0946', '1810') if name in _PREOPEN else ('0932', '0946', '1810') if name == 'v1_h3_cont_2m' else ('0946', '1810')),
+                sell_time_label='09:31:30' if name in {'v1_h3_cont_2m', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'solo_shd_break_pos'} else '09:45',
+                data_needs=frozenset(needs), uses_ice_gate=name in _ICE, uses_sector_funnel=name in _SECTOR,
+                strict_buy_quotes=name in {'c6_ice_low_vol_45', 'solo_vol3x_lift35'},
+                strict_execution_fallback=name == 'solo_vol3x_lift35')
+
+
+def spec_by_name():
+    return {spec.name: spec for spec in all_strategy_specs()}
+
+
+def load_strategies_config(config_path=None):
     if not config_path or not Path(config_path).exists():
-        return tuple(spec for spec in specs if spec.enabled)
+        return {}
     cfg = json.loads(Path(config_path).read_text(encoding='utf-8'))
     if not isinstance(cfg, dict):
         raise ValueError('strategies config must be a JSON object')
-    active = []
-    for spec in specs:
-        if spec.name in cfg:
-            val = cfg[spec.name]
-            enabled = bool(val.get('enabled')) if isinstance(val, dict) else bool(val)
-        else:
-            enabled = spec.enabled
-        if enabled:
-            active.append(spec)
-    return tuple(active)
+    return cfg
+
+
+def is_strategy_enabled(name, cfg, default=False):
+    if name not in cfg:
+        return default
+    value = cfg[name]
+    return bool(value.get('enabled')) if isinstance(value, dict) else bool(value)
+
+
+def is_strategy_email_enabled(name, cfg, default_enabled=False):
+    if not is_strategy_enabled(name, cfg, default_enabled):
+        return False
+    value = cfg.get(name)
+    email = value.get('email') if isinstance(value, dict) else None
+    return email if isinstance(email, bool) else True
+
+
+def resolve_unified_config(cfg=None, enabled_names=None):
+    from .unified_portfolio import B1, C6, DT, UNIFIED_PORTFOLIO_NAME, UnifiedPortfolioConfig
+    cfg = {} if cfg is None else cfg
+    entry = cfg.get(UNIFIED_PORTFOLIO_NAME, {})
+    entry = entry if isinstance(entry, dict) else {}
+    pillars = entry.get('pillars', (C6, DT, B1))
+    if not isinstance(pillars, (list, tuple)):
+        raise ValueError('pillars must be a list of strategy names')
+    pillars = tuple(dict.fromkeys(p for p in pillars if isinstance(p, str) and p in (C6, DT, B1)))
+    active = tuple(p for p in pillars if enabled_names is None or p in enabled_names)
+    params = entry.get('params', {})
+    if not isinstance(params, dict):
+        raise ValueError('params must be an object')
+    allowed = {'morning_cap', 'single_stock_cap', 'b1_bear_green_cap', 'b1_bull_cap', 'dt_cooldown', 'cost_bps'}
+    values = {}
+    for key, value in params.items():
+        if key not in allowed:
+            continue
+        if key == 'dt_cooldown':
+            if not isinstance(value, bool):
+                raise ValueError('dt_cooldown must be boolean')
+        elif isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 or (key != 'cost_bps' and value > 1) or (key == 'cost_bps' and value >= 20000):
+            raise ValueError(f'invalid unified parameter: {key}')
+        values[key] = value
+    return is_strategy_enabled(UNIFIED_PORTFOLIO_NAME, cfg), UnifiedPortfolioConfig(pillars=active, **values), active

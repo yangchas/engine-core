@@ -19,6 +19,7 @@ class UnifiedPortfolioConfig:
     b1_bull_cap: float = 1.00
     dt_cooldown: bool = True
     cost_bps: float = 20.0
+    pillars: tuple[str, ...] = (C6, DT, B1)
 
 
 def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=UnifiedPortfolioConfig()):
@@ -27,9 +28,10 @@ def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=Unifi
     def picks(name):
         decision = pillar_decisions.get(name, {})
         return list(decision.get('selection', {}).get('picks') or []) if decision.get('regime', {}).get('target_exposure', 0) > 0 else []
-    c6, dt = picks(C6), picks(DT)
-    cooled = bool(dt and config.dt_cooldown and state.get('last_dt_signal_date') == snapshot.prior_trade_date)
-    if dt:
+    c6 = picks(C6) if C6 in config.pillars else []
+    dt = picks(DT) if DT in config.pillars else []
+    cooled = bool(DT in config.pillars and dt and config.dt_cooldown and state.get('last_dt_signal_date') == snapshot.prior_trade_date)
+    if DT in config.pillars and dt:
         state['last_dt_signal_date'] = snapshot.trade_date
     active_dt = [] if cooled else dt
     prev_eq = ledger.nav[-1]['equity'] if ledger.nav else ledger.initial_cash
@@ -98,7 +100,7 @@ def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=Unifi
         origins.pop(pos.batch_id, None)
         trades.append({'side': 'SELL', 'symbol': pos.symbol, 'qty': pos.qty, 'price': px, 'fee': fee, 'batch_id': pos.batch_id})
     ledger.sell_lockups += lockups
-    b1 = pillar_decisions.get(B1, {})
+    b1 = pillar_decisions.get(B1, {}) if B1 in config.pillars else {}
     label = b1.get('regime', {}).get('label')
     target = config.b1_bull_cap if label == 'BULL' else config.b1_bear_green_cap if label == 'BEAR_GREEN' else 0.0
     b1_picks = list(b1.get('selection', {}).get('picks') or []) if target else []
@@ -111,7 +113,7 @@ def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=Unifi
     for decision in pillar_decisions.values():
         names.update(decision.get('stock_names', {}))
     selected = c6 + active_dt + b1_picks
-    active_pillars = [name for name in (C6, DT, B1) if any(e['origin'] == name for e in evidence)]
+    active_pillars = [name for name in config.pillars if any(e['origin'] == name for e in evidence)]
     decision = {'strategy': UNIFIED_PORTFOLIO_NAME, 'trade_date': snapshot.trade_date,
                 'regime': {'label': 'UNIFIED_ACTIVE' if selected else 'UNIFIED_IDLE', 'target_exposure': min(1.0, post_held / post_eq) if post_eq else 0.0, 'max_single_weight': config.single_stock_cap, 'metrics': {'dt_cooled': cooled, 'active_pillars': active_pillars, 'morning_cap': config.morning_cap, 'single_stock_cap': config.single_stock_cap, 'b1_bear_green_cap': config.b1_bear_green_cap}, 'reasons': []},
                 'selection': {'themes': [PILLAR_SHORT_NAMES[name] for name in active_pillars], 'picks': selected, 'funnel_counts': {'selected': len(selected)}, 'evidence': evidence},

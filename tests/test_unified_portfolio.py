@@ -474,3 +474,55 @@ def test_live_shadow_three_pillars_skip_retired_queries(tmp_path, monkeypatch):
     assert not any(c.args and c.args[0] == 'limit_up_detail' for c in reader.read.call_args_list)
     assert all((day, cutoff) not in calls for cutoff in ('09:31:30', '09:32:00', '09:32:05'))
     assert (prev, adapters.AUCTION_TICK_CUTOFF) not in calls
+
+
+def test_declarative_strategy_config():
+    from engine_core.strategy_engine.engine import (all_strategy_specs, spec_by_name,
+        is_strategy_email_enabled, resolve_unified_config)
+    specs = all_strategy_specs()
+    assert set(spec_by_name()) == {s.name for s in specs}
+    assert all(s.display_name and s.short_name and s.mail_slots for s in specs)
+    assert {s.name for s in specs if s.uses_ice_gate} == {C6, 'c6_ice_low_vol_45', 'r2_b1_ice25_s6'}
+    assert {s.name for s in specs if s.strict_buy_quotes} == {'c6_ice_low_vol_45', 'solo_vol3x_lift35'}
+    assert {s.name for s in specs if s.strict_execution_fallback} == {'solo_vol3x_lift35'}
+    assert spec_by_name()[DT].data_needs >= {'auction', 't3005', 't4500'}
+    assert spec_by_name()[DT].mail_slots == ('0926', '0946', '1810')
+    assert not is_strategy_email_enabled(C6, {C6: {'enabled': False, 'email': True}})
+    assert not is_strategy_email_enabled(C6, {C6: {'enabled': True, 'email': False}})
+    assert is_strategy_email_enabled(C6, {C6: True})
+    cfg = {UNIFIED_PORTFOLIO_NAME: {'enabled': True, 'pillars': [C6, DT, B1],
+           'params': {'single_stock_cap': .25, 'dt_cooldown': False}}}
+    enabled, config, active = resolve_unified_config(cfg, {C6, B1})
+    assert enabled and active == config.pillars == (C6, B1)
+    assert config.single_stock_cap == .25 and config.dt_cooldown is False
+    assert resolve_unified_config(cfg, set())[2] == ()
+
+
+@pytest.mark.parametrize('pillars', [(C6,), (C6, B1)])
+def test_dynamic_pillars_with_recorded_quote(pillars):
+    from engine_core.strategy_engine.unified_portfolio import UnifiedPortfolioConfig
+    tick = _recorded_auction_ticks()[-1]
+    symbol = tick['symbol']
+    quotes = {symbol: tick}
+    ledger = SingleAccountLedger(initial_cash=10000, cost_bps=0)
+    decisions = {C6: signal([symbol]), DT: signal([symbol])}
+    result, state = run_unified_intraday(snap(quotes, quotes), decisions, ledger,
+        {'last_dt_signal_date': '2026-01-09'}, UnifiedPortfolioConfig(pillars=pillars, single_stock_cap=.25))
+    assert result['regime']['metrics']['dt_cooled'] is False
+    assert result['regime']['metrics']['active_pillars'] == [C6]
+    assert state['last_dt_signal_date'] == '2026-01-09'
+    assert result['execution']['trades'][0]['qty'] * result['execution']['trades'][0]['price'] == pytest.approx(2500)
+
+
+def test_unified_config_validation_and_loading(tmp_path):
+    from engine_core.strategy_engine.engine import load_strategies_config, resolve_unified_config
+    path = tmp_path / 'strategies.json'
+    assert load_strategies_config(path) == {}
+    path.write_text('[]')
+    with pytest.raises(ValueError):
+        load_strategies_config(path)
+    for params in ({'single_stock_cap': 1.1}, {'cost_bps': 20000}, {'dt_cooldown': 1}, {'morning_cap': float('nan')}):
+        with pytest.raises(ValueError):
+            resolve_unified_config({UNIFIED_PORTFOLIO_NAME: {'params': params}})
+    enabled, config, active = resolve_unified_config({UNIFIED_PORTFOLIO_NAME: {'enabled': True, 'pillars': [B1, 'invalid', C6]}})
+    assert enabled and config.pillars == active == (B1, C6)
