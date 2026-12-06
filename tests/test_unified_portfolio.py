@@ -324,6 +324,36 @@ def _recorded_auction_ticks():
     return [dict(zip(captured['columns'], row)) for row in captured['rows']]
 
 
+def test_resolve_strategy_specs_uses_strict_whitelist_when_config_exists(tmp_path):
+    import json
+    from engine_core.strategy_engine.engine import all_strategy_specs, resolve_strategy_specs
+    path = tmp_path / 'strategies.json'
+    path.write_text(json.dumps({C6: {'enabled': True}}), encoding='utf-8')
+    assert [spec.name for spec in resolve_strategy_specs(path)] == [C6]
+    assert {spec.name for spec in all_strategy_specs() if spec.enabled} == {B1, C6, DT}
+
+
+def test_unified_portfolio_accepts_fourth_registered_pillar_via_config(tmp_path):
+    import json
+    from engine_core.strategy_engine.engine import load_strategies_config, resolve_strategy_specs, resolve_unified_config, spec_by_name
+    fourth = 'theme_peer_relay_0925'
+    path = tmp_path / 'strategies.json'
+    path.write_text(json.dumps({fourth: {'enabled': True}, UNIFIED_PORTFOLIO_NAME: {
+        'enabled': True, 'pillars': [C6, DT, B1, fourth, 'invalid']}}), encoding='utf-8')
+    enabled_names = {spec.name for spec in resolve_strategy_specs(path)}
+    enabled, config, active = resolve_unified_config(load_strategies_config(path), enabled_names)
+    assert enabled and active == config.pillars == (fourth,)
+    tick = _recorded_auction_ticks()[-1]
+    symbol = tick['symbol']
+    ledger = SingleAccountLedger(initial_cash=1000, cost_bps=0)
+    result, state = run_unified_intraday(snap(q30={symbol: tick}), {fourth: signal([symbol])}, ledger, {}, config)
+    assert result['execution']['trades'][0]['price'] == tick['ap1_milli'] / 1000
+    assert result['selection']['evidence'][0]['origin_short'] == spec_by_name()[fourth].short_name
+    assert result['selection']['themes'] == [spec_by_name()[fourth].short_name]
+    assert ledger.positions[0].qty * ledger.positions[0].cost_basis == pytest.approx(200)
+    assert list(state['position_pillars'].values()) == [fourth]
+
+
 def test_prematch_auction_tick_from_recorded_td():
     from engine_core.sentiment_review.adapters.td_reader import _fill_prematch_auction_tick
 

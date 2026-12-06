@@ -475,7 +475,7 @@ def test_shadow_email_rendering():
                 'execution': {'cash': 900, 'trades': [{'side': 'BUY', 'symbol': '600001', 'qty': 10, 'price': 10, 'fee': 1}]},
                 'positions': [{'symbol': '600001', 'qty': 10, 'cost_basis': 10}], 'source_metadata': {'membership': 'as_of', 'kaipan': 'fallback', 'stock_names': 'static'}}
     msg = build_intraday_shadow_email('2026-01-12', {n: decision for n in names}, recipients=['412826313@qq.com'])
-    assert str(msg['Subject']).startswith('牛市低位: 600001')
+    assert str(msg['Subject']).startswith('双模绿灯: 600001')
     body = msg.get_body(preferencelist=('plain',)).get_content()
     assert all(x in body for x in ('temp45=53', 'pos20=40', '芯片', 'after_guardrails=6', '600001', '手续费=1.00', 'membership=as_of', *names))
     assert msg.get_body(preferencelist=('html',)) is not None
@@ -489,7 +489,7 @@ def test_shadow_email_rendering():
     assert all(x in rendered for x in ('今日候补观察（未买入）', '测试公司', '+3.50%', '09:25→09:45', '归一化分', '09:45成交额', '昨日基因', '板块池', '精选 Top5', '创业板 0只'))
     mark = {'nav': 1.02, 'max_drawdown': .03, 'cash': 900, 'equity': 1020, 'positions': decision['positions']}
     msg = build_eod_shadow_email('2026-01-12', {n: mark for n in names}, recipients=['412826313@qq.com'])
-    assert str(msg['Subject']) == '盘后复盘 01-12 | 牛市低位 NAV=1.0200 (+2.00%)'
+    assert str(msg['Subject']) == '盘后复盘 01-12 | 双模绿灯 NAV=1.0200 (+2.00%)'
     body = msg.get_body(preferencelist=('plain',)).get_content()
     assert all(x in body for x in ('MDD%=3.00', '持仓市值=120.00', '600001', *names))
     mark['stock_names'] = {'600001': '测试公司'}
@@ -601,7 +601,7 @@ def test_low_pos_selector_and_registry():
     from engine_core.strategy_engine.selector import LowPos20SectorSelector
     from engine_core.strategy_engine.engine import all_strategy_specs
     active = default_strategy_specs()
-    assert [s.name for s in active] == ['b1_low_pos20', 'b1_dual_green', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'c6_ice_low_vol_45', 'v1_h3_cont_2m', 'solo_shd_break_pos']
+    assert [s.name for s in active] == ['b1_dual_green', 'c6_300_ice_pos20_top5', 'dt_s3_seat_follow']
     assert {'main_a_p2', 'main_a_p2_lu_hold'} <= {s.name for s in all_strategy_specs() if not s.enabled}
     themes = [{'theme': 'A', 'pos20_prev': 1, 'up45': 0, 'members': 5},
               {'theme': 'B', 'pos20_prev': 2, 'up45': 100, 'members': 5},
@@ -636,14 +636,15 @@ def test_macro_history_update_is_idempotent_and_asof(tmp_path, monkeypatch):
 def test_resolve_strategy_specs_config_toggle(tmp_path):
     from engine_core.strategy_engine.engine import resolve_strategy_specs
     cfg = tmp_path / 'strategies.json'
-    assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_low_pos20', 'b1_dual_green', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'c6_ice_low_vol_45', 'v1_h3_cont_2m', 'solo_shd_break_pos']
+    assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_dual_green', 'c6_300_ice_pos20_top5', 'dt_s3_seat_follow']
+    assert [s.name for s in resolve_strategy_specs()] == ['b1_dual_green', 'c6_300_ice_pos20_top5', 'dt_s3_seat_follow']
     cfg.write_text(json.dumps({
         'b1_low_pos20': {'enabled': True},
         'b1_dual_green': {'enabled': False},
         'baseline_low_pos20': False,
         'main_a_p2': {'enabled': True},
     }), encoding='utf-8')
-    assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_low_pos20', 'r2_b1_ice25_s6', 'c6_300_ice_pos20_top5', 'c6_ice_low_vol_45', 'v1_h3_cont_2m', 'solo_shd_break_pos', 'main_a_p2']
+    assert [s.name for s in resolve_strategy_specs(cfg)] == ['b1_low_pos20', 'main_a_p2']
 
 
 def test_baseline_low_pos20_is_disabled_and_filtered_by_default(tmp_path):
