@@ -23,7 +23,7 @@ class UnifiedPortfolioConfig:
     pillars: tuple[str, ...] = (C6, DT, B1)
 
 
-def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=UnifiedPortfolioConfig()):
+def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=UnifiedPortfolioConfig(), *, drain_only=False):
     state = {**state, 'position_pillars': dict(state.get('position_pillars', {}))}
     origins = state['position_pillars']
     catalog = spec_by_name()
@@ -39,7 +39,7 @@ def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=Unifi
         return list(decision.get('selection', {}).get('picks') or []) if decision.get('regime', {}).get('target_exposure', 0) > 0 else []
     cooled = False
     firing = []
-    for name in config.pillars:
+    for name in (() if drain_only else config.pillars):
         _, sleeve, _, _, uses_cooldown = metadata(name)
         if sleeve != 'morning':
             continue
@@ -119,7 +119,7 @@ def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=Unifi
         origins.pop(pos.batch_id, None)
         trades.append({'side': 'SELL', 'symbol': pos.symbol, 'qty': pos.qty, 'price': px, 'fee': fee, 'batch_id': pos.batch_id})
     ledger.sell_lockups += lockups
-    for name in config.pillars:
+    for name in (() if drain_only else config.pillars):
         _, sleeve, buy_attr, _, _ = metadata(name)
         if sleeve != 'intraday':
             continue
@@ -142,7 +142,7 @@ def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=Unifi
         names.update(decision.get('stock_names', {}))
     active_pillars = [name for name in config.pillars if any(e['origin'] == name for e in evidence)]
     decision = {'strategy': UNIFIED_PORTFOLIO_NAME, 'trade_date': snapshot.trade_date,
-                'regime': {'label': 'UNIFIED_ACTIVE' if selected else 'UNIFIED_IDLE', 'target_exposure': min(1.0, post_held / post_eq) if post_eq else 0.0, 'max_single_weight': config.single_stock_cap, 'metrics': {'dt_cooled': cooled, 'active_pillars': active_pillars, 'morning_cap': config.morning_cap, 'single_stock_cap': config.single_stock_cap, 'b1_bear_green_cap': config.b1_bear_green_cap}, 'reasons': []},
+                'regime': {'label': 'UNIFIED_DRAIN' if drain_only else ('UNIFIED_ACTIVE' if selected else 'UNIFIED_IDLE'), 'target_exposure': min(1.0, post_held / post_eq) if post_eq else 0.0, 'max_single_weight': config.single_stock_cap, 'metrics': {'dt_cooled': cooled, 'active_pillars': active_pillars, 'morning_cap': config.morning_cap, 'single_stock_cap': config.single_stock_cap, 'b1_bear_green_cap': config.b1_bear_green_cap}, 'reasons': ['DRAIN_SELL_ONLY'] if drain_only else []},
                 'selection': {'themes': [metadata(name)[0] for name in active_pillars], 'picks': selected, 'funnel_counts': {'selected': len(selected)}, 'evidence': evidence},
                 'intents': intents, 'execution': {'trades': trades, 'sell_lockups': lockups, 'rejected': rejected, 'equity_before_buys': prev_eq, 'cash': ledger.cash},
                 'stock_names': names, 'positions': ledger.to_dict()['positions'], 'regime_raw': snapshot.regime_raw, 'source_metadata': snapshot.source_metadata}

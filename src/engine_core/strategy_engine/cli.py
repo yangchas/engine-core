@@ -8,7 +8,7 @@ from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from .adapters import load_dataset, extract_regime_history, load_backtest_snapshots, load_live_shadow_snapshot, update_macro_regime_history, load_live_c6_preopen_inputs, load_live_auction_preopen_inputs, load_live_v1_open_inputs
-from .engine import RegimeHistoryStore, StrategyEngine, all_strategy_specs, default_strategy_specs, resolve_strategy_specs, load_strategies_config, resolve_unified_config, is_strategy_email_enabled
+from .engine import RegimeHistoryStore, StrategyEngine, all_strategy_specs, default_strategy_specs, resolve_strategy_specs, load_strategies_config, resolve_unified_config, is_strategy_email_enabled, strategy_run_mode, resolve_drain_strategy_specs, has_open_positions, state_traded_on
 from .ledger import SingleAccountLedger
 from .unified_portfolio import B1, C6, DT, UNIFIED_PORTFOLIO_NAME, UnifiedPortfolioConfig, run_unified_intraday
 from .mailer import build_intraday_shadow_email, build_eod_shadow_email, build_daily_summary_payload, render_daily_summary_md, send_shadow_email, build_c6_preopen_email, build_auction_preopen_email, build_v1_open_email
@@ -78,26 +78,33 @@ def _write_json(path, value):
     temp.replace(path)
 
 
-def _shadow_runtime_plan(root):
-    cfg = load_strategies_config(root / 'strategies.json')
-    specs = resolve_strategy_specs(root / 'strategies.json')
+def _shadow_runtime_plan(root, trade_date=None):
+    cfg_path = root / 'strategies.json'
+    cfg = load_strategies_config(cfg_path)
+    specs = resolve_strategy_specs(cfg_path)
+    drain_specs = resolve_drain_strategy_specs(cfg_path, root, trade_date)
     unified_on, unified_cfg, active_pillars = resolve_unified_config(cfg, {s.name for s in specs})
-    return cfg, specs, unified_on, unified_cfg, active_pillars
+    if unified_on and active_pillars:
+        unified_mode = 'on'
+    elif strategy_run_mode(UNIFIED_PORTFOLIO_NAME, cfg) == 'drain' and (has_open_positions(root, UNIFIED_PORTFOLIO_NAME) or (trade_date and state_traded_on(root, UNIFIED_PORTFOLIO_NAME, trade_date))):
+        unified_mode = 'drain'
+    else:
+        unified_mode = 'off'
+    return cfg, specs, drain_specs, unified_mode, unified_cfg, active_pillars
 
 
 def _unified_portfolio_enabled(root):
-    _, _, enabled, _, pillars = _shadow_runtime_plan(root)
-    return enabled and bool(pillars)
+    return _shadow_runtime_plan(root)[3] == 'on'
 
 
-def _shadow_names(root):
-    _, specs, enabled, _, pillars = _shadow_runtime_plan(root)
-    return [s.name for s in specs] + ([UNIFIED_PORTFOLIO_NAME] if enabled and pillars else [])
+def _shadow_names(root, trade_date=None):
+    _, specs, drain_specs, mode, _, _ = _shadow_runtime_plan(root, trade_date)
+    return [s.name for s in (*specs, *drain_specs)] + ([UNIFIED_PORTFOLIO_NAME] if mode != 'off' else [])
 
 
-def _email_shadow_names(root):
+def _email_shadow_names(root, trade_date=None):
     cfg = load_strategies_config(root / 'strategies.json')
-    return [name for name in _shadow_names(root) if is_strategy_email_enabled(name, cfg, True)]
+    return [name for name in _shadow_names(root, trade_date) if is_strategy_email_enabled(name, cfg, True, allow_drain=True)]
 
 
 def _read_day_records(root, trade_date, suffix, names=None):
@@ -128,7 +135,7 @@ def _latest_macro_record(root, trade_date):
 
 
 def _write_daily_summary(root, trade_date):
-    email_names = _email_shadow_names(root)
+    email_names = _email_shadow_names(root, trade_date)
     intraday = _read_day_records(root, trade_date, '.jsonl', names=email_names)
     eod = _read_day_records(root, trade_date, '.eod.jsonl', names=email_names)
     macro = _latest_macro_record(root, trade_date)
@@ -146,7 +153,7 @@ def _write_daily_summary(root, trade_date):
 
 def _send_from_logs(root, args, *, intraday):
     records = {}
-    for name in _email_shadow_names(root):
+    for name in _email_shadow_names(root, args.trade_date):
         path = root / (name + ('.jsonl' if intraday else '.eod.jsonl'))
         if not path.exists() and not intraday:
             continue
@@ -163,7 +170,7 @@ def _send_from_logs(root, args, *, intraday):
         options['subject_prefix'] = args.subject_prefix
     if not intraday:
         options['shadow_dir'] = root
-        intraday_decisions = _read_day_records(root, args.trade_date, '.jsonl', names=_email_shadow_names(root))
+        intraday_decisions = _read_day_records(root, args.trade_date, '.jsonl', names=_email_shadow_names(root, args.trade_date))
         if intraday_decisions:
             options['intraday_decisions'] = intraday_decisions
         macro_record = _latest_macro_record(root, args.trade_date)
@@ -209,6 +216,8 @@ def _auction_preopen(args, trade_date):
     payload = load_live_auction_preopen_inputs(trade_date, args.td_config, args.shadow_dir, args.stock_static)
     response = {'contract': 1, 'status': 'ok', 'artifacts': [], **payload}
     email_strategies = [s for s in payload.get('strategies') or [] if s.get('email_enabled', True)]
+    if not email_strategies and payload.get('unified_only_mail'):
+        email_strategies = [s for s in payload.get('strategies') or [] if s.get('unified_pillar')]
     need_warm = any('plate_members' in s.data_needs for s in resolve_strategy_specs(Path(args.shadow_dir) / 'strategies.json'))
     if not email_strategies:
         if need_warm:
@@ -416,14 +425,14 @@ def main(argv=None):
         root = Path(args.shadow_dir)
         root.mkdir(parents=True, exist_ok=True)
         store = RegimeHistoryStore(root/'regime_history.jsonl')
-        cfg, specs, unified_on, unified_cfg, active_pillars = _shadow_runtime_plan(root)
-        if not specs:
+        cfg, specs, drain_specs, unified_mode, unified_cfg, active_pillars = _shadow_runtime_plan(root, args.trade_date)
+        if not specs and not drain_specs and unified_mode == 'off':
             _write_daily_summary(root, args.trade_date)
             return None
         snapshot = load_live_shadow_snapshot(args.trade_date, args.td_config, args.kaipan_cache, args.stock_static, shadow_dir=root)
         from .adapters import _read_names
         static_names = _read_names(args.stock_static)
-        for spec in specs:
+        for spec in (*specs, *drain_specs):
             state = root/(spec.name+'.json')
             log = root/(spec.name+'.jsonl')
             saved = json.loads(state.read_text(encoding='utf-8')) if state.exists() else None
@@ -432,7 +441,7 @@ def main(argv=None):
                     continue
                 raise ValueError('shadow runs must be chronological')
             ledger = SingleAccountLedger.from_dict(saved['ledger']) if saved else SingleAccountLedger(cost_bps=spec.cost_bps)
-            decision = StrategyEngine(spec, ledger, store).run_intraday(snapshot)
+            decision = StrategyEngine(spec, ledger, store).run_intraday(snapshot, drain_only=spec in drain_specs)
             relevant = {p.symbol for p in ledger.positions} | {t['symbol'] for t in decision['execution']['trades']}
             known_names = {s: static_names[s] for s in relevant if static_names.get(s)}
             decision['stock_names'] = {**known_names, **(saved or {}).get('stock_names', {}), **decision['stock_names']}
@@ -444,7 +453,7 @@ def main(argv=None):
             log.write_text('\n'.join(lines) + '\n', encoding='utf-8')
             _write_json(state, {**(saved or {}), 'last_trade_date': args.trade_date, 'ledger': ledger.to_dict(), 'stock_names': decision['stock_names']})
             print(json.dumps({'strategy': spec.name, 'regime': decision['regime']['label'], 'trades': len(decision['execution']['trades'])}, ensure_ascii=False))
-        if _unified_portfolio_enabled(root):
+        if unified_mode in ('on', 'drain'):
             name = UNIFIED_PORTFOLIO_NAME
             state_path, log = root / (name + '.json'), root / (name + '.jsonl')
             saved = json.loads(state_path.read_text(encoding='utf-8')) if state_path.exists() else None
@@ -454,7 +463,7 @@ def main(argv=None):
                 decisions = _read_day_records(root, args.trade_date, '.jsonl')
                 decisions = {name: decisions[name] for name in active_pillars if name in decisions}
                 ledger = SingleAccountLedger.from_dict(saved['ledger']) if saved else SingleAccountLedger(cost_bps=unified_cfg.cost_bps)
-                decision, portfolio_state = run_unified_intraday(snapshot, decisions, ledger, (saved or {}).get('portfolio_state', {}), config=unified_cfg)
+                decision, portfolio_state = run_unified_intraday(snapshot, decisions, ledger, (saved or {}).get('portfolio_state', {}), config=unified_cfg, drain_only=unified_mode == 'drain')
                 relevant = {p.symbol for p in ledger.positions} | {t['symbol'] for t in decision['execution']['trades']}
                 decision['stock_names'] = {**{s: static_names[s] for s in relevant if static_names.get(s)}, **(saved or {}).get('stock_names', {}), **decision['stock_names']}
                 lines = [l for l in log.read_text(encoding='utf-8').splitlines() if l.strip() and json.loads(l).get('trade_date') != args.trade_date] if log.exists() else []
@@ -472,6 +481,10 @@ def main(argv=None):
         from engine_core.sentiment_review.adapters.td_reader import TDReader
         date.fromisoformat(args.trade_date)
         root = Path(args.shadow_dir)
+        if not _shadow_names(root, args.trade_date):
+            cfg = load_strategies_config(root / 'strategies.json')
+            if any(strategy_run_mode(name, cfg) == 'drain' for name in cfg):
+                return None
         rows = TDReader(config=args.td_config).read('daily_kline', args.trade_date, args.trade_date)
         prices = {}
         for row in rows:
@@ -480,7 +493,7 @@ def main(argv=None):
                 raise ValueError(f'duplicate daily bar: {args.trade_date} {symbol}')
             if symbol:
                 prices[symbol] = row.get('close')
-        for name in _shadow_names(root):
+        for name in _shadow_names(root, args.trade_date):
             state = root / (name + '.json')
             if not state.exists():
                 continue

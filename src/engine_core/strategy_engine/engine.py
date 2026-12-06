@@ -76,7 +76,7 @@ class StrategyEngine:
     def __init__(self, spec, ledger, history_store=None):
         self.spec, self.ledger, self.history_store = spec, ledger, history_store
 
-    def run_intraday(self, snapshot):
+    def run_intraday(self, snapshot, *, drain_only=False):
         history = self.history_store.before(snapshot.trade_date) if self.history_store else []
         regime = self.spec.regime.detect(snapshot, history)
         selection = self.spec.selector.select(snapshot)
@@ -88,11 +88,13 @@ class StrategyEngine:
         sell_quotes = getattr(snapshot, self.spec.sell_quotes_attr)
         if sell_quotes is None: sell_quotes = {} if self.spec.strict_buy_quotes else snapshot.quotes_0945
         buy_before_sell = self.spec.buy_before_sell
-        if self.spec.sell_on_new_signal and regime.target_exposure > 0 and selection.picks:
+        if not drain_only and self.spec.sell_on_new_signal and regime.target_exposure > 0 and selection.picks:
             sell_quotes = buy_quotes
             buy_before_sell = False
         policy_snapshot = replace(snapshot, quotes_0945=sell_quotes)
         intents = self.spec.policy.plan(policy_snapshot, regime, selection, self.ledger.positions)
+        if drain_only:
+            intents = tuple(i for i in intents if i.side == 'SELL')
         execution_fallback = {} if self.spec.strict_execution_fallback else snapshot.quotes_0945
         executed = self.ledger.execute_intraday(snapshot.trade_date, intents, execution_fallback, buy_quotes=buy_quotes, sell_quotes=sell_quotes, buy_before_sell=buy_before_sell)
         if self.history_store:
@@ -103,7 +105,10 @@ class StrategyEngine:
             name = candidate.get('name') if isinstance(candidate, dict) else candidate.name
             if symbol and name:
                 names[symbol] = name
-        return {'strategy': self.spec.name, 'trade_date': snapshot.trade_date, 'regime': asdict(regime), 'selection': asdict(selection), 'intents': [asdict(i) for i in intents], 'execution': executed, 'stock_names': names}
+        regime_data = asdict(regime)
+        if drain_only:
+            regime_data.update(label='DRAIN_EXIT', target_exposure=0.0, reasons=['DRAIN_SELL_ONLY'])
+        return {'strategy': self.spec.name, 'trade_date': snapshot.trade_date, 'regime': regime_data, 'selection': asdict(selection), 'intents': [asdict(i) for i in intents], 'execution': executed, 'stock_names': names}
 
     def run_eod(self, trade_date, close_prices):
         return self.ledger.mark_eod(trade_date, close_prices)
@@ -204,19 +209,51 @@ def load_strategies_config(config_path=None):
     return cfg
 
 
-def is_strategy_enabled(name, cfg, default=False):
+def strategy_run_mode(name, cfg, default_enabled=False):
     if name not in cfg:
-        return default
+        return 'on' if default_enabled else 'off'
     value = cfg[name]
-    return bool(value.get('enabled')) if isinstance(value, dict) else bool(value)
+    if isinstance(value, str) and value.strip().lower() == 'drain':
+        return 'drain'
+    if isinstance(value, dict):
+        if any(str(value.get(key) or '').strip().lower() == 'drain' for key in ('mode', 'enabled')):
+            return 'drain'
+        return 'on' if bool(value.get('enabled')) else 'off'
+    return 'on' if bool(value) else 'off'
 
 
-def is_strategy_email_enabled(name, cfg, default_enabled=False):
-    if not is_strategy_enabled(name, cfg, default_enabled):
+def is_strategy_enabled(name, cfg, default=False):
+    return strategy_run_mode(name, cfg, default) == 'on'
+
+
+def is_strategy_email_enabled(name, cfg, default_enabled=False, *, allow_drain=False):
+    mode = strategy_run_mode(name, cfg, default_enabled)
+    if mode != 'on' and not (allow_drain and mode == 'drain'):
         return False
     value = cfg.get(name)
     email = value.get('email') if isinstance(value, dict) else None
     return email if isinstance(email, bool) else True
+
+
+def _saved_state(shadow_dir, name):
+    path = Path(shadow_dir) / f'{name}.json'
+    return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+
+
+def has_open_positions(shadow_dir, name):
+    return bool((_saved_state(shadow_dir, name).get('ledger') or {}).get('positions'))
+
+
+def state_traded_on(shadow_dir, name, trade_date):
+    return _saved_state(shadow_dir, name).get('last_trade_date') == trade_date
+
+
+def resolve_drain_strategy_specs(config_path, shadow_dir, trade_date=None):
+    if not config_path or not Path(config_path).exists() or not shadow_dir:
+        return ()
+    cfg = load_strategies_config(config_path)
+    return tuple(s for s in all_strategy_specs() if strategy_run_mode(s.name, cfg) == 'drain'
+                 and (has_open_positions(shadow_dir, s.name) or (trade_date and state_traded_on(shadow_dir, s.name, trade_date))))
 
 
 def resolve_unified_config(cfg=None, enabled_names=None):

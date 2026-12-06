@@ -311,8 +311,12 @@ def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix=No
 def build_auction_preopen_email(trade_date, payload, *, recipients, subject_prefix=None):
     total = payload.get('total_picks', 0)
     temp = payload.get('prev_eod_temp')
-    strategies = [s for s in payload.get('strategies') or [] if s.get('email_enabled', True)]
-    subject = _subject([(s['name'], s.get('picks') or []) for s in strategies], '竞价无买点', payload, subject_prefix)
+    unified_only = bool(payload.get('unified_only_mail'))
+    strategies = [s for s in payload.get('strategies') or [] if (s.get('unified_pillar') if unified_only else s.get('email_enabled', True))]
+    groups = [(('统一组合·' + _short_name(s['name'])) if unified_only else s['name'], s.get('picks') or []) for s in strategies]
+    subject = _subject(groups, '统一组合竞价无买点' if unified_only else '竞价无买点', payload, subject_prefix)
+    if unified_only and any(picks for _, picks in groups):
+        subject = '统一组合早盘指令 | ' + subject
     warning = _warning_text(payload) if _alert(payload) else None
     show_ice = payload.get('show_ice_gate', True)
     lines = [subject] + ([_ice_gate(payload)] if show_ice else [])
@@ -335,7 +339,9 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
     for strategy in strategies:
         cname = _display_name(strategy['name'])
         reason = strategy.get('reason') or '未知'
-        short_name = _display_name(strategy['name']).split('(')[0].split(' [')[0]
+        short_name = f"统一组合·{_short_name(strategy['name'])}" if unified_only else _display_name(strategy['name']).split('(')[0].split(' [')[0]
+        if unified_only:
+            cname = short_name
         cooled_pick = bool(unified.get('enabled') and unified.get('dt_cooled_today') and strategy['name'] == 'dt_s3_seat_follow')
         cool_label = _badge('冷却跳过', 'warn') if cooled_pick else ''
         status = strategy.get('status', '未知')
@@ -437,7 +443,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         keys = ('theme_pool', 'after_universe', 'after_buyable', 'selected', 'gem_count')
         labels = ('板块池', '主板/创业板非ST', '可买', '精选 Top5')
     funnel_text = ' → '.join(f'{label} {funnel.get(key, "未知")}' for label, key in zip(labels, keys)) + f" (创业板 {funnel.get('gem_count', '未知')}只)"
-    badge = {'WARM_SOLO': ('偏暖独秀·满仓', '#d93025'), 'COLD_SOLO': ('偏冷独秀·半仓', '#b45309'), 'CROWDED': ('混战打架·空仓', '#6b7280'), 'RED': ('偏冷防御·空仓', '#188038'), 'BEAR_ICE': ('冰点策略', '#2563eb'), 'AUCTION_ON': ('竞价策略', '#b45309'), 'UNIFIED_ACTIVE': ('统一组合运行', '#2563eb'), 'UNIFIED_IDLE': ('统一组合空仓', '#6b7280')}.get(regime['label'], (regime['label'], '#6b7280'))
+    badge = {'WARM_SOLO': ('偏暖独秀·满仓', '#d93025'), 'COLD_SOLO': ('偏冷独秀·半仓', '#b45309'), 'CROWDED': ('混战打架·空仓', '#6b7280'), 'RED': ('偏冷防御·空仓', '#188038'), 'BEAR_ICE': ('冰点策略', '#2563eb'), 'AUCTION_ON': ('竞价策略', '#b45309'), 'UNIFIED_ACTIVE': ('统一组合运行', '#2563eb'), 'UNIFIED_IDLE': ('统一组合空仓', '#6b7280'), 'DRAIN_EXIT': ('清仓退出·只卖不买', '#b45309'), 'UNIFIED_DRAIN': ('统一组合清仓·只卖不买', '#b45309')}.get(regime['label'], (regime['label'], '#6b7280'))
     gap, temp, top = metrics.get('gap'), metrics.get('temperature'), metrics.get('top100_avg_pct')
     top_cmp = '未知 vs -1.0%' if not isinstance(top, (int, float)) else f"{top:.2f}% {'>' if top > -1 else '≤'} -1.0%"
     explain = f"独秀差 {_comparison(gap, .60, 'pp')}；情绪温度 {_comparison(temp, 45, '°', 0)}；昨日 TOP100 {top_cmp}。"
@@ -602,7 +608,11 @@ def build_daily_summary_payload(trade_date, intraday_decisions=None, eod_marks=N
         pct = round(exposure * 100) if isinstance(exposure, (int, float)) else None
         label = regime.get('label', '未知')
         reasons = regime.get('reasons') or []
-        if label in ('UNIFIED_ACTIVE', 'UNIFIED_IDLE'):
+        if label == 'UNIFIED_DRAIN':
+            chain = '统一组合(清仓退出) → 只卖不买'
+        elif label == 'DRAIN_EXIT':
+            chain = '清仓退出(DRAIN) → 只卖不买'
+        elif label in ('UNIFIED_ACTIVE', 'UNIFIED_IDLE'):
             metrics = regime.get('metrics') or {}
             selection = rec.get('selection') or {}
             themes = '/'.join(str(t) for t in selection.get('themes') or [])

@@ -672,3 +672,114 @@ def test_unified_mail_copy_adapts_to_pillars_params_and_disabled_state():
     record = {'regime': {'label': 'UNIFIED_ACTIVE', 'metrics': {'morning_cap': .3}}, 'selection': {}}
     result = build_daily_summary_payload('2026-01-12', {UNIFIED_PORTFOLIO_NAME: record})
     assert '早盘≤30%' in result['strategies'][0]['derivation']
+
+
+def test_drain_mode_configuration_contract():
+    from engine_core.strategy_engine.engine import strategy_run_mode, is_strategy_enabled, is_strategy_email_enabled
+    for value in ('drain', {'mode': ' DRAIN '}, {'enabled': 'drain'}):
+        cfg = {DT: value}
+        assert strategy_run_mode(DT, cfg) == 'drain'
+        assert not is_strategy_enabled(DT, cfg)
+        assert not is_strategy_email_enabled(DT, cfg)
+        assert is_strategy_email_enabled(DT, cfg, allow_drain=True)
+
+
+@pytest.mark.parametrize('name,entry', [(DT, {'mode': 'drain'}), (UNIFIED_PORTFOLIO_NAME, {'enabled': 'drain'})])
+def test_drain_sells_overnight_and_settles_then_stops(tmp_path, monkeypatch, name, entry):
+    import json
+    from dataclasses import replace
+    from engine_core.sentiment_review.adapters.td_reader import TDReader
+
+    tick = _recorded_auction_ticks()[-1]
+    symbol = tick['symbol']
+    ledger = SingleAccountLedger(initial_cash=10000, cost_bps=0)
+    ledger.cash = 9000
+    ledger.positions = [Position(symbol, 100, 10, '2026-01-09', '1')]
+    config = {name: entry}
+    (tmp_path / 'strategies.json').write_text(json.dumps(config))
+    saved = {'last_trade_date': '2026-01-09', 'ledger': ledger.to_dict(), 'portfolio_state': {'position_pillars': {'1': DT}, 'last_dt_signal_date': '2026-01-09'}}
+    (tmp_path / (name + '.json')).write_text(json.dumps(saved))
+    quotes = {symbol: tick}
+    snapshot = snap(quotes, quotes, quotes)
+    calls = []
+    monkeypatch.setattr(cli, 'load_live_shadow_snapshot', lambda *a, **k: calls.append('snapshot') or snapshot)
+    monkeypatch.setattr(TDReader, 'read', lambda *a: [])
+    monkeypatch.setattr(cli, 'update_macro_regime_history', lambda *a, **k: None)
+    args = ['--trade-date', '2026-01-12', '--td-config', 'unused', '--shadow-dir', str(tmp_path)]
+    cli.main(['shadow-run', *args])
+    decision = json.loads((tmp_path / (name + '.jsonl')).read_text())
+    assert [t['side'] for t in decision['execution']['trades']] == ['SELL']
+    assert all(i['side'] == 'SELL' for i in decision['intents'])
+    if name == UNIFIED_PORTFOLIO_NAME:
+        assert json.loads((tmp_path / (name + '.json')).read_text())['portfolio_state']['last_dt_signal_date'] == '2026-01-09'
+    cli.main(['shadow-eod', *args])
+    assert json.loads((tmp_path / (name + '.eod.jsonl')).read_text())['nav'] > 0
+    summary = json.loads((tmp_path / 'daily_summary/2026-01-12.json').read_text())
+    assert '清仓退出' in summary['strategies'][0]['derivation']
+    calls.clear()
+    later = ['--trade-date', '2026-01-13', '--td-config', 'unused', '--shadow-dir', str(tmp_path)]
+    assert cli.main(['shadow-run', *later]) is None
+    assert cli.main(['shadow-eod', *later]) is None
+    assert not calls
+    assert not (tmp_path / 'daily_summary/2026-01-13.json').exists()
+
+
+def test_unified_drain_does_not_buy_on_signals():
+    tick = _recorded_auction_ticks()[-1]
+    symbol = tick['symbol']
+    ledger = SingleAccountLedger(initial_cash=10000, cost_bps=0)
+    ledger.positions = [Position(symbol, 100, 10, '2026-01-09', '1')]
+    quotes = {symbol: tick}
+    decision, state = run_unified_intraday(snap(quotes, quotes, quotes), {DT: signal([symbol]), C6: signal([symbol])}, ledger,
+        {'position_pillars': {'1': DT}, 'last_dt_signal_date': '2026-01-09'}, drain_only=True)
+    assert [t['side'] for t in decision['execution']['trades']] == ['SELL']
+    assert decision['regime']['metrics']['active_pillars'] == []
+    assert not decision['regime']['metrics']['dt_cooled']
+    assert state['last_dt_signal_date'] == '2026-01-09'
+
+
+def test_unified_only_mail_filters_pillars(monkeypatch, tmp_path):
+    from dataclasses import dataclass
+    from types import SimpleNamespace
+    tick = _recorded_auction_ticks()[-1]
+    payload = {'unified_only_mail': True, 'unified_preopen': {'enabled': True}, 'v1_enabled': False,
+               'strategies': [{'name': DT, 'unified_pillar': True, 'email_enabled': False, 'status': 'buy', 'picks': [{'symbol': tick['symbol']}]},
+                              {'name': B1, 'unified_pillar': False, 'email_enabled': False, 'picks': []}]}
+    monkeypatch.setattr(cli, 'load_live_auction_preopen_inputs', lambda *a: payload)
+    sent = []
+    @dataclass
+    class Receipt:
+        status: str = 'sent'
+    monkeypatch.setattr(cli, 'send_shadow_email', lambda message: sent.append(message) or Receipt())
+    _write_cli_config(tmp_path, set())
+    args = SimpleNamespace(td_config=None, shadow_dir=tmp_path, stock_static=None, email_to=RECIPIENT, subject_prefix=None)
+    assert cli._auction_preopen(args, '2026-01-12')['email_status'] == 'sent'
+    assert '统一组合早盘指令' in sent[0]['Subject']
+    body = sent[0].get_body(preferencelist=('html',)).get_content()
+    assert '统一组合仓控' in body and '统一组合·龙虎榜' in body and '双模绿灯' not in body
+
+
+@pytest.mark.parametrize('standalone,unified', [(False, False), (False, True), (True, False), (True, True)])
+def test_preopen_email_switch_matrix(tmp_path, monkeypatch, standalone, unified):
+    import json
+    from engine_core.strategy_engine import adapters, engine
+    from engine_core.sentiment_review.adapters import td_reader
+    from types import SimpleNamespace
+
+    cfg = {C6: {'enabled': True, 'email': standalone}, DT: {'enabled': True, 'email': standalone},
+           UNIFIED_PORTFOLIO_NAME: {'enabled': True, 'email': unified}}
+    (tmp_path / 'strategies.json').write_text(json.dumps(cfg))
+    tick = _recorded_auction_ticks()[-1]
+    calls = []
+    monkeypatch.setattr(td_reader, 'TDReader', lambda **kw: calls.append('TD') or SimpleNamespace())
+    monkeypatch.setattr(engine.RegimeHistoryStore, 'before', lambda *args: [{'trade_date': '2026-01-09', 'eod_temp': 30}])
+    monkeypatch.setattr(adapters, '_bars', lambda *args: {'2026-01-09': {}})
+    monkeypatch.setattr(adapters, '_ticks', lambda *args: {tick['symbol']: tick})
+    monkeypatch.setattr(adapters, '_live_names', lambda *args: ({}, 'fixture'))
+    monkeypatch.setattr(adapters, '_auction_candidates', lambda *args: [])
+    result = adapters.load_live_auction_preopen_inputs('2026-01-12', 'cfg', tmp_path)
+    assert bool(calls) == (standalone or unified)
+    assert result['unified_only_mail'] == (unified and not standalone)
+    assert result['email_strategy_count'] == (2 if standalone or unified else 0)
+    if unified and not standalone:
+        assert all(s['unified_pillar'] and not s['email_enabled'] for s in result['strategies'])
