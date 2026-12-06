@@ -14,6 +14,7 @@ test = ["pytest>=7.1"]
 live = ["redis>=5.0", "taospy>=2.7"]
 
 [tool.pytest.ini_options]
+markers = ["redteam: 5-gate pre-merge red-team acceptance checks"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-ra"
