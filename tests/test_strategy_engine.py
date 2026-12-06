@@ -363,7 +363,7 @@ def test_shadow_adapter_uses_prior_bars_and_membership_fallback(monkeypatch):
     assert ('daily_kline', '2025-10-14', '2026-01-11') in calls
     assert snap.source_metadata['membership'] == 'latest_fallback'
     assert snap.source_metadata['kaipan'] == 'daily_kline_v1_fallback'
-    assert snap.source_metadata['resonance_source'] == 'degraded_missing_limit_up'
+    assert snap.source_metadata['resonance_source'] == 'disabled'
     assert snap.candidates[0]['pos20_prev'] is None
     assert snap.regime_raw['yest_2p_avg_pct'] is None
 
