@@ -143,6 +143,15 @@ def _registry_source(cfg: Mapping[str, Any]):
     }
 
 
+def _dataset_refresh_days(cfg: Mapping[str, Any], dataset: str) -> int:
+    overrides = cfg.get("dataset_refresh_days")
+    value = (overrides[dataset] if isinstance(overrides, Mapping) and dataset in overrides
+             else cfg.get("weekly_days", 7))
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError("refresh period must be a positive integer")
+    return value
+
+
 def refresh_static_data(event, now: datetime, guardian_root: Path | None = None):
     """Run configured static dataset refreshes for one Guardian event."""
     args = dict(getattr(event, "args", None) or {})
@@ -182,7 +191,7 @@ def refresh_static_data(event, now: datetime, guardian_root: Path | None = None)
                 trigger_time=str(cfg.get("trigger_time", "08:50")),
                 last_available_at=_last_available(latest),
                 max_age_days=int(cfg.get("max_age_days", 8)),
-                weekly_days=int(cfg.get("weekly_days", 7)),
+                weekly_days=_dataset_refresh_days(cfg, dataset),
                 universe_symbols=(symbols if dataset == "stock_static" else new_universe_symbols),
                 snapshot_symbols=snapshot_symbols,
             )

@@ -106,6 +106,31 @@ def test_newer_real_stock_static_provisional_snapshot_advances_latest(tmp_path):
     assert report.passed, report.summary()
 
 
+def test_dataset_refresh_periods_and_validation():
+    from examples.static_data_refresh import _dataset_refresh_days
+
+    cfg = {"weekly_days": 7, "dataset_refresh_days": {"stock_static": 1}}
+    decisions = {}
+    for dataset in ("stock_static", "plate_members"):
+        decisions[dataset] = static_refresh_decision(
+            now=datetime(2026, 10, 29, 1, 0, tzinfo=timezone.utc),
+            trigger_time="08:50",
+            last_available_at=datetime(2026, 10, 28, 1, 0, tzinfo=timezone.utc),
+            max_age_days=8, weekly_days=_dataset_refresh_days(cfg, dataset),
+            universe_symbols=(), snapshot_symbols=(),
+        )
+    assert decisions["stock_static"]["age_days"] == 1
+    assert decisions["stock_static"]["refresh"]
+    assert not decisions["plate_members"]["refresh"]
+    assert _dataset_refresh_days({}, "stock_static") == 7
+    assert _dataset_refresh_days({"dataset_refresh_days": None}, "stock_static") == 7
+    for invalid in (0, True, False, -1, "1", 1.0, None):
+        with pytest.raises(ValueError):
+            _dataset_refresh_days({"dataset_refresh_days": {"stock_static": invalid}}, "stock_static")
+        with pytest.raises(ValueError):
+            _dataset_refresh_days({"weekly_days": invalid}, "plate_members")
+
+
 def test_static_refresh_policy_fake_clock_and_mutations():
     now = datetime(2026, 10, 29, 8, 55, tzinfo=timezone.utc)
     current = datetime(2026, 10, 20, 1, 0, tzinfo=timezone.utc)
