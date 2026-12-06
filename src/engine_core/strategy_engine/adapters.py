@@ -737,12 +737,16 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     preopen_specs = [s for s in specs if '0926' in getattr(_spec_meta(s, catalog), 'mail_slots', ())]
     email_specs = [s for s in preopen_specs if is_strategy_email_enabled(s.name, cfg, getattr(s, 'enabled', True))]
     unified_on, unified_cfg, active_pillars = resolve_unified_config(cfg, enabled_names)
-    if not preopen_specs or not email_specs:
+    unified_mail_on = unified_on and bool(active_pillars) and is_strategy_email_enabled(UNIFIED_PORTFOLIO_NAME, cfg, False)
+    unified_preopen_specs = [s for s in preopen_specs if s.name in active_pillars]
+    unified_only_mail = bool(not email_specs and unified_mail_on and unified_preopen_specs)
+    display_specs = email_specs if email_specs else (unified_preopen_specs if unified_only_mail else [])
+    if not preopen_specs or not display_specs:
         artifact = read_preopen_market_history_artifact(shadow_dir, trade_date)
         names = _read_names(stock_static_path)
         return {'trade_date': trade_date, 'artifact': artifact, **(artifact or {}), **_regulatory_names(artifact, names),
                 'prev_eod_temp': temp, 'prev_date': last.get('trade_date'), 'is_ice': isinstance(temp, (int, float)) and temp <= 25,
-                'strategies': [], 'total_picks': 0, 'active_strategy_count': len(preopen_specs), 'email_strategy_count': 0,
+                'strategies': [], 'unified_only_mail': False, 'total_picks': 0, 'active_strategy_count': len(preopen_specs), 'email_strategy_count': 0,
                 'show_ice_gate': False, 'unified_preopen': {'enabled': False}, 'v1_enabled': 'v1_h3_cont_2m' in enabled_names}
     needs = _collect_data_needs(preopen_specs, catalog)
     if not isinstance(temp, (int, float)) or isinstance(temp, bool) or not isfinite(temp):
@@ -795,7 +799,7 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
     for spec in preopen_specs:
         regime = spec.regime.detect(snapshot, [])
         if regime.target_exposure <= 0:
-            strategies.append({'name': spec.name, 'email_enabled': is_strategy_email_enabled(spec.name, cfg, getattr(spec, 'enabled', True)), 'regime': regime.label, 'status': 'skipped', 'reason': ','.join(regime.reasons) or regime.label, 'picks': []})
+            strategies.append({'name': spec.name, 'unified_pillar': spec.name in active_pillars, 'email_enabled': is_strategy_email_enabled(spec.name, cfg, getattr(spec, 'enabled', True)), 'regime': regime.label, 'status': 'skipped', 'reason': ','.join(regime.reasons) or regime.label, 'picks': []})
             continue
         selection = spec.selector.select(snapshot)
         picks = []
@@ -813,6 +817,7 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
         total_picks += len(picks)
         strategies.append({
             'name': spec.name,
+            'unified_pillar': spec.name in active_pillars,
             'email_enabled': is_strategy_email_enabled(spec.name, cfg, getattr(spec, 'enabled', True)),
             'regime': regime.label,
             'status': 'buy' if picks else 'empty',
@@ -832,8 +837,8 @@ def load_live_auction_preopen_inputs(trade_date, td_config, shadow_dir, stock_st
                            'morning_cap': unified_cfg.morning_cap, 'single_stock_cap': unified_cfg.single_stock_cap,
                            'b1_bear_green_cap': unified_cfg.b1_bear_green_cap, 'b1_bull_cap': unified_cfg.b1_bull_cap}
     return {
-        'active_strategy_count': len(preopen_specs), 'email_strategy_count': len(email_specs),
-        'show_ice_gate': any(getattr(_spec_meta(s, catalog), 'uses_ice_gate', False) for s in email_specs),
+        'active_strategy_count': len(preopen_specs), 'email_strategy_count': len(display_specs), 'unified_only_mail': unified_only_mail,
+        'show_ice_gate': any(getattr(_spec_meta(s, catalog), 'uses_ice_gate', False) for s in display_specs),
         'v1_enabled': 'v1_h3_cont_2m' in enabled_names,
         'unified_preopen': unified_preopen,
         **_regulatory_names(artifact, names),
@@ -996,9 +1001,22 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if not dates: raise ValueError('missing prior daily bars')
     prev = dates[-1]
     cutoff = trade_date+'T09:45:30+08:00'
-    from .engine import resolve_strategy_specs, spec_by_name
+    from .engine import resolve_strategy_specs, resolve_drain_strategy_specs, spec_by_name
     active_specs = resolve_strategy_specs(Path(shadow_dir) / 'strategies.json' if shadow_dir else None)
-    needs = _collect_data_needs(active_specs, spec_by_name())
+    config_path = Path(shadow_dir) / 'strategies.json' if shadow_dir else None
+    drain_specs = resolve_drain_strategy_specs(config_path, shadow_dir, trade_date)
+    catalog = spec_by_name()
+    unified_specs = ()
+    if shadow_dir:
+        from .engine import strategy_run_mode, load_strategies_config, _saved_state
+        from .unified_portfolio import UNIFIED_PORTFOLIO_NAME
+        if strategy_run_mode(UNIFIED_PORTFOLIO_NAME, load_strategies_config(config_path)) == 'drain':
+            saved = _saved_state(shadow_dir, UNIFIED_PORTFOLIO_NAME)
+            origins = (saved.get('portfolio_state') or {}).get('position_pillars') or {}
+            positions = (saved.get('ledger') or {}).get('positions') or []
+            unified_specs = tuple(catalog[origins[p['batch_id']]] for p in positions
+                                  if origins.get(p.get('batch_id')) in catalog)
+    needs = _collect_data_needs((*active_specs, *drain_specs, *unified_specs), catalog)
     member_snapshot, fallback = {'rows': []}, False
     if 'plate_members' in needs:
         member_snapshot = reader.read_members(cutoff, False)
