@@ -68,6 +68,8 @@ class StrategySpec:
     uses_sector_funnel: bool = False
     strict_buy_quotes: bool = False
     strict_execution_fallback: bool = False
+    portfolio_sleeve: str = 'intraday'
+    supports_dt_cooldown: bool = False
 
 
 class StrategyEngine:
@@ -109,21 +111,21 @@ class StrategyEngine:
 
 def all_strategy_specs():
     old = MainThemeNormalizedAccelSelector()
-    specs = (StrategySpec('b1_low_pos20', MacroB1Regime(), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='macro'),
+    specs = (StrategySpec('b1_low_pos20', MacroB1Regime(), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='macro', enabled=False),
             StrategySpec('solo_vol3x_lift35', PrevWeatherSoloRegime(), SoloVol3xLift35Selector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_093505', sell_quotes_attr='quotes_094500', buy_before_sell=False, sell_on_new_signal=True, enabled=False),
             StrategySpec('b1_dual_green', MacroB1Regime(True, .30), LowPos20SectorSelector(prefer_up45_in_bear=True), SyncSwitchPortfolioPolicy()),
             StrategySpec('baseline_low_pos20', AlwaysOnBaselineRegime(), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='baseline', enabled=False),
-            StrategySpec('r2_b1_ice25_s6', MacroB1Regime(allow_bear_ice=True), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='macro'),
+            StrategySpec('r2_b1_ice25_s6', MacroB1Regime(allow_bear_ice=True), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='macro', enabled=False),
             StrategySpec('c6_300_ice_pos20_top5', BearIceRegime(), ChiNextIceBigDropSelector(), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093005', buy_before_sell=True),
-            StrategySpec('c6_ice_low_vol_45', BearIceRegime(), ExtremeIceLowVol45Selector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_094500', sell_quotes_attr='quotes_094500'),
+            StrategySpec('c6_ice_low_vol_45', BearIceRegime(), ExtremeIceLowVol45Selector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_094500', sell_quotes_attr='quotes_094500', enabled=False),
             StrategySpec('theme_peer_relay_0925', AuctionAlwaysOnRegime(), ThemePeerRelay0925Selector(), SyncSwitchPortfolioPolicy(False), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_094500', buy_before_sell=True, enabled=False),
             StrategySpec('theme_funnel_1b2b_0925', AuctionAlwaysOnRegime(), ThemeFunnel1B2B0925Selector(), SyncSwitchPortfolioPolicy(True), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_094500', buy_before_sell=True, enabled=False),
-            StrategySpec('dt_s3_seat_follow', AuctionAlwaysOnRegime(.5, .5), DragonTigerSeatSelector(), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_094500', buy_before_sell=True, enabled=False),
-            StrategySpec('v1_h3_cont_2m', AuctionAlwaysOnRegime(), HighPosAuctionContSelector(), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093205', sell_quotes_attr='quotes_093130'),
+            StrategySpec('dt_s3_seat_follow', AuctionAlwaysOnRegime(.5, .5), DragonTigerSeatSelector(), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_094500', buy_before_sell=True),
+            StrategySpec('v1_h3_cont_2m', AuctionAlwaysOnRegime(), HighPosAuctionContSelector(), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093205', sell_quotes_attr='quotes_093130', enabled=False),
             StrategySpec('sym_3b_res_auc_pos', AuctionAlwaysOnRegime(), SymbioticResonanceSelector(True), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_093130', buy_before_sell=True, enabled=False),
             StrategySpec('sym_succ_auc_pos', AuctionAlwaysOnRegime(), ThemeSuccessionResonanceSelector(), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_093130', buy_before_sell=True, enabled=False),
             StrategySpec('sym_vol_clean_res', AuctionAlwaysOnRegime(), SymbioticResonanceSelector(), SyncSwitchPortfolioPolicy(), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_094500', buy_before_sell=True, enabled=False),
-            StrategySpec('solo_shd_break_pos', AuctionAlwaysOnRegime(), SoloUpperShadowBreakoutSelector(), SyncSwitchPortfolioPolicy(True), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_093130', buy_before_sell=True, enabled=True),
+            StrategySpec('solo_shd_break_pos', AuctionAlwaysOnRegime(), SoloUpperShadowBreakoutSelector(), SyncSwitchPortfolioPolicy(True), category='auction', buy_quotes_attr='quotes_093005', sell_quotes_attr='quotes_093130', buy_before_sell=True, enabled=False),
             StrategySpec('main_a_p2', WeatherSoloRegime(), old, SyncSwitchPortfolioPolicy(), enabled=False),
             StrategySpec('main_a_p2_lu_hold', WeatherSoloRegime(), old, SyncSwitchPortfolioPolicy(True), enabled=False))
     return tuple(replace(spec, **_metadata(spec.name)) for spec in specs)
@@ -135,8 +137,9 @@ def default_strategy_specs():
 
 def resolve_strategy_specs(config_path=None):
     cfg = load_strategies_config(config_path)
+    has_config = bool(config_path and Path(config_path).exists())
     return tuple(spec for spec in all_strategy_specs()
-                 if is_strategy_enabled(spec.name, cfg, spec.enabled))
+                 if is_strategy_enabled(spec.name, cfg, False if has_config else spec.enabled))
 
 # Describes the existing adapter and mail paths for later integration.
 _NAMES = {
@@ -179,6 +182,8 @@ def _metadata(name):
     if name in _THEME | {'dt_s3_seat_follow', 'sym_vol_clean_res', 'c6_ice_low_vol_45'}: needs.add('t4500')
     display, short = _NAMES[name]
     return dict(display_name=display, short_name=short,
+                portfolio_sleeve='morning' if name in _PREOPEN or name in {'v1_h3_cont_2m', 'solo_vol3x_lift35'} else 'intraday',
+                supports_dt_cooldown=name == 'dt_s3_seat_follow',
                 mail_slots=(('0926', '0946', '1810') if name in _PREOPEN else ('0932', '0946', '1810') if name == 'v1_h3_cont_2m' else ('0946', '1810')),
                 sell_time_label='09:31:30' if name in {'v1_h3_cont_2m', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'solo_shd_break_pos'} else '09:45',
                 data_needs=frozenset(needs), uses_ice_gate=name in _ICE, uses_sector_funnel=name in _SECTOR,
@@ -222,7 +227,8 @@ def resolve_unified_config(cfg=None, enabled_names=None):
     pillars = entry.get('pillars', (C6, DT, B1))
     if not isinstance(pillars, (list, tuple)):
         raise ValueError('pillars must be a list of strategy names')
-    pillars = tuple(dict.fromkeys(p for p in pillars if isinstance(p, str) and p in (C6, DT, B1)))
+    valid_names = set(spec_by_name())
+    pillars = tuple(dict.fromkeys(p for p in pillars if isinstance(p, str) and p in valid_names))
     active = tuple(p for p in pillars if enabled_names is None or p in enabled_names)
     params = entry.get('params', {})
     if not isinstance(params, dict):
