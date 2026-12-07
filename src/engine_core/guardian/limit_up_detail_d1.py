@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
-from engine_core.data_pipeline.limit_up_detail import build_limit_up_detail_rows
+from engine_core.data_pipeline.limit_up_detail import LimitUpDetailInputError, _date_echo, build_limit_up_detail_rows
 from engine_core.data_pipeline.limit_up_detail_td import DATA_COLUMNS, TaosLimitUpDetailStore
 from engine_core.data_pipeline.trade_calendar import TradeCalendarStore
 
@@ -79,10 +79,12 @@ def fetch_raw_day(trade_date: str, client: Any | None = None, *, reason_budget_s
             if level > 1:
                 break
             raise LimitUpDetailUnavailable("kaipan_getHisBans_info_missing")
-        pool_responses.append(response)
         if _pool_row_count(response) == 0:
-            break
-    if not pool_responses or not any(_pool_row_count(response) for response in pool_responses):
+            if any(day != trade_date for day in _date_echo(response)):
+                raise LimitUpDetailInputError("kaipan_pool_date_echo_mismatch")
+            continue
+        pool_responses.append(response)
+    if not pool_responses:
         raise LimitUpDetailUnavailable("kaipan_getHisBans_no_rows")
 
     # Build once to validate the request-date echo and obtain the exact, de-duplicated symbol set before reasons.
@@ -302,6 +304,7 @@ def run(request: Mapping[str, Any], root: str | Path, *, dry_run: bool = False) 
         result = run_limit_up_detail_gapfill(
             trade_date, database=str(args.get("database") or os.environ.get("CORE_TD_DATABASE") or DEFAULT_DATABASE),
             depth=int(args.get("backfill_depth", DEFAULT_DEPTH)), root=root,
+            force_dates=tuple(str(d) for d in (args.get("force_dates") or ())),
             publish_redis=not dry_run,
             reason_budget_seconds=float(args.get("reason_budget_seconds", 180.0)),
         )

@@ -1,6 +1,11 @@
 {
  "_doc": "Error code registry (C681, design/33). retryable: may be tried again later; exit: the process exit code a command reports for it (30 data not there yet, 75 source unavailable, 40 final, 64 configuration, 20 satisfied). 'pending' lists codes already in use as string literals that have not been classified yet; each needs a decision before the expiry.",
  "codes": {
+  "RETRYABLE_FAILURE": {
+   "retryable": true,
+   "exit": 75,
+   "meaning": "a transient failure requires the event to be retried"
+  },
   "BAOSTOCK_RANGE_FAILED": {
    "retryable": true,
    "exit": 75,

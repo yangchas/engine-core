@@ -56,6 +56,30 @@ def _premarket_prep_lock(request):
         lock.release()
 
 
+@contextlib.contextmanager
+def _static_data_refresh_lock():
+    from engine_core.data_pipeline.ops import FileLock
+    root = Path(os.environ.get("CORE_DATA_ROOT", "~/core-data")).expanduser()
+    lock = FileLock(root / ".locks" / "static-data-refresh.lock")
+    try:
+        lock.acquire()
+    except RuntimeError:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        lock.release()
+
+
+def _is_static_data_refresh_request(request, base, event_id):
+    args = request.get("args")
+    if not isinstance(args, dict) or not args:
+        args = getattr(base, "args", None)
+    return (isinstance(args, dict) and isinstance(args.get("static_data_refresh"), dict)
+            or event_id == "static_data_refresh_0850")
+
+
 # Scheduled jobs that borrow the boot_data_health handler name (so the Go binary's handler list need not change) are
 # told apart by ONE args field. Interim (design 25 P4 removes the borrowing); tests tie every route to a scheduled event.
 BORROWED_JOBS = (("checks", "engine_core.guardian.preopen_check", "run"),
@@ -291,6 +315,12 @@ def _run(request):
     base, _event_id = _event_from_request(request)
     if str(request.get("handler") or (base.handler if base else "")) != "premarket_data":
         return _run_event(request)
+    if _is_static_data_refresh_request(request, base, _event_id):
+        with _static_data_refresh_lock() as holder:
+            if not holder:
+                return 75, {"contract": 1, "status": "failed", "error_code": "RETRYABLE_FAILURE",
+                            "retryable": True, "artifacts": [], "detail": "static_data_refresh_already_running"}
+            return _run_event(request)
     with _premarket_prep_lock(request) as holder:
         if not holder:
             return 0, {"contract": 1, "status": "ok", "error_code": "", "retryable": False, "artifacts": [],

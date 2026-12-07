@@ -2815,5 +2815,35 @@
   ],
   "selection": "unchanged 300553 quote and published seal row",
   "row_count": 2
-}
+},
+ "kaipan_pool_2026-12-03_L5_2317.json": {
+  "source": "kaipan_pool",
+  "trade_date": "2026-12-03",
+  "fetched_at": "2026-12-07T23:17:32+08:00",
+  "bytes": 422,
+  "sha256": "6833c88ed96a1dd669b567d006c78e63d2db4d7801dcd13309335854aa1276d1",
+  "kind": "raw_upstream_response",
+  "command": "examples/capture_real_fixture.py kaipan_pool --date 2026-12-03 --level 5",
+  "call": "getHisBans",
+  "params": {
+   "date": "2026-12-03",
+   "ban": "5",
+   "size": "2000"
+  }
+ },
+ "kaipan_pool_2026-12-03_L1_2318.json": {
+  "source": "kaipan_pool",
+  "trade_date": "2026-12-03",
+  "fetched_at": "2026-12-07T23:18:13+08:00",
+  "bytes": 23183,
+  "sha256": "02c5bebe9b6f64c1d5f8e0aed243bb787ee3584b427a1c89331b14b79e1c0ac9",
+  "kind": "raw_upstream_response",
+  "command": "examples/capture_real_fixture.py kaipan_pool --date 2026-12-03 --level 1",
+  "call": "getHisBans",
+  "params": {
+   "date": "2026-12-03",
+   "ban": "1",
+   "size": "2000"
+  }
+ }
 }
