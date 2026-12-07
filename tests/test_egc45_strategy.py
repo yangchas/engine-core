@@ -23,6 +23,36 @@ from engine_core.strategy_engine.mailer import (build_intraday_shadow_email,
 
 NAME = 'egc45_expectation_gap'
 
+def test_egc45_source_failure_degrades(monkeypatch):
+    from engine_core.strategy_engine import adapters
+    def fail(*args, **kwargs):
+        raise RuntimeError('source unavailable')
+    monkeypatch.setattr(adapters, '_load_hot_plate_frames', fail, raising=False)
+    candidates, meta = adapters._build_egc45_inputs(None, '2026-11-27', {}, [], {}, {}, None)
+    assert candidates == ()
+    assert meta == {'status': 'DEGRADED:RuntimeError', 'detail': 'source unavailable'}
+
+def test_egc45_chip_failure_degrades(monkeypatch):
+    from engine_core.strategy_engine import adapters
+    monkeypatch.setattr(adapters, '_load_hot_plate_frames', lambda *args: [])
+    monkeypatch.setattr(adapters, '_select_hot_plate_frame', lambda *args: {})
+    monkeypatch.setattr(adapters, '_ticks', lambda *args: {})
+    class Reader:
+        def read(self, dataset, start, end):
+            assert dataset == 'chip'
+            raise RuntimeError('chip unavailable')
+    candidates, meta = adapters._build_egc45_inputs(Reader(), '2026-11-27', {}, ['2026-11-26'], {}, {}, None)
+    assert candidates == ()
+    assert meta == {'status': 'DEGRADED:RuntimeError', 'detail': 'chip unavailable'}
+
+
+def test_t4545_missing_is_retryable_only_when_needed():
+    from engine_core.strategy_engine.adapters import _ensure_live_0945_ready
+
+    _ensure_live_0945_ready('2026-11-27', {}, None, set(), t4545=None)
+    with pytest.raises(RuntimeError, match='intraday_0945_ticks_not_ready: 2026-11-27 t4545_count=0 t45_count=0'):
+        _ensure_live_0945_ready('2026-11-27', {}, None, {'t4545'}, t4545=None)
+
 
 def make_snapshot(count=1, *, day='2026-11-27', prior='2026-11-26', status='READY', div=2.0, alert=False):
     candidates = tuple({'symbol': f'300{i:03d}', 'name': f'股票{i}', 'amt_45_wan': 10000 - i,
@@ -130,3 +160,67 @@ def test_selector_limit_order_and_half_summary():
     result['selection']['themes'] = ()
     payload = build_daily_summary_payload(snap.trade_date, {NAME: result})
     assert '预期差双模(减半) → 预期差候选' in payload['strategies'][0]['derivation']
+
+@pytest.mark.live
+def test_hot_plate_required_slots_do_not_query_td(monkeypatch):
+    import taos
+    from engine_core.strategy_engine import adapters
+    from engine_core.sentiment_review.adapters.td_reader import TDReader
+
+    def unexpected(*args, **kwargs):
+        pytest.fail('covered Redis slots must not query TD')
+    monkeypatch.setattr(taos, 'connect', unexpected)
+    reader = TDReader(config='/home/exedev/validation/operator-runs/taos-cfg')
+    frames = adapters._load_hot_plate_frames(reader, '2026-12-07', ('t28', 't45'))
+    assert adapters._select_hot_plate_frame(frames, '2026-12-07', 't28')
+    assert adapters._select_hot_plate_frame(frames, '2026-12-07', 't45')
+
+@pytest.mark.live
+def test_real_star_contributes_capacity_but_is_not_a_candidate(monkeypatch):
+    import sys
+    from engine_core.strategy_engine import adapters
+
+    original = adapters._compute_egc45_inputs
+    capacities = []
+    def observe(*args):
+        def run(call_args):
+            def trace(frame, event, arg):
+                if frame.f_code is original.__code__ and event == 'return':
+                    capacities.append(dict(frame.f_locals['capacity']))
+                return trace
+            sys.settrace(trace)
+            try:
+                return original(*call_args)
+            finally:
+                sys.settrace(None)
+        result = run(args)
+        members = dict(args[4], rows=[r for r in args[4]['rows'] if not str(r.get('symbol', '')).startswith('688')])
+        run((*args[:4], members, *args[5:]))
+        return result
+    monkeypatch.setattr(adapters, '_compute_egc45_inputs', observe)
+    snap = adapters.load_live_shadow_snapshot('2026-11-27', '/home/exedev/validation/operator-runs/taos-cfg',
+        shadow_dir='/home/exedev/core-data/shadow_strategies', extra_needs=('plate_members', 't4500', 'egc45', 't4545'))
+    assert snap.egc45_meta['status'] == 'READY'
+    assert any(values[0] > capacities[1].get(code, [0, 0])[0] or values[1] > capacities[1].get(code, [0, 0])[1] + 1e-8
+               for code, values in capacities[0].items())
+    assert snap.egc45_candidates
+    assert all(c['symbol'].startswith(('00', '60', '30')) for c in snap.egc45_candidates)
+
+
+@pytest.mark.live
+def test_disabled_egc45_does_not_load_plates_or_chip(monkeypatch):
+    from engine_core.strategy_engine import adapters, engine
+    from engine_core.sentiment_review.adapters.td_reader import TDReader
+
+    monkeypatch.setattr(engine, 'resolve_strategy_specs', lambda _: ())
+    monkeypatch.setattr(engine, 'resolve_drain_strategy_specs', lambda *args: ())
+    def unexpected(*args, **kwargs):
+        pytest.fail('disabled egc45 must not load hot plates')
+    monkeypatch.setattr(adapters, '_load_hot_plate_frames', unexpected)
+    read = TDReader.read
+    def checked_read(self, dataset, *args, **kwargs):
+        assert dataset != 'chip'
+        return read(self, dataset, *args, **kwargs)
+    monkeypatch.setattr(TDReader, 'read', checked_read)
+    snap = adapters.load_live_shadow_snapshot('2026-12-07', '/home/exedev/validation/operator-runs/taos-cfg')
+    assert snap.source_metadata['egc45_status'] == 'DISABLED'
