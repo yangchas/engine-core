@@ -966,7 +966,7 @@
           "{date}",
           "--execute"
         ],
-        "timeout_seconds": 300
+        "timeout_seconds": 900
       },
       "redis_ttl_seconds": 345600,
       "storage": [

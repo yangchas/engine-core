@@ -5,6 +5,17 @@ import pytest
 pytestmark = pytest.mark.redteam
 
 
+def test_v1_open_disabled_status_is_ok(monkeypatch):
+    from types import SimpleNamespace
+    from engine_core.strategy_engine import cli
+    monkeypatch.setattr(cli, 'load_live_v1_open_inputs', lambda *args: {
+        'status': 'ready', 'v1_enabled': False, 'email_enabled': False})
+    args = SimpleNamespace(td_config=None, shadow_dir=None, stock_static=None)
+    result = cli._v1_open(args, '2026-12-04')
+    assert result['status'] == 'ok'
+    assert result['email_status'] == 'skipped'
+
+
 def test_gate_runner_exists_and_is_executable():
     runner = Path(__file__).resolve().parents[1] / 'scripts' / 'redteam_gate.py'
     assert runner.is_file() and runner.stat().st_mode & 0o111

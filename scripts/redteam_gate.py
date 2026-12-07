@@ -3,11 +3,19 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def duration_seconds(value):
+    match = re.fullmatch(r'(\d+(?:\.\d+)?)(ms|s|m|h)', value)
+    if not match:
+        raise ValueError(f'unsupported duration: {value}')
+    return float(match.group(1)) * {'ms': .001, 's': 1, 'm': 60, 'h': 3600}[match.group(2)]
 
 
 def check_live():
@@ -24,6 +32,16 @@ def check_live():
     if 'engine_core-live' in raw or 'trade_date=2026-10-29' in raw:
         raise ValueError('retired repository or hard-coded trade date in guardian configuration')
     cfg = json.loads(raw)
+    hot, = [e for e in cfg['events'] if e.get('id') == 'kaipan_hot_092520']
+    if min(duration_seconds(hot['timeout']), duration_seconds(hot['ladder'][0]['timeout'])) < 20:
+        raise ValueError('kaipan hot timeout below 20 seconds')
+    limit, = [e for e in cfg['events'] if e.get('id') == 'limit_up_detail_d1']
+    if max(limit['args']['backfill_depth'], limit['ladder'][0]['args']['backfill_depth']) > 5:
+        raise ValueError('limit up detail backfill exceeds 5')
+    registry = json.loads((ROOT / 'src/engine_core/guardian/datasets.registry.json').read_text(encoding='utf-8'))
+    plate, = [e for e in registry['items'] if e.get('id') == 'plate_members']
+    if plate['fetch_job']['timeout_seconds'] < 900:
+        raise ValueError('plate members timeout below 900 seconds')
     handlers = cfg['handlers']
     if not handlers:
         raise ValueError('no guardian handlers')
