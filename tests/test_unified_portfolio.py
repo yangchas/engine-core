@@ -158,7 +158,8 @@ def test_separate_sell_quotes_and_locked_batch():
     ledger = SingleAccountLedger(initial_cash=1000, cost_bps=0)
     ledger.cash = 0
     ledger.positions = [Position('same', 20, 10, '2026-01-09', '1'), Position('same', 20, 10, '2026-01-09', '2')]
-    result, state = run_unified_intraday(snap({'same': quote()}, q4500={}), {}, ledger, {'position_pillars': {'1': DT, '2': C6}})
+    tick = _recorded_auction_ticks()[-1]
+    result, state = run_unified_intraday(snap({'same': quote()}, q4500={tick['symbol']: tick}), {}, ledger, {'position_pillars': {'1': DT, '2': C6}})
     assert result['execution']['sell_lockups'] == 1
     assert [(t['side'], t['batch_id']) for t in result['execution']['trades']] == [('SELL', '2')]
     assert state['position_pillars'] == {'1': DT}
@@ -499,7 +500,7 @@ def test_live_shadow_three_pillars_skip_retired_queries(tmp_path, monkeypatch):
     monkeypatch.setattr(adapters, '_live_names', lambda *args: ({}, 'fixture'))
     def read_ticks(reader, date, cutoff):
         calls.append((date, cutoff))
-        return {str(row['symbol']): row for row in ticks}
+        return {str(row['symbol']): {k: v for k, v in row.items() if k != 'ts'} for row in ticks}
     def read_after(reader, date, cutoff, lower):
         calls.append((date, cutoff))
         return {str(row['symbol']): row for row in ticks}

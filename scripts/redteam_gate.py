@@ -40,8 +40,15 @@ def check_live():
                 if arg.startswith('/') and not Path(arg).exists():
                     raise ValueError(f'handler {name}: {key} absolute path missing')
     event, = [e for e in cfg['events'] if e.get('id') == 'static_data_refresh_0850']
-    if event['args']['static_data_refresh']['dataset_refresh_days']['stock_static'] != 1:
+    if (event['args']['static_data_refresh']['dataset_refresh_days']['stock_static'] != 1
+            or event['ladder'][0]['args']['static_data_refresh']['dataset_refresh_days']['stock_static'] != 1):
         raise ValueError('stock_static refresh period is not 1')
+    premarket, = [e for e in cfg['events'] if e.get('id') == 'premarket_slice_0850']
+    if event['trigger']['start'] == premarket['trigger']['start']:
+        raise ValueError('static refresh collides with premarket slice')
+    shadow, = [e for e in cfg['events'] if e.get('id') == 'shadow_strategy_0946']
+    if shadow['trigger']['start'] < '09:48:00' or shadow['retry']['max_attempts'] < 6:
+        raise ValueError('shadow strategy starts too early or has insufficient retries')
     config = root / 'shadow_strategies/strategies.json'
     if not config.is_file():
         raise ValueError('production strategies.json missing')

@@ -29,6 +29,30 @@ from test_unified_portfolio import (snap, _recorded_auction_ticks,
     test_unified_only_mail_filters_pillars)
 
 
+def test_gate1_stale_ticks_raise_retryable():
+    tick = _recorded_auction_ticks()[-1]
+    with pytest.raises(RuntimeError, match='intraday_0945_ticks_not_ready'):
+        adapters._ensure_live_0945_ready('2026-11-16', {tick['symbol']: tick}, {}, {'t4500'})
+
+
+@pytest.mark.parametrize('unified', [False, True])
+def test_gate1_empty_sell_quotes_dict_falls_back_to_0945_without_lockup(unified):
+    from engine_core.strategy_engine.engine import StrategyEngine
+    tick = _recorded_auction_ticks()[-1]
+    symbol = tick['symbol']
+    ledger = SingleAccountLedger(initial_cash=10000, cost_bps=0)
+    ledger.positions = [Position(symbol, 100, 10, '2026-01-09', '1')]
+    snapshot = snap({symbol: tick}, q4500={})
+    if unified:
+        decision, _ = run_unified_intraday(snapshot, {}, ledger,
+            {'position_pillars': {'1': DT}}, UnifiedPortfolioConfig(pillars=(C6, B1, DT)))
+    else:
+        spec = next(s for s in all_strategy_specs() if s.name == DT)
+        decision = StrategyEngine(spec, ledger).run_intraday(snapshot, drain_only=True)
+    assert decision['execution']['sell_lockups'] == 0
+    assert [t['side'] for t in decision['execution']['trades']] == ['SELL']
+
+
 @pytest.mark.parametrize('pillar', [DT, 'theme_peer_relay_0925'])
 def test_gate1_disable_dt_and_fourth_pillar_sell_overnight_without_lockup(pillar):
     tick = _recorded_auction_ticks()[-1]
