@@ -649,6 +649,16 @@ def _ticks_after(reader, day, cut, lower):
     return {s: r for s, r in rows.items() if str(r.get('ts'))[11:] > lower}
 
 
+def _ensure_live_0945_ready(trade_date, t45, t4500, needs):
+    import re
+    times = [stamp for row in t45.values()
+             if re.fullmatch(r'\d{2}:\d{2}:\d{2}', stamp := str(row.get('ts') or '')[11:19])]
+    if times and max(times) < '09:45:00':
+        raise RuntimeError(f'intraday_0945_ticks_not_ready: {trade_date} max_t45_ts={max(times)}')
+    if 't4500' in needs and (not t4500 or (len(t45) >= 1000 and len(t4500) < 500)):
+        raise RuntimeError(f'intraday_0945_ticks_not_ready: {trade_date} t4500_count={len(t4500 or {})} t45_count={len(t45)}')
+
+
 def load_live_c6_preopen_inputs(trade_date, td_config, shadow_dir, stock_static_path=None):
     from datetime import date, timedelta
     from decimal import Decimal
@@ -1040,6 +1050,8 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     streaks = cohorts.get('official_streaks')
     t25, t45 = _ticks(reader, trade_date, AUCTION_TICK_CUTOFF), _ticks(reader, trade_date, '09:45:30')
     if not t25 or not t45: raise ValueError('missing intraday ticks')
+    t4500 = _ticks_after(reader, trade_date, T4500_TICK_CUTOFF, '09:43:59') if 't4500' in needs else None
+    _ensure_live_0945_ready(trade_date, t45, t4500, needs)
     t3005 = _ticks_after(reader, trade_date, '09:30:05', '09:25:00') if 't3005' in needs else {}
     t3130 = _ticks_after(reader, trade_date, '09:31:30', '09:30:00') if 't3130' in needs else {}
     t32 = _ticks_after(reader, trade_date, '09:32:00', '09:30:00') if 't32' in needs else {}
@@ -1091,7 +1103,6 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if artifact and artifact.get('prev_date') != prev:
         artifact = None
     raw['preopen_market_history'] = artifact
-    t4500 = _ticks_after(reader, trade_date, T4500_TICK_CUTOFF, '09:43:59') if 't4500' in needs else None
     t3505, solo = {}, []
     if 'solo_vol3x' in needs:
         t3505 = _ticks_after(reader, trade_date, '09:35:05', '09:35:00')

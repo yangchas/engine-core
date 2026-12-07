@@ -105,7 +105,7 @@ def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=Unifi
         origin = origins.get(pos.batch_id)
         sell_attr = metadata(origin)[3]
         raw_q = getattr(snapshot, sell_attr, None)
-        quotes = snapshot.quotes_0945 if sell_attr == 'quotes_0945' or raw_q is None or (origin not in config.pillars and not raw_q) else raw_q
+        quotes = snapshot.quotes_0945 if sell_attr == 'quotes_0945' or not raw_q else raw_q
         quote = quotes.get(pos.symbol, {})
         px = _price(quote, 'bp')
         intents.append(asdict(OrderIntent('SELL', pos.symbol, reason='T1_SYNC_EXIT')))

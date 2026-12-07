@@ -86,7 +86,7 @@ class StrategyEngine:
         else:
             buy_quotes = buy_quotes or snapshot.quotes_0945
         sell_quotes = getattr(snapshot, self.spec.sell_quotes_attr)
-        if sell_quotes is None: sell_quotes = {} if self.spec.strict_buy_quotes else snapshot.quotes_0945
+        if not sell_quotes: sell_quotes = {} if self.spec.strict_buy_quotes else snapshot.quotes_0945
         buy_before_sell = self.spec.buy_before_sell
         if not drain_only and self.spec.sell_on_new_signal and regime.target_exposure > 0 and selection.picks:
             sell_quotes = buy_quotes
