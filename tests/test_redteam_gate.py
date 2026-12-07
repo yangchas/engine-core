@@ -160,6 +160,30 @@ def test_gate5_guardian_handler_and_daily_stock_static_contract(capsys):
     assert static_data_refresh._dataset_refresh_days(config, 'plate_members') == 7
 
 
+def test_gate5_static_refresh_lock_isolation(tmp_path, monkeypatch):
+    import guardian_handler
+    from engine_core.data_pipeline.ops import FileLock
+    monkeypatch.setenv('CORE_DATA_ROOT', str(tmp_path))
+    monkeypatch.setenv('GUARDIAN_DRY_RUN', '1')
+    calls = []
+    monkeypatch.setattr(guardian_handler, '_run_event', lambda request: calls.append(request['event']) or (0, {'status': 'ok'}))
+    static = {'event': 'static_data_refresh_0850', 'handler': 'premarket_data'}
+    prep = {'event': 'startup_0900', 'handler': 'premarket_data'}
+    for name, request, expected in (('premarket-prep.lock', static, 0),
+                                    ('static-data-refresh.lock', prep, 0),
+                                    ('static-data-refresh.lock', static, 75)):
+        lock = FileLock(tmp_path / '.locks' / name)
+        lock.acquire()
+        try:
+            code, payload = guardian_handler._run(request)
+        finally:
+            lock.release()
+        assert code == expected
+        if expected:
+            assert payload['status'] == 'failed' and payload['retryable'] is True
+    assert calls == ['static_data_refresh_0850', 'startup_0900']
+
+
 def test_gate3_all_off_skips_td_and_mail_at_both_times(tmp_path, monkeypatch):
     from engine_core.sentiment_review.adapters.td_reader import TDReader
     (tmp_path / 'strategies.json').write_text('{}')

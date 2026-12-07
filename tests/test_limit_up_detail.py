@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import pytest
 
 from engine_core.data_pipeline.limit_up_detail import _reason_for_day, build_limit_up_detail_rows
 from engine_core.data_pipeline.limit_up_detail_td import _meta_ts
@@ -84,3 +85,53 @@ def test_reason_budget_zero_preserves_real_pool(monkeypatch):
     assert len(result["rows"]) > 1
     assert result["reason_budget_skipped"] == len(result["rows"])
     assert result["reason_error_count"] == 0
+
+
+@pytest.mark.parametrize("empty_info", [[], [[], "2026-12-03"]])
+def test_fetch_raw_day_continues_across_empty_level(empty_info):
+    from engine_core.guardian.limit_up_detail_d1 import fetch_raw_day
+    pool, _ = _capture("kaipan_pool_2026-12-03_L5_2317.json")
+    low_pool, _ = _capture("kaipan_pool_2026-12-03_L1_2318.json")
+    class Client:
+        def __init__(self):
+            self.levels = []
+        def get_his_bans(self, day, level):
+            self.levels.append(level)
+            return {"errcode": "0", "info": empty_info} if level == 4 else (
+                {"errcode": "1020"} if level == 6 else pool if level == 5 else low_pool)
+    client = Client()
+    result = fetch_raw_day("2026-12-03", client, reason_budget_seconds=0.0)
+    assert client.levels == list(range(1, 7))
+    assert result["pool_response_count"] == 4
+    assert any(row["symbol"] == "000158" and row["lb_days"] == 6 for row in result["rows"])
+
+
+def test_empty_level_wrong_date_is_rejected():
+    from engine_core.data_pipeline.limit_up_detail import LimitUpDetailInputError
+    from engine_core.guardian.limit_up_detail_d1 import fetch_raw_day
+    pool, _ = _capture("kaipan_pool_2026-12-03_L5_2317.json")
+    class Client:
+        def get_his_bans(self, day, level):
+            return pool if level == 1 else {"errcode": "0", "info": [[], "2026-12-02"]}
+    with pytest.raises(LimitUpDetailInputError, match="kaipan_pool_date_echo_mismatch"):
+        fetch_raw_day("2026-12-03", Client(), reason_budget_seconds=0.0)
+
+
+def test_all_empty_levels_remain_unavailable():
+    from engine_core.guardian.limit_up_detail_d1 import fetch_raw_day, LimitUpDetailUnavailable
+    class Client:
+        def get_his_bans(self, day, level):
+            return {"errcode": "0", "info": []} if level < 6 else {"errcode": "1020"}
+    with pytest.raises(LimitUpDetailUnavailable, match="kaipan_getHisBans_no_rows"):
+        fetch_raw_day("2026-12-03", Client(), reason_budget_seconds=0.0)
+
+
+def test_run_passes_force_dates(monkeypatch, tmp_path):
+    from engine_core.guardian import limit_up_detail_d1 as module
+    seen = {}
+    def gapfill(day, **kwargs):
+        seen.update(kwargs)
+        return {"status": "OK"}
+    monkeypatch.setattr(module, "run_limit_up_detail_gapfill", gapfill)
+    assert module.run({"trade_date": "2026-12-03", "args": {"force_dates": ["2026-12-03"]}}, tmp_path)[0] == 0
+    assert seen["force_dates"] == ("2026-12-03",)

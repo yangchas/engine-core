@@ -662,6 +662,43 @@ def _premarket_request():
     return request
 
 
+@pytest.mark.parametrize("held,event,static_args,expected", [
+    ("premarket-prep.lock", "static_data_refresh_0850", {}, 0),
+    ("static-data-refresh.lock", "startup_0900", {}, 0),
+    ("static-data-refresh.lock", "static_data_refresh_0850", {}, 75),
+    ("static-data-refresh.lock", "startup_0900", {"static_data_refresh": {}}, 75),
+])
+def test_static_and_premarket_locks_are_isolated(monkeypatch, tmp_path, held, event, static_args, expected):
+    from engine_core.data_pipeline.ops import FileLock
+    from examples import guardian_handler
+    monkeypatch.setenv("CORE_DATA_ROOT", str(tmp_path))
+    monkeypatch.setenv("GUARDIAN_DRY_RUN", "1")
+    ran = []
+    monkeypatch.setattr(guardian_handler, "_run_event", lambda request: ran.append(1) or (0, {"status": "ok"}))
+    request = _core_request(event, "2026-10-22")
+    request.update(handler="premarket_data", args=static_args)
+    holder = FileLock(tmp_path / ".locks" / held)
+    holder.acquire()
+    try:
+        code, payload = guardian_handler._run(request)
+    finally:
+        holder.release()
+    assert code == expected
+    if expected:
+        assert payload == {"contract": 1, "status": "failed", "error_code": "RETRYABLE_FAILURE",
+                           "retryable": True, "artifacts": [], "detail": "static_data_refresh_already_running"}
+        assert not ran
+    else:
+        assert payload["status"] == "ok" and ran == [1]
+
+
+def test_static_refresh_request_uses_effective_args():
+    from examples.guardian_handler import _is_static_data_refresh_request
+    base = SimpleNamespace(args={"static_data_refresh": {}})
+    assert _is_static_data_refresh_request({"args": {}}, base, "other")
+    assert not _is_static_data_refresh_request({"args": {"other": True}}, base, "other")
+
+
 def test_premarket_handler_skips_only_while_a_prep_process_really_holds_the_lock(monkeypatch, tmp_path):
     from engine_core.data_pipeline.ops import FileLock
     from examples import guardian_handler
