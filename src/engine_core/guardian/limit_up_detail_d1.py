@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -52,7 +53,7 @@ def _pool_row_count(response: Mapping[str, Any]) -> int:
     return count
 
 
-def fetch_raw_day(trade_date: str, client: Any | None = None) -> dict[str, Any]:
+def fetch_raw_day(trade_date: str, client: Any | None = None, *, reason_budget_seconds: float | None = None) -> dict[str, Any]:
     """Fetch all getHisBans levels and each pool member's raw getBanReasons response."""
     client = client or LazyKaipanClient()
     pool_responses: list[Mapping[str, Any]] = []
@@ -90,21 +91,28 @@ def fetch_raw_day(trade_date: str, client: Any | None = None) -> dict[str, Any]:
     reason_responses: dict[str, Any] = {}
     reason_captured_at: dict[str, str] = {}
     reason_errors = 0
-    for row in preliminary:
+    reason_attempts = 0
+    reason_budget_skipped = 0
+    reason_started = time.monotonic()
+    for index, row in enumerate(preliminary):
+        if reason_budget_seconds is not None and time.monotonic() - reason_started >= reason_budget_seconds:
+            reason_budget_skipped = len(preliminary) - index
+            break
         request_count += 1
+        reason_attempts += 1
         try:
             reason_responses[row["symbol"]] = client.get_ban_reasons(row["symbol"], st=200)
             reason_captured_at[row["symbol"]] = datetime.now(TZ).isoformat(timespec="seconds")
         except Exception:
             reason_errors += 1
-    if preliminary and reason_errors == len(preliminary):
+    if reason_attempts and reason_errors == reason_attempts:
         raise LimitUpDetailUnavailable("kaipan_getBanReasons_unavailable")
     captured_at = datetime.now(TZ).isoformat(timespec="seconds")
     rows = build_limit_up_detail_rows(trade_date, pool_responses, reason_responses,
                                       captured_at=captured_at, reason_captured_at=reason_captured_at)
     return {"trade_date": trade_date, "rows": rows, "captured_at": captured_at,
             "pool_response_count": len(pool_responses), "reason_request_count": len(reason_responses),
-            "reason_error_count": reason_errors, "request_count": request_count}
+            "reason_error_count": reason_errors, "reason_budget_skipped": reason_budget_skipped, "request_count": request_count}
 
 
 def registry_ttl_seconds() -> int:
@@ -222,7 +230,8 @@ def run_limit_up_detail_gapfill(trade_date: str, *, database: str = DEFAULT_DATA
                                 store: TaosLimitUpDetailStore | None = None, client: Any | None = None,
                                 redis_client: Any | None = None, force_dates: Sequence[str] = (),
                                 depth: int = DEFAULT_DEPTH, root: str | Path | None = None,
-                                publish_redis: bool = True, include_rows: bool = False) -> dict[str, Any]:
+                                publish_redis: bool = True, include_rows: bool = False,
+                                reason_budget_seconds: float | None = None) -> dict[str, Any]:
     """Backfill missing trading dates (newest first), capped at ``depth``; the request echo is checked per day."""
     calendar = TradeCalendarStore(root)
     dates = [day for day in calendar.all_trading_dates() if day <= trade_date]
@@ -247,7 +256,7 @@ def run_limit_up_detail_gapfill(trade_date: str, *, database: str = DEFAULT_DATA
             versions[day] = versions_for_day[-1].get("version") if versions_for_day else None
             days[day] = {"status": "EXISTING", "row_count": len(stored), "version": versions[day]}
             continue
-        collected = fetch_raw_day(day, client)
+        collected = fetch_raw_day(day, client, reason_budget_seconds=reason_budget_seconds)
         rows = collected["rows"]
         if not rows:
             days[day] = {"status": "EMPTY_UNKNOWN", "row_count": 0, "written": False}
@@ -267,6 +276,8 @@ def run_limit_up_detail_gapfill(trade_date: str, *, database: str = DEFAULT_DATA
                      "reason_error_count": reason_errors, "request_count": collected["request_count"]}
         if reason_errors:
             warnings.append(day + f":getBanReasons_errors={reason_errors}")
+        if collected["reason_budget_skipped"]:
+            warnings.append(day + f":reason_budget_truncated={collected['reason_budget_skipped']}")
     redis_result: dict[str, Any] | None = None
     target_rows = expected_rows.get(trade_date)
     if publish_redis and target_rows:
@@ -292,6 +303,7 @@ def run(request: Mapping[str, Any], root: str | Path, *, dry_run: bool = False) 
             trade_date, database=str(args.get("database") or os.environ.get("CORE_TD_DATABASE") or DEFAULT_DATABASE),
             depth=int(args.get("backfill_depth", DEFAULT_DEPTH)), root=root,
             publish_redis=not dry_run,
+            reason_budget_seconds=float(args.get("reason_budget_seconds", 180.0)),
         )
     except LimitUpDetailUnavailable as exc:
         return 75, {"contract": 1, "status": "failed", "error_code": "KAIPAN_LIMIT_DETAIL_WAITING",

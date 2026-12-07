@@ -71,3 +71,16 @@ def test_real_reason_history_is_labeled_when_only_an_earlier_type0_record_exists
     assert row["status"] == "HISTORICAL_ATTRIBUTION"
     assert row["reason_source_date"] == "2026-10-23"
     assert row["reason_text_raw"]
+
+
+def test_reason_budget_zero_preserves_real_pool(monkeypatch):
+    from engine_core.guardian.limit_up_detail_d1 import LazyKaipanClient, fetch_raw_day
+    pool, _ = _capture("kaipan_pool_2026-10-23_L1_0537.json")
+    monkeypatch.setattr(LazyKaipanClient, "get_his_bans", lambda self, day, level: pool if level == 1 else {"errcode": "1020"})
+    def unexpected(*args, **kwargs):
+        raise AssertionError("reason request exceeded budget")
+    monkeypatch.setattr(LazyKaipanClient, "get_ban_reasons", unexpected)
+    result = fetch_raw_day("2026-10-23", reason_budget_seconds=0.0)
+    assert len(result["rows"]) > 1
+    assert result["reason_budget_skipped"] == len(result["rows"])
+    assert result["reason_error_count"] == 0
