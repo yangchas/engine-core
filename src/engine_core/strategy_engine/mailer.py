@@ -14,6 +14,7 @@ from .engine import spec_by_name
 RECIPIENT = '412826313@qq.com'
 NAMES = ('main_a_p2', 'main_a_p2_lu_hold', 'baseline_pos20')
 STRATEGY_DISPLAY_NAMES = {
+    'egc45_expectation_gap': '题材预期差容量双模(09:45买)',
     'unified_ab50_dtcool0': '三柱统一组合(双轨50%+dt冷却)',
     'theme_peer_relay_0925': '竞价同伴共振接力',
     'theme_funnel_1b2b_0925': '漏斗首板二板多因子',
@@ -34,6 +35,7 @@ STRATEGY_DISPLAY_NAMES = {
 
 
 _SHORT_NAMES = {
+    'egc45_expectation_gap': '预期差容量',
     'unified_ab50_dtcool0': '统一组合',
     'theme_peer_relay_0925': '竞价同伴共振接力',
     'theme_funnel_1b2b_0925': '漏斗首板二板多因子',
@@ -443,12 +445,17 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         keys = ('theme_pool', 'after_universe', 'after_buyable', 'selected', 'gem_count')
         labels = ('板块池', '主板/创业板非ST', '可买', '精选 Top5')
     funnel_text = ' → '.join(f'{label} {funnel.get(key, "未知")}' for label, key in zip(labels, keys)) + f" (创业板 {funnel.get('gem_count', '未知')}只)"
-    badge = {'WARM_SOLO': ('偏暖独秀·满仓', '#d93025'), 'COLD_SOLO': ('偏冷独秀·半仓', '#b45309'), 'CROWDED': ('混战打架·空仓', '#6b7280'), 'RED': ('偏冷防御·空仓', '#188038'), 'BEAR_ICE': ('冰点策略', '#2563eb'), 'AUCTION_ON': ('竞价策略', '#b45309'), 'UNIFIED_ACTIVE': ('统一组合运行', '#2563eb'), 'UNIFIED_IDLE': ('统一组合空仓', '#6b7280'), 'DRAIN_EXIT': ('清仓退出·只卖不买', '#b45309'), 'UNIFIED_DRAIN': ('统一组合清仓·只卖不买', '#b45309')}.get(regime['label'], (regime['label'], '#6b7280'))
+    if 's1_selected' in funnel and 'theme_pool' not in funnel:
+        keys = ('s1_selected', 's2_selected', 'selected')
+        funnel_text = f"S1昨弱今强 {funnel.get('s1_selected', 0)}只 + S2低开回流 {funnel.get('s2_selected', 0)}只 → 合并去重 {funnel.get('selected', 0)}只"
+    badge = {'EGC45_ON': ('预期差容量·触发', '#d93025'), 'EGC45_OFF': ('预期差容量·空仓', '#6b7280'), 'WARM_SOLO': ('偏暖独秀·满仓', '#d93025'), 'COLD_SOLO': ('偏冷独秀·半仓', '#b45309'), 'CROWDED': ('混战打架·空仓', '#6b7280'), 'RED': ('偏冷防御·空仓', '#188038'), 'BEAR_ICE': ('冰点策略', '#2563eb'), 'AUCTION_ON': ('竞价策略', '#b45309'), 'UNIFIED_ACTIVE': ('统一组合运行', '#2563eb'), 'UNIFIED_IDLE': ('统一组合空仓', '#6b7280'), 'DRAIN_EXIT': ('清仓退出·只卖不买', '#b45309'), 'UNIFIED_DRAIN': ('统一组合清仓·只卖不买', '#b45309')}.get(regime['label'], (regime['label'], '#6b7280'))
     gap, temp, top = metrics.get('gap'), metrics.get('temperature'), metrics.get('top100_avg_pct')
     top_cmp = '未知 vs -1.0%' if not isinstance(top, (int, float)) else f"{top:.2f}% {'>' if top > -1 else '≤'} -1.0%"
     explain = f"独秀差 {_comparison(gap, .60, 'pp')}；情绪温度 {_comparison(temp, 45, '°', 0)}；昨日 TOP100 {top_cmp}。"
     if regime['label'] in ('BULL', 'BULL_EMERGENCY_EXIT', 'BEAR_CASH', 'BEAR_GREEN', 'BASELINE_ON', 'BEAR_ICE', 'AUCTION_ON'):
         explain = f"宏观状态 {raw.get('macro_state', '未知')}（截至 {raw.get('macro_as_of', '未知')}）；温度 {_num(temp, '°')}；TOP100 {_num(top, '%', True)}。"
+    if regime['label'] in ('EGC45_ON', 'EGC45_OFF'):
+        explain = f"09:45分化度 div45={_num(metrics.get('div45'))}（阈值 <3.50）；S1昨弱今强 {metrics.get('s1_count', 0)}只 + S2低开回流 {metrics.get('s2_count', 0)}只 → 合并 {metrics.get('union_count', 0)}只。"
     if regime.get('reasons'):
         explain += ' 原因：' + ', '.join(regime['reasons'])
     exp_pct = regime['target_exposure'] * 100 if regime.get('target_exposure') is not None else None
@@ -547,13 +554,16 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
             else:
                 detail = f"价格 {_num(trade.get('price'))} / 涨幅 {_num(evidence.get('ret_45'), '%', True)} / 竞价额 {_wan(evidence.get('amt25_yuan'))}"
                 metrics_html = f'价格 {_mono(_num(trade.get("price")))} / 涨幅 {_mono(_num(evidence.get("ret_45"), "%", True), f"color:{_color(evidence.get('ret_45'))}")} / 竞价额 {_mono(_wan(evidence.get("amt25_yuan")))}'
+            if strategy_name != 'unified_ab50_dtcool0' and evidence.get('amt25_yuan') is None and evidence.get('amt_45_yi') is not None:
+                detail = f"价格 {_num(trade.get('price'))} / 涨幅 {_num(evidence.get('ret_45'), '%', True)} / 09:45额 {_num(evidence.get('amt_45_yi'), '亿')}"
+                metrics_html = f"价格 {_mono(_num(trade.get('price')))} / 涨幅 {_mono(_num(evidence.get('ret_45'), '%', True))} / 09:45额 {_mono(_num(evidence.get('amt_45_yi'), '亿'))}"
             reason = '、'.join(record['regime'].get('reasons') or []) or '策略条件满足'
             content = f'<strong style="font-size:16px">{_esc(symbol)} {_esc(name)}</strong> {_badge(short, 'buy')}<br>{_esc(detail)}<br>买入原因：{_esc(reason)}'
             if has_unified and strategy_name != 'unified_ab50_dtcool0':
                 sub_cards.append(_ledger(content))
             else:
                 origin = evidence.get('origin', strategy_name)
-                timing = {'c6_300_ice_pos20_top5': '09:30:05 买入；次日 09:45 退出', 'dt_s3_seat_follow': '09:30:05 买入；次日 09:45 退出', 'b1_dual_green': '09:45 买入；退出时间以策略为准'}.get(origin, '买入与退出时间以策略为准')
+                timing = {'egc45_expectation_gap': '09:45:43 买入；次日 09:45:05 退出', 'c6_300_ice_pos20_top5': '09:30:05 买入；次日 09:45 退出', 'dt_s3_seat_follow': '09:30:05 买入；次日 09:45 退出', 'b1_dual_green': '09:45 买入；退出时间以策略为准'}.get(origin, '买入与退出时间以策略为准')
                 buy_cards.append(_signal_card(f'{symbol} {name}', _badge(short, 'unified' if has_unified else 'buy'), metrics_html, timing + '；买入原因：' + reason, accent='#1D4ED8' if has_unified else '#DC2626'))
     cand_cards = evidence_table if main.get('strategy') == 'solo_vol3x_lift35' else ''.join(_ledger(
         f"<strong>#{row[0]}</strong> {row[1]} {_badge(row[2])}<br>"
@@ -573,6 +583,9 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         + _section('持仓对照', compare_cards)
         + _footer(f'来源：{_esc(provenance)} ｜ 只读影子验证，不构成交易指令')
     )
+    if 'egc45_expectation_gap' in records:
+        lines = [line.replace('未知', '未提供') for line in lines]
+        markup = markup.replace('未知', '未提供')
     return _message(subject, lines, recipients, markup)
 
 
@@ -627,7 +640,9 @@ def build_daily_summary_payload(trade_date, intraday_decisions=None, eod_marks=N
             chain = '盘中决策未知'
         else:
             metrics = regime.get('metrics') or {}
-            if label == 'BASELINE_ON':
+            if label == 'EGC45_ON':
+                prefix = '预期差双模(减半)' if 'CROWD_ALERT_HALF' in reasons else '预期差双模(S1+S2)'
+            elif label == 'BASELINE_ON':
                 prefix = '无门控基线'
             elif label == 'BEAR_ICE':
                 temp = metrics.get('prev_eod_temp')
@@ -640,7 +655,7 @@ def build_daily_summary_payload(trade_date, intraday_decisions=None, eod_marks=N
             else:
                 prefix = reasons[0] if reasons else label
             selection = rec.get('selection') or {}
-            themes = '/'.join(str(t) for t in (selection.get('themes') or [])[:3]) or ('竞价候选' if label in ('BEAR_ICE', 'AUCTION_ON') and name.startswith(('c6_', 'v1_', 'dt_')) else '板块未知')
+            themes = '/'.join(str(t) for t in (selection.get('themes') or [])[:3]) or ('预期差候选' if label == 'EGC45_ON' else '竞价候选' if label in ('BEAR_ICE', 'AUCTION_ON') and name.startswith(('c6_', 'v1_', 'dt_')) else '板块未知')
             picks = selection.get('picks')
             count = f'({len(picks)}股)' if isinstance(picks, (list, tuple)) else ''
             chain = f'{prefix} → {themes}{count}'

@@ -23,6 +23,9 @@ class MarketSnapshot:
     resonance_candidates: Any = ()
     quotes_093505: Mapping[str, Any] | None = None
     solo_vol3x_candidates: Any = ()
+    quotes_094545: Mapping[str, Any] | None = None
+    egc45_candidates: Any = ()
+    egc45_meta: Mapping[str, Any] | None = None
 
     def __post_init__(self):
         if self.prior_trade_date >= self.trade_date or self.asof_ts[:10] != self.trade_date:
@@ -38,7 +41,7 @@ class RegimeDecision:
     reasons: tuple
 
     def __post_init__(self):
-        if self.label not in ('WARM_SOLO', 'COLD_SOLO', 'CROWDED', 'RED', 'WARM', 'COLD', 'BULL', 'BULL_EMERGENCY_EXIT', 'BEAR_CASH', 'BEAR_GREEN', 'BASELINE_ON', 'BEAR_ICE', 'AUCTION_ON'):
+        if self.label not in ('WARM_SOLO', 'COLD_SOLO', 'CROWDED', 'RED', 'WARM', 'COLD', 'BULL', 'BULL_EMERGENCY_EXIT', 'BEAR_CASH', 'BEAR_GREEN', 'BASELINE_ON', 'BEAR_ICE', 'AUCTION_ON', 'EGC45_ON', 'EGC45_OFF'):
             raise ValueError('invalid regime label')
 
 

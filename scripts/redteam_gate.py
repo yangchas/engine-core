@@ -89,7 +89,7 @@ def main():
     env.pop('PYTEST_ADDOPTS', None)
     env.pop('PYTEST_PLUGINS', None)
     env['PYTHONPATH'] = os.pathsep.join([str(ROOT / 'src'), str(ROOT / 'examples'), env.get('PYTHONPATH', '')])
-    tests = ['tests/test_redteam_gate.py', 'tests/test_unified_portfolio.py',
+    tests = ['tests/test_egc45_strategy.py', 'tests/test_redteam_gate.py', 'tests/test_unified_portfolio.py',
              'tests/test_strategy_engine.py', 'tests/test_static_data.py']
     result = subprocess.run([sys.executable, '-m', 'pytest', '-q', *tests], cwd=ROOT, env=env, check=False)
     passed = result.returncode == 0
