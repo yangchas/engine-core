@@ -3,8 +3,8 @@ from dataclasses import asdict, dataclass, replace
 import json
 import math
 from pathlib import Path
-from .regime import WeatherSoloRegime, PrevWeatherSoloRegime, MacroB1Regime, AlwaysOnBaselineRegime, BearIceRegime, AuctionAlwaysOnRegime
-from .selector import MainThemeNormalizedAccelSelector, LowPos20SectorSelector, ChiNextIceBigDropSelector, HighPosAuctionContSelector, DragonTigerSeatSelector, ExtremeIceLowVol45Selector, SoloVol3xLift35Selector, ThemePeerRelay0925Selector, ThemeFunnel1B2B0925Selector
+from .regime import ExpectationGapCapacityRegime, WeatherSoloRegime, PrevWeatherSoloRegime, MacroB1Regime, AlwaysOnBaselineRegime, BearIceRegime, AuctionAlwaysOnRegime
+from .selector import ExpectationGapCapacitySelector, MainThemeNormalizedAccelSelector, LowPos20SectorSelector, ChiNextIceBigDropSelector, HighPosAuctionContSelector, DragonTigerSeatSelector, ExtremeIceLowVol45Selector, SoloVol3xLift35Selector, ThemePeerRelay0925Selector, ThemeFunnel1B2B0925Selector
 from .portfolio import SyncSwitchPortfolioPolicy
 from .resonance import SymbioticResonanceSelector, ThemeSuccessionResonanceSelector, SoloUpperShadowBreakoutSelector
 
@@ -100,7 +100,7 @@ class StrategyEngine:
         if self.history_store:
             self.history_store.append({**snapshot.regime_raw, 'trade_date': snapshot.trade_date, 'time': '09:45'}, overwrite=True)
         names = {}
-        for candidate in (*snapshot.candidates, *snapshot.auction_candidates, *snapshot.solo_vol3x_candidates):
+        for candidate in (*snapshot.candidates, *snapshot.auction_candidates, *snapshot.solo_vol3x_candidates, *snapshot.egc45_candidates):
             symbol = candidate.get('symbol') if isinstance(candidate, dict) else candidate.symbol
             name = candidate.get('name') if isinstance(candidate, dict) else candidate.name
             if symbol and name:
@@ -116,7 +116,8 @@ class StrategyEngine:
 
 def all_strategy_specs():
     old = MainThemeNormalizedAccelSelector()
-    specs = (StrategySpec('b1_low_pos20', MacroB1Regime(), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='macro', enabled=False),
+    specs = (StrategySpec('egc45_expectation_gap', ExpectationGapCapacityRegime(), ExpectationGapCapacitySelector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_094545', sell_quotes_attr='quotes_094500', buy_before_sell=False, enabled=False),
+            StrategySpec('b1_low_pos20', MacroB1Regime(), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='macro', enabled=False),
             StrategySpec('solo_vol3x_lift35', PrevWeatherSoloRegime(), SoloVol3xLift35Selector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_093505', sell_quotes_attr='quotes_094500', buy_before_sell=False, sell_on_new_signal=True, enabled=False),
             StrategySpec('b1_dual_green', MacroB1Regime(True, .30), LowPos20SectorSelector(prefer_up45_in_bear=True), SyncSwitchPortfolioPolicy()),
             StrategySpec('baseline_low_pos20', AlwaysOnBaselineRegime(), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='baseline', enabled=False),
@@ -148,6 +149,7 @@ def resolve_strategy_specs(config_path=None):
 
 # Describes the existing adapter and mail paths for later integration.
 _NAMES = {
+    'egc45_expectation_gap': ('题材预期差容量双模(09:45买)', '预期差容量'),
     'b1_low_pos20': ('牛市低位板块(09:45买)', '牛市低位'),
     'solo_vol3x_lift35': ('新独秀放量(09:35买)', '新独秀35'),
     'b1_dual_green': ('牛熊双模快打(09:45买)', '双模绿灯'),
@@ -175,6 +177,7 @@ _PREOPEN = _THEME | _RESONANCE | {'c6_300_ice_pos20_top5', 'dt_s3_seat_follow'}
 
 def _metadata(name):
     needs = set()
+    if name == 'egc45_expectation_gap': needs.update(('plate_members', 't4500', 'egc45', 't4545'))
     if name in _SECTOR: needs.add('plate_members')
     if name in _PREOPEN or name == 'v1_h3_cont_2m': needs.add('auction')
     if name in _THEME: needs.update(('theme_auction', 'plate_members'))

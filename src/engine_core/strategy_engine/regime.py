@@ -204,3 +204,24 @@ class AuctionAlwaysOnRegime:
 
     def detect(self, snapshot, history=()):
         return RegimeDecision('AUCTION_ON', self.target_exposure, self.max_single_weight, {}, ())
+
+
+class ExpectationGapCapacityRegime:
+    def detect(self, snapshot, history=()):
+        meta = dict(snapshot.egc45_meta or {})
+        status, div45 = meta.get('status'), meta.get('div45')
+        candidates = tuple(snapshot.egc45_candidates or ())
+        artifact = (snapshot.regime_raw or {}).get('preopen_market_history') or {}
+        crowd_alert = artifact.get('high_board_crowd_alert') is True
+        metrics = {'status': status or 'UNSET', 'div45': div45,
+                   's1_count': int(meta.get('s1_count') or 0), 's2_count': int(meta.get('s2_count') or 0),
+                   'union_count': len(candidates), 'high_board_crowd_alert': crowd_alert}
+        if status != 'READY':
+            return RegimeDecision('EGC45_OFF', 0.0, 0.0, metrics, (str(status or 'EGC45_DATA_UNAVAILABLE'),))
+        if not isinstance(div45, (int, float)) or isinstance(div45, bool) or not isfinite(div45) or div45 >= 3.5:
+            return RegimeDecision('EGC45_OFF', 0.0, 0.0, metrics, ('DIV45_BRAKE',))
+        if not candidates:
+            return RegimeDecision('EGC45_OFF', 0.0, 0.0, metrics, ('NO_EGC45_SIGNAL',))
+        if crowd_alert:
+            return RegimeDecision('EGC45_ON', 0.5, 1.0 / 6.0, metrics, ('CROWD_ALERT_HALF',))
+        return RegimeDecision('EGC45_ON', 1.0, 1.0 / 3.0, metrics, ('EGC45_DUAL_READY',))

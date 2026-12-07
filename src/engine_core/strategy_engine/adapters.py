@@ -649,7 +649,7 @@ def _ticks_after(reader, day, cut, lower):
     return {s: r for s, r in rows.items() if str(r.get('ts'))[11:] > lower}
 
 
-def _ensure_live_0945_ready(trade_date, t45, t4500, needs):
+def _ensure_live_0945_ready(trade_date, t45, t4500, needs, t4545=None):
     import re
     times = [stamp for row in t45.values()
              if re.fullmatch(r'\d{2}:\d{2}:\d{2}', stamp := str(row.get('ts') or '')[11:19])]
@@ -657,6 +657,8 @@ def _ensure_live_0945_ready(trade_date, t45, t4500, needs):
         raise RuntimeError(f'intraday_0945_ticks_not_ready: {trade_date} max_t45_ts={max(times)}')
     if 't4500' in needs and (not t4500 or (len(t45) >= 1000 and len(t4500) < 500)):
         raise RuntimeError(f'intraday_0945_ticks_not_ready: {trade_date} t4500_count={len(t4500 or {})} t45_count={len(t45)}')
+    if 't4545' in needs and (not t4545 or (len(t45) >= 1000 and len(t4545) < 500)):
+        raise RuntimeError(f'intraday_0945_ticks_not_ready: {trade_date} t4545_count={len(t4545 or {})} t45_count={len(t45)}')
 
 
 def load_live_c6_preopen_inputs(trade_date, td_config, shadow_dir, stock_static_path=None):
@@ -995,7 +997,212 @@ def _resonance_cache(reader, cache, dates, trade_date):
     return list(by_date.values()), source
 
 
-def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stock_static_path=None, shadow_dir=None):
+def _load_hot_plate_frames(reader, day, required_labels=('t28', 't45'), next_day=None):
+    import json
+    from collections import defaultdict
+    from datetime import date, timedelta
+    from pathlib import Path
+    date.fromisoformat(day)
+    frames = []
+    def add(key, rows):
+        if isinstance(rows, list) and len(rows) >= 200 and all(
+                isinstance(r, dict) and len(r.get('raw_fields') or ()) >= 13 for r in rows):
+            frames.append((str(key), rows))
+    try:
+        from engine_core.sentiment_review.adapters.td_reader import _redis_cache_client
+        client = _redis_cache_client()
+        if client:
+            for key in client.scan_iter(match=f'core:cache:data:hot_plates:{day}:*'):
+                try:
+                    obj = json.loads(client.get(key))
+                    add(key.decode() if isinstance(key, bytes) else key, obj.get('rows') if isinstance(obj, dict) else obj)
+                except (ValueError, TypeError, KeyError):
+                    continue
+    except Exception:
+        pass
+    next_day = next_day or (date.fromisoformat(day) + timedelta(days=7)).isoformat()
+    def covered():
+        try:
+            for lbl in required_labels:
+                _select_hot_plate_frame(frames, day, lbl, next_day)
+            return True
+        except ValueError:
+            return False
+    if not covered():
+        try:
+            import taos
+            conn = taos.connect(**reader.connect_options)
+            try:
+                cur = conn.cursor()
+                try:
+                    cur.execute(f"SELECT version, available_at, chunk_no, chunk_count, payload FROM core_data.cold_hot_plates_archive WHERE trade_date = '{day}' AND chunk_no >= 0")
+                    chunks = defaultdict(list)
+                    for version, avail, number, count, payload in cur.fetchall():
+                        chunks[(str(version), str(avail))].append((number, count, bytes(payload)))
+                    for (version, _), parts in chunks.items():
+                        parts.sort()
+                        if parts and len(parts) == parts[0][1] and all(p[1] == len(parts) for p in parts) and [p[0] for p in parts] == list(range(len(parts))):
+                            add(version, json.loads(b''.join(p[2] for p in parts))['rows'])
+                finally:
+                    cur.close()
+            finally:
+                conn.close()
+        except Exception:
+            pass
+    if not frames:
+        for path in sorted((Path('/home/exedev/core-data/hot_plates') / f'trade_date={day}').glob('**/rows.jsonl.gz')):
+            with gzip.open(path, 'rt', encoding='utf-8') as stream:
+                add(str(path), [json.loads(line) for line in stream if line.strip()])
+    return frames
+
+
+def _select_hot_plate_frame(frames, day, label, next_day=None):
+    excluded = set('801351 801366 801522 801574 801740 801751 801306 801573 801572 801310 801743 801450 801033 801631 801530 801862 801856 801314 801082'.split())
+    words = ('ST','增长','预增','亏损','次新','国有','专精','科创','破净','股息','中字头','昨日','百元','融资','融券','深股通','沪股通','MSCI','标普','富时','转债','基金','机构','同花顺')
+    matches = []
+    for key, rows in frames:
+        avail = str(rows[0].get('available_at', ''))
+        src = str(rows[0].get('source_max', rows[0].get('response_max', '')))
+        tm = avail[11:19]
+        if label == 'prev':
+            ok = (src == '1500' or (avail[:10] == day and '15:00:00' <= tm <= '15:30:00')) and avail <= next_day + 'T09:00:00+08:00'
+        else:
+            lo, hi = {'t28': ('09:25:00', '09:29:00'), 't45': ('09:40:00', '09:45:40')}[label]
+            ok = avail[:10] == day and src != '1500' and lo <= tm <= hi
+        if ok:
+            matches.append((avail, key, rows))
+    if not matches:
+        raise ValueError(f'missing_hot_plates_frame:{day}:{label}')
+    _, _, rows = max(matches, key=lambda item: (item[0], item[1]))
+    out = {}
+    for row in rows:
+        rf = row['raw_fields']
+        code, name = str(rf[0]), str(rf[1])
+        if code in out or code in excluded or any(w in name for w in words) or name.endswith(('省','市','区','板块')):
+            continue
+        out[code] = {'plate_code': code, 'plate_name': name, 'strength': float(rf[2]), 'chg': float(rf[3]), 'net_yi': float(rf[6]) / 1e8}
+    for rank, fields in (('trank_str', ('strength', 'net_yi')), ('trank_chg', ('chg', 'net_yi')), ('trank_net', ('net_yi', 'strength'))):
+        for i, row in enumerate(sorted(out.values(), key=lambda r: (-r[fields[0]], -r[fields[1]], r['plate_code'])), 1):
+            row[rank] = i
+    return out
+
+
+def _build_egc45_inputs(reader, trade_date, bars, dates, member_snapshot, names, artifact):
+    try:
+        return _compute_egc45_inputs(reader, trade_date, bars, dates, member_snapshot, names, artifact)
+    except Exception as exc:
+        return (), {'status': f'DEGRADED:{type(exc).__name__}', 'detail': str(exc)[:160]}
+
+
+def _compute_egc45_inputs(reader, trade_date, bars, dates, member_snapshot, names, artifact):
+    from collections import defaultdict
+    from statistics import mean, median
+    prev = dates[-1] if dates else ''
+    previous = _select_hot_plate_frame(_load_hot_plate_frames(reader, prev, ('prev',), trade_date), prev, 'prev', trade_date)
+    frames = _load_hot_plate_frames(reader, trade_date, ('t28', 't45'))
+    p28 = _select_hot_plate_frame(frames, trade_date, 't28')
+    p45 = _select_hot_plate_frame(frames, trade_date, 't45')
+    ticks = _ticks(reader, trade_date, '09:45:00')
+    chips = {str(r['symbol']): float(r['profit_ratio']) for r in reader.read('chip', prev, prev) if r.get('profit_ratio') is not None}
+    if not chips:
+        raise ValueError('missing_chip_indicators')
+    if isinstance(artifact, dict) and isinstance(artifact.get('active_monitoring_symbols'), list):
+        blocked = set(artifact['active_monitoring_symbols'])
+    elif artifact is None:
+        import taos
+        conn = taos.connect(**reader.connect_options)
+        try:
+            cur = conn.cursor()
+            try:
+                cur.execute(f"SELECT symbol FROM stock_market_history_2026.key_monitoring_period_v1 WHERE first_request_date < '{trade_date}' AND period_start_date <= '{trade_date}' AND period_end_date >= '{trade_date}'")
+                blocked = {str(r[0]).zfill(6) for r in cur.fetchall()}
+            finally:
+                cur.close()
+        finally:
+            conn.close()
+    else:
+        blocked = set()
+    valid = lambda s: not s.startswith(('8', '4', '92')) and 'ST' not in (names.get(s) or '').upper()
+    market = [(s, (t['px_milli'] / t['pc_milli'] - 1) * 100, t.get('amt_yuan') or 0)
+              for s, t in ticks.items() if valid(s) and (t.get('px_milli') or 0) > 0 and (t.get('pc_milli') or 0) > 0]
+    if not market:
+        raise ValueError('missing_egc45_ticks')
+    div = mean(r for _, r, _ in sorted(market, key=lambda x: (-x[2], x[0]))[:50]) - median(r for _, r, _ in market)
+    links = defaultdict(set)
+    for row in (member_snapshot or {}).get('rows', []):
+        s, code = str(row.get('symbol') or ''), str(row.get('plate_code') or '')
+        if s and valid(s) and s not in blocked and code in p28:
+            links[s].add(code)
+    features, capacity = {}, defaultdict(lambda: [0, 0.0])
+    for s, codes in links.items():
+        b, t = bars[prev].get(s), ticks.get(s)
+        if not b or not t:
+            continue
+        px, pc = t.get('px_milli') or 0, t.get('pc_milli') or 0
+        if px <= 0 or pc <= 0:
+            continue
+        ret = (px / pc - 1) * 100
+        amount, vol = t.get('amt_yuan') or 0, t.get('vol_units') or 0
+        prev_amt = (b.get('amount_yuan') or 0) / 1e8
+        close, pre = b.get('close'), b.get('pre_close')
+        if close is None or not pre:
+            continue
+        pct = b.get('pct_chg')
+        pct = pct if pct is not None else (close / pre - 1) * 100
+        window = [bars[d][s] for d in dates[-20:] if s in bars[d]]
+        highs = [r['high'] for r in window if r.get('high') is not None]
+        lows = [r['low'] for r in window if r.get('low') is not None]
+        pos = (close - min(lows)) / (max(highs) - min(lows)) if highs and lows and max(highs) > min(lows) else None
+        op, hi, lo = t.get('o_milli') or 0, t.get('h_milli') or 0, t.get('l_milli') or 0
+        f = {'symbol': s, 'name': names.get(s), 'prev_amt_yi': prev_amt, 'prev_pct': pct,
+             'prev_lu': int(close >= round(pre * (1 + (0.2 if s.startswith(('30','68')) else 0.1)), 2) - 0.011),
+             'pos20_prev': pos, 'profit_ratio_prev': chips.get(s), 'ret_45': ret,
+             'tick_open_ret_45': (op / pc - 1) * 100 if op > 0 else None,
+             'amt_45_wan': amount / 1e4, 'vwap_dev_45': 100 * ((px / 1000) / (amount / (vol * 100)) - 1) if amount > 0 and vol > 0 else None,
+             'intraday_pos_45': (px - lo) / (hi - lo) if hi > lo > 0 else None, 'ref_px_45': px / 1000}
+        features[s] = f
+        if ret < 9.2:
+            for code in codes:
+                if prev_amt >= 8 and amount / 1e4 >= 15000:
+                    capacity[code][0] += 1
+                if prev_amt >= 5:
+                    capacity[code][1] += amount / 1e8
+    themes = {}
+    for code in p28.keys() & p45.keys():
+        a, b, old = p28[code], p45[code], previous.get(code)
+        room = capacity[code][0] >= 6 and capacity[code][1] >= 30
+        weak = bool(old and (old['trank_chg'] >= 70 or (old['chg'] <= .5 and old['net_yi'] <= 0)))
+        wbase = weak and b['chg'] >= .3 and b['chg'] - a['chg'] >= .2 and b['net_yi'] > a['net_yi'] and room and b['trank_str'] <= 35 and b['net_yi'] >= 1
+        themes[code] = (room, wbase)
+    s1, s2 = [], []
+    for s, f in features.items():
+        if not s.startswith(('00', '60', '30')):
+            continue
+        codes = sorted((c for c in links[s] if c in themes), key=lambda c: (-p45[c]['net_yi'], c))
+        if not codes or min(p45[c]['net_yi'] for c in codes) <= -10 or div >= 3.5:
+            continue
+        room = [c for c in codes if themes[c][0]]
+        w = [c for c in codes if themes[c][1]]
+        v, r, op = f['vwap_dev_45'], f['ret_45'], f['tick_open_ret_45']
+        if f['prev_amt_yi'] >= 5 and v is not None and v >= 0:
+            if w and f['prev_pct'] <= .5 and f['profit_ratio_prev'] is not None and f['profit_ratio_prev'] <= .4 and .5 <= r <= 6:
+                s1.append((f, w[0]))
+            if room and p45[room[0]]['net_yi'] >= 2 and f['prev_lu'] == 0 and -2.5 <= f['prev_pct'] <= 4 and f['pos20_prev'] is not None and f['pos20_prev'] <= .45 and op is not None and -5.5 <= op <= -1.2 and r - op > .5 and r <= 6:
+                s2.append((f, room[0]))
+    order = lambda pair: (-pair[0]['amt_45_wan'], pair[0]['symbol'])
+    s1, s2 = sorted(s1, key=order)[:3], sorted(s2, key=order)[:3]
+    result = {}
+    for mode, items in (('S1', s1), ('S2', s2)):
+        for f, code in items:
+            if f['symbol'] in result:
+                result[f['symbol']]['mode_tag'] += '+S2'
+            else:
+                result[f['symbol']] = {**f, 'theme': p45[code]['plate_name'], 'theme_chg_45': p45[code]['chg'], 'plate_net_45': p45[code]['net_yi'], 'mode_tag': mode}
+    candidates = tuple(sorted(result.values(), key=lambda f: (-f['amt_45_wan'], f['symbol'])))
+    return candidates, {'status': 'READY', 'div45': div, 's1_count': len(s1), 's2_count': len(s2), 'union_count': len(candidates)}
+
+
+def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stock_static_path=None, shadow_dir=None, *, extra_needs=()):
     from datetime import date, timedelta
     from pathlib import Path
     from engine_core.sentiment_review.adapters.td_reader import TDReader
@@ -1026,7 +1233,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
             positions = (saved.get('ledger') or {}).get('positions') or []
             unified_specs = tuple(catalog[origins[p['batch_id']]] for p in positions
                                   if origins.get(p.get('batch_id')) in catalog)
-    needs = _collect_data_needs((*active_specs, *drain_specs, *unified_specs), catalog)
+    needs = _collect_data_needs((*active_specs, *drain_specs, *unified_specs), catalog) | set(extra_needs or ())
     member_snapshot, fallback = {'rows': []}, False
     if 'plate_members' in needs:
         member_snapshot = reader.read_members(cutoff, False)
@@ -1051,7 +1258,9 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     t25, t45 = _ticks(reader, trade_date, AUCTION_TICK_CUTOFF), _ticks(reader, trade_date, '09:45:30')
     if not t25 or not t45: raise ValueError('missing intraday ticks')
     t4500 = _ticks_after(reader, trade_date, T4500_TICK_CUTOFF, '09:43:59') if 't4500' in needs else None
-    _ensure_live_0945_ready(trade_date, t45, t4500, needs)
+    t4545 = ({s: r for s, r in _ticks(reader, trade_date, '09:45:59').items()
+              if str(r.get('ts') or '')[11:19] >= '09:45:43'} if 't4545' in needs else None)
+    _ensure_live_0945_ready(trade_date, t45, t4500, needs, t4545=t4545)
     t3005 = _ticks_after(reader, trade_date, '09:30:05', '09:25:00') if 't3005' in needs else {}
     t3130 = _ticks_after(reader, trade_date, '09:31:30', '09:30:00') if 't3130' in needs else {}
     t32 = _ticks_after(reader, trade_date, '09:32:00', '09:30:00') if 't32' in needs else {}
@@ -1103,6 +1312,8 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if artifact and artifact.get('prev_date') != prev:
         artifact = None
     raw['preopen_market_history'] = artifact
+    egc45_candidates, egc45_meta = (_build_egc45_inputs(reader, trade_date, bars, dates, member_snapshot, names, artifact)
+                                    if 'egc45' in needs else ((), None))
     t3505, solo = {}, []
     if 'solo_vol3x' in needs:
         t3505 = _ticks_after(reader, trade_date, '09:35:05', '09:35:00')
@@ -1118,13 +1329,14 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     from .resonance import build_resonance_candidates
     resonance = build_resonance_candidates(bars, dates, resonance_cache, {c['symbol']: c for c in auction}, include_theme_followers=True) if 'resonance' in needs else []
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
-                          quotes_094500=t4500,
+                          quotes_094500=t4500, quotes_094545=t4545, egc45_candidates=egc45_candidates, egc45_meta=egc45_meta,
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,
                           auction_candidates=auction, resonance_candidates=resonance, quotes_093505=t3505, solo_vol3x_candidates=solo,
                           source_metadata={'membership': 'latest_fallback' if fallback else 'as_of', 'kaipan': kaipan_source, 'resonance_source': resonance_source,
                                            'solo_source_cutoff': trade_date + 'T09:25:00+08:00' if 'solo_vol3x_lift35' in enabled else None,
                                            'solo_data_status': ('CANDIDATES_PRESENT' if solo else 'EMPTY_OR_INSUFFICIENT') if 'solo_vol3x_lift35' in enabled else 'DISABLED',
-                                           'stock_names': stock_names_source})
+                                           'stock_names': stock_names_source,
+                                           'egc45_status': (egc45_meta or {}).get('status', 'DISABLED')})
 
 
 def update_macro_regime_history(td_config, out_path, start_date='2026-05-12', end_date=None):

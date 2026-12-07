@@ -283,3 +283,34 @@ class ExtremeIceLowVol45Selector:
         evidence = tuple({'symbol': s, 'rank': i, 'reason': f'pos20={pos:.2f}, vr5={vr:.2f}, ret25->ret45={r25:.2f}->{r45:.2f}'}
                          for i, (s, pos, vr, r25, r45, ask) in enumerate(selected, 1))
         return SelectionResult((), picks, {'selected': len(picks)}, (), evidence)
+
+
+class ExpectationGapCapacitySelector:
+    def select(self, snapshot):
+        ordered = sorted(snapshot.egc45_candidates or (), key=lambda c: (-float(c['amt_45_wan']), str(c['symbol'])))
+        chosen, seen = [], set()
+        for c in ordered:
+            symbol = str(c['symbol'])
+            if symbol in seen:
+                continue
+            seen.add(symbol)
+            chosen.append(c)
+            if len(chosen) == 6:
+                break
+        themes = tuple(dict.fromkeys(str(c.get('theme') or '') for c in chosen if c.get('theme')))
+        picks = tuple((str(c['symbol']), float(c['amt_45_wan']), c.get('ref_px_45'), str(c.get('theme') or '')) for c in chosen)
+        counts = {'s1_selected': sum('S1' in str(c.get('mode_tag') or '') for c in chosen),
+                  's2_selected': sum('S2' in str(c.get('mode_tag') or '') for c in chosen), 'selected': len(chosen)}
+        details = tuple({'theme': th, 'p45': next((c.get('theme_chg_45') for c in chosen if c.get('theme') == th), None)} for th in themes)
+        evidence = []
+        for rank, c in enumerate(chosen, 1):
+            ret25 = c.get('tick_open_ret_45') if c.get('tick_open_ret_45') is not None else c.get('ret_25')
+            ret45 = c.get('ret_45')
+            evidence.append({'rank': rank, 'symbol': str(c['symbol']), 'name': c.get('name') or c['symbol'],
+                'theme': c.get('theme') or '预期差容量', 'board': c.get('board') or ('20cm' if str(c['symbol']).startswith(('30', '68')) else '10cm'),
+                'ret_25': ret25, 'ret_45': ret45, 'path_25_45': ret45 - ret25 if ret25 is not None and ret45 is not None else None,
+                'norm_accel': c.get('vwap_dev_45'), 'intraday_pos_45': c.get('intraday_pos_45'),
+                'amt_45_yi': float(c['amt_45_wan']) / 1e4, 'amt25_yuan': c.get('amt25_yuan'), 'ask1': c.get('ref_px_45'),
+                'prev_streak': int(c.get('prev_streak') or 0), 'prev_broken': int(c.get('prev_broken') or 0),
+                **{k: c.get(k) for k in ('mode_tag', 'plate_net_45', 'profit_ratio_prev', 'pos20_prev', 'vwap_dev_45')}})
+        return SelectionResult(themes, picks, counts, details, tuple(evidence))
