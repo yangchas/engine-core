@@ -16,6 +16,7 @@ RECIPIENT = '412826313@qq.com'
 NAMES = ('main_a_p2', 'main_a_p2_lu_hold', 'baseline_pos20')
 STRATEGY_DISPLAY_NAMES = {
     'egc45_expectation_gap': '题材预期差容量双模(09:45买)',
+    'egc45_evo_gated': '题材预期差演化门控对照(09:45买)',
     'unified_ab50_dtcool0': '三柱统一组合(双轨50%+dt冷却)',
     'theme_peer_relay_0925': '竞价同伴共振接力',
     'theme_funnel_1b2b_0925': '漏斗首板二板多因子',
@@ -37,6 +38,7 @@ STRATEGY_DISPLAY_NAMES = {
 
 _SHORT_NAMES = {
     'egc45_expectation_gap': '预期差容量',
+    'egc45_evo_gated': '预期差演化门控',
     'unified_ab50_dtcool0': '统一组合',
     'theme_peer_relay_0925': '竞价同伴共振接力',
     'theme_funnel_1b2b_0925': '漏斗首板二板多因子',
@@ -585,7 +587,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
                 sub_cards.append(_ledger(content))
             else:
                 origin = evidence.get('origin', strategy_name)
-                timing = {'egc45_expectation_gap': '09:45:43 买入；次日 09:45:05 退出', 'c6_300_ice_pos20_top5': '09:30:05 买入；次日 09:45 退出', 'dt_s3_seat_follow': '09:30:05 买入；次日 09:45 退出', 'b1_dual_green': '09:45 买入；退出时间以策略为准'}.get(origin, '买入与退出时间以策略为准')
+                timing = {'egc45_evo_gated': '09:45:43 买入；次日 09:45:05 退出', 'egc45_expectation_gap': '09:45:43 买入；次日 09:45:05 退出', 'c6_300_ice_pos20_top5': '09:30:05 买入；次日 09:45 退出', 'dt_s3_seat_follow': '09:30:05 买入；次日 09:45 退出', 'b1_dual_green': '09:45 买入；退出时间以策略为准'}.get(origin, '买入与退出时间以策略为准')
                 buy_cards.append(_signal_card(f'{symbol} {name}', _badge(short, 'unified' if has_unified else 'buy'), metrics_html, timing + '；买入原因：' + reason, accent='#1D4ED8' if has_unified else '#DC2626'))
     cand_cards = evidence_table if main.get('strategy') == 'solo_vol3x_lift35' else ''.join(_ledger(
         f"<strong>#{row[0]}</strong> {row[1]} {_badge(row[2])}<br>"
@@ -612,7 +614,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     if evolution_line:
         lines = [line.replace('未知', '—') for line in lines]
         markup = markup.replace('未知', '—')
-    if 'egc45_expectation_gap' in records:
+    if {'egc45_expectation_gap', 'egc45_evo_gated'} & records.keys():
         lines = [line.replace('未知', '未提供') for line in lines]
         markup = markup.replace('未知', '未提供')
     return _message(subject, lines, recipients, markup)

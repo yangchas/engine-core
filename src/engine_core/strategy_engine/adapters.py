@@ -1102,6 +1102,8 @@ def _compute_egc45_inputs(reader, trade_date, bars, dates, member_snapshot, name
     frames = _load_hot_plate_frames(reader, trade_date, ('t28', 't45'))
     p28 = _select_hot_plate_frame(frames, trade_date, 't28')
     p45 = _select_hot_plate_frame(frames, trade_date, 't45')
+    nets = sorted((float(row['net_yi']) for row in p45.values() if row.get('net_yi') is not None), reverse=True)
+    hp_45_top5_net_yi = sum(nets[:5]) if nets else None
     ticks = _ticks(reader, trade_date, '09:45:00')
     chips = {str(r['symbol']): float(r['profit_ratio']) for r in reader.read('chip', prev, prev) if r.get('profit_ratio') is not None}
     if not chips:
@@ -1132,6 +1134,30 @@ def _compute_egc45_inputs(reader, trade_date, bars, dates, member_snapshot, name
         return (not s.startswith(('8', '4', '92')) and 'ST' not in name.upper() and '退' not in name
                 and not name.strip().upper().startswith(('N', 'C'))
                 and min_prior_bars > 0 and bar_counts.get(s, 0) >= min_prior_bars)
+    yhot_top3_45 = None
+    try:
+        import taos
+        conn = taos.connect(**reader.connect_options)
+        try:
+            cur = conn.cursor()
+            try:
+                cur.execute(f"SELECT symbol,theme FROM core_data.limit_up_detail_v1 WHERE ts >= '{prev} 00:00:00' AND ts <= '{prev} 23:59:59'")
+                themes_by_name = defaultdict(set)
+                for symbol, theme in cur.fetchall():
+                    s = str(symbol).zfill(6)
+                    b = bars[prev].get(s) or {}
+                    close, pre = b.get('close'), b.get('pre_close')
+                    if theme and valid(s) and close is not None and pre and close >= round(pre * (1 + (0.2 if s.startswith(('30', '68')) else 0.1)), 2) - 0.011:
+                        themes_by_name[str(theme).split('+')[0].split('(')[0].strip()].add(s)
+            finally:
+                cur.close()
+        finally:
+            conn.close()
+        hot = {s for _, group in sorted(themes_by_name.items(), key=lambda item: (-len(item[1]), item[0]))[:3] for s in group}
+        returns = [(ticks[s]['px_milli'] / ticks[s]['pc_milli'] - 1) * 100 for s in hot if s in ticks and (ticks[s].get('px_milli') or 0) > 0 and (ticks[s].get('pc_milli') or 0) > 0]
+        yhot_top3_45 = mean(returns) if returns else None
+    except Exception:
+        pass
     market = [(s, (t['px_milli'] / t['pc_milli'] - 1) * 100, t.get('amt_yuan') or 0)
               for s, t in ticks.items() if valid(s) and (t.get('px_milli') or 0) > 0 and (t.get('pc_milli') or 0) > 0]
     if not market:
@@ -1208,7 +1234,7 @@ def _compute_egc45_inputs(reader, trade_date, bars, dates, member_snapshot, name
             else:
                 result[f['symbol']] = {**f, 'theme': p45[code]['plate_name'], 'theme_chg_45': p45[code]['chg'], 'plate_net_45': p45[code]['net_yi'], 'mode_tag': mode}
     candidates = tuple(sorted(result.values(), key=lambda f: (-f['amt_45_wan'], f['symbol'])))
-    return candidates, {'status': 'READY', 'div45': div, 's1_count': len(s1), 's2_count': len(s2), 'union_count': len(candidates)}
+    return candidates, {'status': 'READY', 'div45': div, 's1_count': len(s1), 's2_count': len(s2), 'union_count': len(candidates), 'hp_45_top5_net_yi': hp_45_top5_net_yi, 'yhot_top3_45': yhot_top3_45}
 
 
 def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stock_static_path=None, shadow_dir=None, *, extra_needs=()):

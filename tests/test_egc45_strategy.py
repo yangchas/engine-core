@@ -191,6 +191,12 @@ def test_real_ipo_filter_and_divergence_brake(monkeypatch):
             assert symbol not in observed[day]['links']
             assert symbol not in observed[day]['features']
             assert symbol not in {row['symbol'] for row in snapshots[day].egc45_candidates}
+    dec = snapshots['2026-12-08']
+    evo = next(s for s in all_strategy_specs() if s.name == 'egc45_evo_gated')
+    assert dec.egc45_meta['hp_45_top5_net_yi'] < 25.0
+    assert 'yhot_top3_45' in dec.egc45_meta
+    assert evo.regime.detect(dec).reasons == ('EVO_WEAK_FLOW_BRAKE',)
+    assert spec().regime.detect(dec).label == 'EGC45_ON'
     assert snapshots['2026-12-08'].egc45_meta['div45'] == pytest.approx(-1.866312, abs=1e-5)
     assert [p[0] for p in spec().selector.select(snapshots['2026-12-08']).picks] == ['600127', '002565', '603667']
     for day in ('2026-12-04', '2026-11-12'):
@@ -240,6 +246,11 @@ def test_real_star_contributes_capacity_but_is_not_a_candidate(monkeypatch):
     snap = adapters.load_live_shadow_snapshot('2026-11-27', '/home/exedev/validation/operator-runs/taos-cfg',
         shadow_dir='/home/exedev/core-data/shadow_strategies', extra_needs=('plate_members', 't4500', 'egc45', 't4545'))
     assert snap.egc45_meta['status'] == 'READY'
+    assert snap.egc45_meta['hp_45_top5_net_yi'] >= 25.0
+    assert snap.egc45_meta['yhot_top3_45'] == pytest.approx(-0.3, abs=0.2)
+    evo = next(s for s in all_strategy_specs() if s.name == 'egc45_evo_gated')
+    assert evo.regime.detect(snap).label == 'EGC45_ON'
+    assert spec().regime.detect(snap).label == 'EGC45_ON'
     assert any(values[0] > capacities[1].get(code, [0, 0])[0] or values[1] > capacities[1].get(code, [0, 0])[1] + 1e-8
                for code, values in capacities[0].items())
     assert snap.egc45_candidates
@@ -263,3 +274,36 @@ def test_disabled_egc45_does_not_load_plates_or_chip(monkeypatch):
     monkeypatch.setattr(TDReader, 'read', checked_read)
     snap = adapters.load_live_shadow_snapshot('2026-12-07', '/home/exedev/validation/operator-runs/taos-cfg')
     assert snap.source_metadata['egc45_status'] == 'DISABLED'
+
+
+def test_evo_registration_and_flow_brakes():
+    evo = {s.name: s for s in all_strategy_specs()}['egc45_evo_gated']
+    assert not evo.enabled
+    assert evo.data_needs >= {'plate_members', 't4500', 'egc45', 't4545'}
+    assert {s.name for s in resolve_strategy_specs()} == {'b1_dual_green', 'c6_300_ice_pos20_top5', 'dt_s3_seat_follow'}
+    for flow, hot, reason in [(19.9, 0, 'EVO_WEAK_FLOW_BRAKE'), (None, 0, 'EVO_WEAK_FLOW_BRAKE'), (30, 6.2, 'EVO_OLD_HOT_CLIMAX_BRAKE')]:
+        snap = make_snapshot()
+        snap = replace(snap, egc45_meta={**snap.egc45_meta, 'hp_45_top5_net_yi': flow, 'yhot_top3_45': hot})
+        assert evo.regime.detect(snap).reasons == (reason,)
+        assert evo.regime.detect(snap).label == 'EGC45_OFF'
+        assert spec().regime.detect(snap).label == 'EGC45_ON'
+
+
+def test_evo_brake_sells_overnight_and_email():
+    evo = next(s for s in all_strategy_specs() if s.name == 'egc45_evo_gated')
+    ledger = SingleAccountLedger(cost_bps=0)
+    engine = StrategyEngine(evo, ledger)
+    snap = make_snapshot()
+    snap = replace(snap, egc45_meta={**snap.egc45_meta, 'hp_45_top5_net_yi': 30, 'yhot_top3_45': 1})
+    first = engine.run_intraday(snap)
+    assert first['regime']['label'] == 'EGC45_ON'
+    next_day = make_snapshot(day='2026-11-30', prior='2026-11-27')
+    next_day = replace(next_day, egc45_meta={**next_day.egc45_meta, 'hp_45_top5_net_yi': 19.9})
+    result = engine.run_intraday(next_day)
+    assert result['regime']['reasons'] == ('EVO_WEAK_FLOW_BRAKE',)
+    assert [(t['side'], t['price']) for t in result['execution']['trades']] == [('SELL', 9)]
+    assert not ledger.positions
+    mail = build_intraday_shadow_email('2026-11-27', {evo.name: first}, recipients=[RECIPIENT])
+    for part in ('plain', 'html'):
+        text = mail.get_body(preferencelist=(part,)).get_content()
+        assert all(word not in text for word in ('未知', '<table', '<pre>'))

@@ -117,6 +117,7 @@ class StrategyEngine:
 def all_strategy_specs():
     old = MainThemeNormalizedAccelSelector()
     specs = (StrategySpec('egc45_expectation_gap', ExpectationGapCapacityRegime(), ExpectationGapCapacitySelector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_094545', sell_quotes_attr='quotes_094500', buy_before_sell=False, enabled=False),
+            StrategySpec('egc45_evo_gated', ExpectationGapCapacityRegime(min_top5_net_yi=25.0, max_yhot_top3_45=5.0), ExpectationGapCapacitySelector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_094545', sell_quotes_attr='quotes_094500', buy_before_sell=False, enabled=False),
             StrategySpec('b1_low_pos20', MacroB1Regime(), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='macro', enabled=False),
             StrategySpec('solo_vol3x_lift35', PrevWeatherSoloRegime(), SoloVol3xLift35Selector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_093505', sell_quotes_attr='quotes_094500', buy_before_sell=False, sell_on_new_signal=True, enabled=False),
             StrategySpec('b1_dual_green', MacroB1Regime(True, .30), LowPos20SectorSelector(prefer_up45_in_bear=True), SyncSwitchPortfolioPolicy()),
@@ -150,6 +151,7 @@ def resolve_strategy_specs(config_path=None):
 # Describes the existing adapter and mail paths for later integration.
 _NAMES = {
     'egc45_expectation_gap': ('题材预期差容量双模(09:45买)', '预期差容量'),
+    'egc45_evo_gated': ('题材预期差演化门控对照(09:45买)', '预期差演化门控'),
     'b1_low_pos20': ('牛市低位板块(09:45买)', '牛市低位'),
     'solo_vol3x_lift35': ('新独秀放量(09:35买)', '新独秀35'),
     'b1_dual_green': ('牛熊双模快打(09:45买)', '双模绿灯'),
@@ -177,7 +179,7 @@ _PREOPEN = _THEME | _RESONANCE | {'c6_300_ice_pos20_top5', 'dt_s3_seat_follow'}
 
 def _metadata(name):
     needs = set()
-    if name == 'egc45_expectation_gap': needs.update(('plate_members', 't4500', 'egc45', 't4545'))
+    if name in {'egc45_expectation_gap', 'egc45_evo_gated'}: needs.update(('plate_members', 't4500', 'egc45', 't4545'))
     if name in _SECTOR: needs.add('plate_members')
     if name in _PREOPEN or name == 'v1_h3_cont_2m': needs.add('auction')
     if name in _THEME: needs.update(('theme_auction', 'plate_members'))
