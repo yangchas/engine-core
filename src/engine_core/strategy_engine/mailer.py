@@ -1,6 +1,7 @@
 """Shadow strategy mail rendering and isolated delivery state."""
 import hashlib
 import html
+import math
 import os
 import sqlite3
 import time
@@ -424,7 +425,28 @@ def _preopen_summary(artifact, records):
     return lines
 
 
-def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_prefix=None):
+def _render_evolution_banner(evolution_summary):
+    if not isinstance(evolution_summary, dict) or not isinstance(evolution_summary.get('latest'), dict) or not evolution_summary['latest']:
+        return '', ''
+    row = evolution_summary['latest']
+    label, color, background = {
+        'DIV45_BLEED': ('大票抽血背离警报', '#b91c1c', '#fef2f2'),
+        'OLD_HOT_CLIMAX': ('老热高潮慎追', '#b45309', '#fffbeb'),
+        'WEAK_FLOW_CAUTION': ('弱流慎追(净流<25亿)', '#b45309', '#fffbeb'),
+        'CAPITULATION_CLEARING': ('旧王摆烂真出清', '#047857', '#ecfdf5'),
+    }.get(row.get('evolution_alert'), ('常规轮动', '#334155', '#f8fafc'))
+    def value(key):
+        v = row.get(key)
+        return str(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else '—'
+    trap = {True: '有', False: '无'}.get(row.get('prev2d_had_bull_trap'), '—')
+    bias = {'BULLISH_CLEAR': '偏多出清', 'CAUTION_OVERHEAT': '谨慎防回撤', 'NEUTRAL': '中性轮动'}.get(evolution_summary.get('next_day_bias'), '—')
+    line = (f"演化天气：{label} ｜ 前序恶化 {value('prev1_distress')} / {value('distress_worsening_streak')}连日 / 骗炮 {trap}"
+            f" ｜ 旧2B+/昨热45 {value('y2bp_45')} / {value('yhot_top3_45')} ｜ Top5板块净流 {value('hp_45_top5_net_yi')}亿"
+            f" ｜ 净Div45 {value('clean_div45')} ｜ 出清分 {value('clearing_score')} ｜ 次日偏向 {bias}")
+    return f'<div style="background:{background};color:{color};padding:6px 8px;margin:4px 0;font-size:13px">{_esc(line)}</div>', line
+
+
+def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_prefix=None, evolution_summary=None):
     records = _by_name(decisions)
     catalog = spec_by_name()
     sector_record = next((r for name, r in records.items() if getattr(catalog.get(name), 'uses_sector_funnel', False)), None)
@@ -573,8 +595,12 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         f"<strong>{_esc(_short_name(r_name))}</strong> {_badge(c_row[1])}<br>"
         f"买卖：{c_row[2]} ｜ 现金：{c_row[3]}<br>持仓：{c_row[4]}"
     , highlight=r_name == 'unified_ab50_dtcool0') for r_name, c_row in sorted(zip(records, compare), key=lambda x: x[0] != 'unified_ab50_dtcool0'))
+    evolution_html, evolution_line = _render_evolution_banner(evolution_summary)
+    if evolution_line:
+        lines.insert(1, evolution_line)
     markup = _compact_page(
         header
+        + evolution_html
         + _compact_warning(market_history)
         + (_section('统一组合实盘指令', ('<div style="color:#92400E;background:#FFFBEB;padding:8px">dt连日冷却跳过</div>' if has_unified and records['unified_ab50_dtcool0']['regime'].get('metrics', {}).get('dt_cooled') else '') + (''.join(buy_cards) or _empty_picks())) if has_unified else (''.join(buy_cards) or _empty_picks()))
         + (_section('子柱原始信号对照', ''.join(sub_cards)) if sub_cards else '')
@@ -583,6 +609,9 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         + _section('持仓对照', compare_cards)
         + _footer(f'来源：{_esc(provenance)} ｜ 只读影子验证，不构成交易指令')
     )
+    if evolution_line:
+        lines = [line.replace('未知', '—') for line in lines]
+        markup = markup.replace('未知', '—')
     if 'egc45_expectation_gap' in records:
         lines = [line.replace('未知', '未提供') for line in lines]
         markup = markup.replace('未知', '未提供')

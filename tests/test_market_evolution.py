@@ -178,3 +178,62 @@ def test_update_live_eod_contract(tmp_path):
     assert rec['eod_distress_score'] is not None and rec['eod_distress_score'] > 0.7
     assert rec['y_intraday_45_c'] is not None and rec['y_intraday_45_c'] < 0
     assert rec['post45_hp_1500_top5_net_yi'] is not None
+
+
+@pytest.mark.parametrize(('alert', 'label'), [
+    ('DIV45_BLEED', '大票抽血背离警报'), ('OLD_HOT_CLIMAX', '老热高潮慎追'),
+    ('WEAK_FLOW_CAUTION', '弱流慎追(净流<25亿)'), ('CAPITULATION_CLEARING', '旧王摆烂真出清'),
+    ('NORMAL', '常规轮动'),
+])
+def test_intraday_evolution_banner(alert, label):
+    from test_egc45_strategy import NAME, make_snapshot
+    from engine_core.strategy_engine.engine import StrategyEngine, all_strategy_specs
+    from engine_core.strategy_engine.ledger import SingleAccountLedger
+    from engine_core.strategy_engine.mailer import build_intraday_shadow_email, RECIPIENT
+    spec = next(s for s in all_strategy_specs() if s.name == NAME)
+    record = StrategyEngine(spec, SingleAccountLedger(cost_bps=0)).run_intraday(make_snapshot())
+    build = lambda **kw: build_intraday_shadow_email('2026-11-27', {NAME: record}, recipients=[RECIPIENT], **kw)
+    assert [p.get_content() for p in build().iter_parts()] == [p.get_content() for p in build(evolution_summary=None).iter_parts()]
+    summary = {'latest': {'evolution_alert': alert, 'prev1_distress': None, 'clean_div45': 0}, 'next_day_bias': 'NEUTRAL'}
+    msg = build(evolution_summary=summary)
+    for part in ('plain', 'html'):
+        body = msg.get_body(preferencelist=(part,)).get_content()
+        assert all(x not in body for x in ('<table', '<pre>', '未知'))
+        assert all(x in body for x in ('前序恶化', '旧2B+/昨热45', '出清分', '中性轮动', '—'))
+        assert label.replace('<', '&lt;') in body if part == 'html' else label in body
+    assert '前序恶化' not in build().get_body(preferencelist=('html',)).get_content()
+
+
+def test_close_evolution_section(tmp_path, monkeypatch):
+    from engine_core.email_board import _render_market_evolution_section
+    monkeypatch.setenv('CORE_DATA_ROOT', str(tmp_path))
+    assert _render_market_evolution_section('2026-12-08') == ''
+    path = tmp_path / 'shadow_strategies' / 'market_evolution_history.jsonl'
+    rows = [{'trade_date': f'2026-12-0{i}', 'clearing_score': .6 if i == 5 else None,
+             'evolution_alert': 'NORMAL', 'eod_was_bull_trap': False} for i in range(1, 6)]
+    save_evolution_history(path, rows)
+    body = _render_market_evolution_section('2026-12-08')
+    assert all(row['trade_date'] in body for row in rows)
+    assert all(x in body for x in ('close-evolution', '⑤ 近 5 日跨日情绪演化链与明日剧本', '偏多出清', '—', '无'))
+    assert '未知' not in body
+
+
+def test_cli_send_evolution_read_and_failure_isolation(tmp_path, monkeypatch):
+    from dataclasses import dataclass
+    from engine_core.strategy_engine import cli
+    path = tmp_path / 'market_evolution_history.jsonl'
+    save_evolution_history(path, [{'trade_date': '2026-12-08', 'clearing_score': .5}])
+    (tmp_path / 'sample.jsonl').write_text(json.dumps({'trade_date': '2026-12-08'}) + '\n')
+    monkeypatch.setattr(cli, '_email_shadow_names', lambda *a: ['sample'])
+    calls = []
+    monkeypatch.setattr(cli, 'build_intraday_shadow_email', lambda *a, **kw: calls.append(kw) or 'message')
+    @dataclass
+    class Receipt:
+        sent: bool = True
+    monkeypatch.setattr(cli, 'send_shadow_email', lambda message: Receipt())
+    args = SimpleNamespace(trade_date='2026-12-08', email_to='example', subject_prefix=None)
+    cli._send_from_logs(tmp_path, args, intraday=True)
+    assert calls[-1]['evolution_summary']['next_day_bias'] == 'BULLISH_CLEAR'
+    path.write_text('bad json')
+    cli._send_from_logs(tmp_path, args, intraday=True)
+    assert 'evolution_summary' not in calls[-1]

@@ -14,7 +14,7 @@ from .unified_portfolio import B1, C6, DT, UNIFIED_PORTFOLIO_NAME, UnifiedPortfo
 from .mailer import build_intraday_shadow_email, build_eod_shadow_email, build_daily_summary_payload, render_daily_summary_md, send_shadow_email, build_c6_preopen_email, build_auction_preopen_email, build_v1_open_email
 from dataclasses import asdict
 from .market_history import run_market_history_sync, load_preopen_market_history, write_preopen_market_history_artifact
-from .market_evolution import update_market_evolution_history
+from .market_evolution import latest_evolution_summary, update_market_evolution_history
 
 
 def _record_market_evolution_safe(td_config, out_path, trade_date, *, intraday_only):
@@ -179,6 +179,13 @@ def _send_from_logs(root, args, *, intraday):
     options = {'recipients': [x.strip() for x in args.email_to.split(',')]}
     if args.subject_prefix is not None:
         options['subject_prefix'] = args.subject_prefix
+    if intraday:
+        try:
+            summary = latest_evolution_summary(root / 'market_evolution_history.jsonl', args.trade_date)
+            if summary is not None:
+                options['evolution_summary'] = summary
+        except Exception:
+            pass
     if not intraday:
         options['shadow_dir'] = root
         intraday_decisions = _read_day_records(root, args.trade_date, '.jsonl', names=_email_shadow_names(root, args.trade_date))

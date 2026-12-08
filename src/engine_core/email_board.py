@@ -1644,6 +1644,37 @@ def _render_shadow_strategy_section(trade_date: str) -> str:
         return ''
 
 
+def _render_market_evolution_section(trade_date: str) -> str:
+    try:
+        from .strategy_engine.market_evolution import latest_evolution_summary
+        path = Path(os.environ.get('CORE_DATA_ROOT', '/home/exedev/core-data')) / 'shadow_strategies' / 'market_evolution_history.jsonl'
+        summary = latest_evolution_summary(path, trade_date, window=5)
+        if not summary or not summary.get('recent'):
+            return ''
+        def value(v):
+            return str(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else '—'
+        def trap(v):
+            return '有' if v is True or v == 1 else '无' if v is False or v == 0 else '—'
+        labels = {'DIV45_BLEED': '大票抽血背离警报', 'OLD_HOT_CLIMAX': '老热高潮慎追',
+                  'WEAK_FLOW_CAUTION': '弱流慎追(净流<25亿)', 'CAPITULATION_CLEARING': '旧王摆烂真出清', 'NORMAL': '常规轮动'}
+        bias = {'BULLISH_CLEAR': '偏多出清', 'CAUTION_OVERHEAT': '谨慎防回撤', 'NEUTRAL': '中性轮动'}.get(summary.get('next_day_bias'), '—')
+        latest = summary['latest']
+        parts = ['<section data-section="close-evolution" style="background:white;padding:12px 14px;margin:8px 0">',
+                 '<h2 style="margin:0 0 6px;font-size:16px">⑤ 近 5 日跨日情绪演化链与明日剧本</h2>',
+                 f'<div>明日 T+1 演化偏向：<strong>{_esc(bias)}</strong>（最新出清分 {value(latest.get("clearing_score"))} ｜ 旧王退位轴 Axis2 {value(latest.get("axis2_old_surrender"))} ｜ 警示 {_esc(labels.get(latest.get("evolution_alert"), "—"))}）</div>',
+                 '<table width="100%" cellspacing="0" style="font-size:13px;border-collapse:collapse"><tr>' + ''.join(f'<th>{h}</th>' for h in ('日期', '竞价撤单%', '净Div45', '旧2B+/昨热45', '板块净流(45→终)', '午后%', '恶化度/骗炮', '演化信号')) + '</tr>']
+        for row in summary['recent']:
+            cells = (row.get('trade_date') or '—', value(row.get('ylu_withdraw_rate')), value(row.get('clean_div45')),
+                     value(row.get('y2bp_45')) + ' / ' + value(row.get('yhot_top3_45')),
+                     value(row.get('hp_45_top5_net_yi')) + ' → ' + value(row.get('post45_hp_1500_top5_net_yi')),
+                     value(row.get('y_intraday_45_c')), value(row.get('eod_distress_score')) + ' / ' + trap(row.get('eod_was_bull_trap')),
+                     labels.get(row.get('evolution_alert'), '—'))
+            parts.append('<tr>' + ''.join(f'<td>{_esc(cell)}</td>' for cell in cells) + '</tr>')
+        return ''.join(parts) + '</table></section>'
+    except Exception:
+        return ''
+
+
 def _render_close_v3_board(report: Mapping[str, Any], trade_date: str) -> tuple[str, str]:
     def mapping(value):
         return value if isinstance(value, Mapping) else {}
@@ -1965,6 +1996,7 @@ def _render_close_v3_board(report: Mapping[str, Any], trade_date: str) -> tuple[
         + (f'<div style="font-size:12px;color:#53677e;margin-bottom:8px">晋级率：{" ｜ ".join(tier_stats)}</div>' if tier_stats else '')
         + f'{ladder_matrix_html}</section>'
         + _render_shadow_strategy_section(trade_date)
+        + _render_market_evolution_section(trade_date)
         + f'<footer style="padding:8px 4px;color:#667085;font-size:11px">'
         f'口径：涨停/跌停为收盘价代理；缺失显示“—”不补零；仅客观复盘，不构成买卖建议。</footer>'
     )
