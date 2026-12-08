@@ -1,3 +1,6 @@
+import json
+from types import SimpleNamespace
+
 import pytest
 
 from engine_core.strategy_engine.market_evolution import (
@@ -106,3 +109,72 @@ def test_update_live_intraday_contract(tmp_path):
     assert rec['is_complete_eod'] is False
     assert rec['eod_distress_score'] is None
     assert rec['hp_45_top5_net_yi'] is not None
+
+
+def test_cli_all_disabled_avoids_evolution_and_td(tmp_path, monkeypatch):
+    from engine_core.strategy_engine import cli
+    from engine_core.strategy_engine.engine import all_strategy_specs
+    from engine_core.strategy_engine.unified_portfolio import UNIFIED_PORTFOLIO_NAME
+    names = [spec.name for spec in all_strategy_specs()] + [UNIFIED_PORTFOLIO_NAME]
+    (tmp_path / 'strategies.json').write_text(json.dumps({name: {'enabled': False} for name in names}))
+    def unexpected(*args, **kwargs):
+        pytest.fail('disabled strategies must not access evolution or TD')
+    monkeypatch.setattr(cli, 'update_market_evolution_history', unexpected, raising=False)
+    monkeypatch.setattr('engine_core.sentiment_review.adapters.td_reader.TDReader', unexpected)
+    assert cli.main(['shadow-run', '--trade-date', '2026-01-12', '--td-config', str(tmp_path), '--shadow-dir', str(tmp_path)]) is None
+
+
+def test_cli_shadow_run_isolates_evolution_failure(tmp_path, monkeypatch, capsys):
+    from engine_core.strategy_engine import cli
+    from engine_core.strategy_engine.engine import default_strategy_specs
+    from test_strategy_engine import snapshot
+    calls = []
+    def fail(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise RuntimeError('boom')
+    monkeypatch.setattr(cli, 'update_market_evolution_history', fail, raising=False)
+    monkeypatch.setattr(cli, 'load_live_shadow_snapshot', lambda *a, **k: snapshot())
+    assert cli.main(['shadow-run', '--trade-date', '2026-01-12', '--td-config', str(tmp_path), '--shadow-dir', str(tmp_path)]) is None
+    assert calls == [((str(tmp_path), tmp_path / 'market_evolution_history.jsonl', '2026-01-12'), {'intraday_only': True})]
+    assert all((tmp_path / (spec.name + '.json')).exists() for spec in default_strategy_specs())
+    assert '[evolution_warn]' in capsys.readouterr().err
+
+
+def test_cli_shadow_eod_isolates_evolution_failure(tmp_path, monkeypatch, capsys):
+    from engine_core.strategy_engine import cli, SingleAccountLedger
+    from engine_core.strategy_engine.engine import default_strategy_specs
+    spec = default_strategy_specs()[0]
+    state = tmp_path / (spec.name + '.json')
+    state.write_text(json.dumps({'last_trade_date': '2026-01-12', 'ledger': SingleAccountLedger().to_dict()}))
+    calls = []
+    def fail(*args, **kwargs):
+        calls.append((args, kwargs))
+        raise RuntimeError('boom')
+    monkeypatch.setattr(cli, 'update_market_evolution_history', fail, raising=False)
+    monkeypatch.setattr(cli, 'update_macro_regime_history', lambda *a, **k: [])
+    monkeypatch.setattr('engine_core.sentiment_review.adapters.td_reader.TDReader', lambda **k: SimpleNamespace(read=lambda *a: []))
+    assert cli.main(['shadow-eod', '--trade-date', '2026-01-12', '--td-config', str(tmp_path), '--shadow-dir', str(tmp_path)]) is None
+    assert calls == [((str(tmp_path), tmp_path / 'market_evolution_history.jsonl', '2026-01-12'), {'intraday_only': False})]
+    assert json.loads(state.read_text())['last_eod_date'] == '2026-01-12'
+    assert (tmp_path / 'daily_summary' / '2026-01-12.json').exists()
+    assert '[evolution_warn]' in capsys.readouterr().err
+
+
+def test_cli_sync_evolution_history(tmp_path, monkeypatch, capsys):
+    from engine_core.strategy_engine import cli
+    calls = []
+    monkeypatch.setattr(cli, 'update_market_evolution_history', lambda *a, **k: calls.append((a, k)) or {'trade_date': '2026-12-07'}, raising=False)
+    cli.main(['sync-evolution-history', '--td-config', str(tmp_path), '--out', str(tmp_path / 'out'), '--trade-date', '2026-12-07', '--sync-all', '--force'])
+    assert calls == [((str(tmp_path), str(tmp_path / 'out'), '2026-12-07'), {'intraday_only': False, 'sync_all': True, 'force': True})]
+    assert '2026-12-07' in capsys.readouterr().out
+
+
+@pytest.mark.live
+def test_update_live_eod_contract(tmp_path):
+    from engine_core.strategy_engine.market_evolution import update_market_evolution_history
+    rec = update_market_evolution_history('/home/exedev/validation/operator-runs/taos-cfg', tmp_path / 'evo_eod.jsonl', '2026-12-07', intraday_only=False)
+    assert rec['is_complete_eod'] is True
+    assert rec['eod_was_bull_trap'] == 1
+    assert rec['eod_distress_score'] is not None and rec['eod_distress_score'] > 0.7
+    assert rec['y_intraday_45_c'] is not None and rec['y_intraday_45_c'] < 0
+    assert rec['post45_hp_1500_top5_net_yi'] is not None

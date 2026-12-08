@@ -14,6 +14,17 @@ from .unified_portfolio import B1, C6, DT, UNIFIED_PORTFOLIO_NAME, UnifiedPortfo
 from .mailer import build_intraday_shadow_email, build_eod_shadow_email, build_daily_summary_payload, render_daily_summary_md, send_shadow_email, build_c6_preopen_email, build_auction_preopen_email, build_v1_open_email
 from dataclasses import asdict
 from .market_history import run_market_history_sync, load_preopen_market_history, write_preopen_market_history_artifact
+from .market_evolution import update_market_evolution_history
+
+
+def _record_market_evolution_safe(td_config, out_path, trade_date, *, intraday_only):
+    if not td_config or not Path(str(td_config)).exists():
+        return None
+    try:
+        return update_market_evolution_history(td_config, out_path, trade_date, intraday_only=intraday_only)
+    except Exception as exc:
+        print(f'[evolution_warn] {trade_date} intraday_only={intraday_only}: {type(exc).__name__}: {exc}', file=sys.stderr)
+        return None
 
 
 def _simulate(snapshots, spec, cost, omit=None):
@@ -277,6 +288,12 @@ def main(argv=None):
     macro.add_argument('--out', required=True)
     macro.add_argument('--start', default='2026-05-12')
     macro.add_argument('--end', required=True)
+    evolution = sub.add_parser('sync-evolution-history')
+    evolution.add_argument('--td-config', required=True)
+    evolution.add_argument('--out', required=True)
+    evolution.add_argument('--trade-date')
+    evolution.add_argument('--sync-all', action='store_true')
+    evolution.add_argument('--force', action='store_true')
     back = sub.add_parser('backtest', aliases=['simulate'])
     back.add_argument('--dataset', required=True)
     back.add_argument('--td-config', required=True)
@@ -406,6 +423,10 @@ def main(argv=None):
             code = 1
         print(json.dumps(response, ensure_ascii=False, allow_nan=False))
         return code
+    if args.command == 'sync-evolution-history':
+        result = update_market_evolution_history(args.td_config, args.out, args.trade_date, intraday_only=False, sync_all=args.sync_all, force=args.force)
+        print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+        return
     if args.command == 'seed-macro-history':
         records = update_macro_regime_history(args.td_config, args.out, args.start, args.end)
         print(f'Seeded {len(records)} macro history records')
@@ -473,6 +494,7 @@ def main(argv=None):
                 temp_log.replace(log)
                 _write_json(state_path, {**(saved or {}), 'last_trade_date': args.trade_date, 'ledger': ledger.to_dict(), 'stock_names': decision['stock_names'], 'portfolio_state': portfolio_state})
                 print(json.dumps({'strategy': name, 'regime': decision['regime']['label'], 'trades': len(decision['execution']['trades'])}, ensure_ascii=False))
+        _record_market_evolution_safe(args.td_config, root / 'market_evolution_history.jsonl', args.trade_date, intraday_only=True)
         _write_daily_summary(root, args.trade_date)
         if args.email_to:
             return _send_from_logs(root, args, intraday=True)
@@ -523,6 +545,7 @@ def main(argv=None):
             _write_json(state, {**saved, 'last_eod_date': args.trade_date, 'ledger': ledger.to_dict()})
             print(json.dumps({'strategy': name, 'nav': mark['nav'], 'cash': mark['cash']}, ensure_ascii=False))
         update_macro_regime_history(args.td_config, root / 'macro_regime_history.jsonl', end_date=args.trade_date)
+        _record_market_evolution_safe(args.td_config, root / 'market_evolution_history.jsonl', args.trade_date, intraday_only=False)
         _write_daily_summary(root, args.trade_date)
         if args.email_to:
             return _send_from_logs(root, args, intraday=False)
