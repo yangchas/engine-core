@@ -162,6 +162,45 @@ def test_selector_limit_order_and_half_summary():
     assert '预期差双模(减半) → 预期差候选' in payload['strategies'][0]['derivation']
 
 @pytest.mark.live
+def test_real_ipo_filter_and_divergence_brake(monkeypatch):
+    import sys
+    from engine_core.strategy_engine import adapters
+
+    original = adapters._compute_egc45_inputs
+    observed = {}
+    def observe(*args):
+        def trace(frame, event, arg):
+            if frame.f_code is original.__code__ and event == 'return':
+                observed[args[1]] = {key: frame.f_locals[key] for key in ('market', 'links', 'features')}
+                observed[args[1]]['counts'] = {s: sum(s in args[2][d] for d in args[3])
+                                                for s in ('301661', '688845', '001381')}
+            return trace
+        sys.settrace(trace)
+        try:
+            return original(*args)
+        finally:
+            sys.settrace(None)
+    monkeypatch.setattr(adapters, '_compute_egc45_inputs', observe)
+    snapshots = {day: adapters.load_live_shadow_snapshot(day, '/home/exedev/validation/operator-runs/taos-cfg',
+        shadow_dir='/home/exedev/core-data/shadow_strategies', extra_needs=('plate_members', 't4500', 'egc45', 't4545'))
+        for day in ('2026-12-08', '2026-12-04', '2026-11-03', '2026-11-12')}
+    for day, symbols in [('2026-12-08', ('301661', '688845')), ('2026-11-03', ('001381',))]:
+        for symbol in symbols:
+            assert observed[day]['counts'][symbol] < 5
+            assert symbol not in {row[0] for row in observed[day]['market']}
+            assert symbol not in observed[day]['links']
+            assert symbol not in observed[day]['features']
+            assert symbol not in {row['symbol'] for row in snapshots[day].egc45_candidates}
+    assert snapshots['2026-12-08'].egc45_meta['div45'] == pytest.approx(-1.866312, abs=1e-5)
+    assert [p[0] for p in spec().selector.select(snapshots['2026-12-08']).picks] == ['600127', '002565', '603667']
+    for day in ('2026-12-04', '2026-11-12'):
+        assert snapshots[day].egc45_meta['div45'] >= 3.5
+        decision = spec().regime.detect(snapshots[day])
+        assert decision.label == 'EGC45_OFF' and decision.target_exposure == 0
+        assert 'DIV45_BRAKE' in decision.reasons
+
+
+@pytest.mark.live
 def test_hot_plate_required_slots_do_not_query_td(monkeypatch):
     import taos
     from engine_core.strategy_engine import adapters
