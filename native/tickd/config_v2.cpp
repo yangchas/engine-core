@@ -26,7 +26,10 @@ ConfigManagerV2::ConfigManagerV2() {
 
 void ConfigManagerV2::reload_from_environment() {
     const std::string data_source = read_env_string("DATA_SOURCE", "");
-    if (data_source == "tdengine_replay" || data_source == "replay") {
+    config_.use_unix_socket = data_source == "unix" || data_source == "unix_socket";
+    if (config_.use_unix_socket) {
+        config_.runtime_mode = RuntimeMode::Live;
+    } else if (data_source == "tdengine_replay" || data_source == "replay") {
         config_.runtime_mode = RuntimeMode::Replay;
     } else if (data_source == "rabbitmq" || data_source == "live") {
         config_.runtime_mode = RuntimeMode::Live;
@@ -42,6 +45,14 @@ void ConfigManagerV2::reload_from_environment() {
     config_.rabbitmq.consume_timeout_ms = read_env_int("RABBITMQ_CONSUME_TIMEOUT_MS", config_.rabbitmq.consume_timeout_ms);
     config_.rabbitmq.heartbeat_seconds = read_env_int("RABBITMQ_HEARTBEAT_SECONDS", config_.rabbitmq.heartbeat_seconds);
 
+    config_.unix_socket.socket_path = read_env_string("UNIX_SOCKET_PATH", config_.unix_socket.socket_path);
+    config_.unix_socket.listen_mode = read_env_bool("UNIX_SOCKET_LISTEN", config_.unix_socket.listen_mode);
+    const std::string unix_mode = read_env_string("UNIX_SOCKET_MODE", "");
+    if (unix_mode == "listen") config_.unix_socket.listen_mode = true;
+    if (unix_mode == "connect") config_.unix_socket.listen_mode = false;
+    config_.unix_socket.consume_timeout_ms = read_env_int("UNIX_SOCKET_CONSUME_TIMEOUT_MS", config_.unix_socket.consume_timeout_ms);
+    config_.unix_socket.connect_timeout_ms = read_env_int("UNIX_SOCKET_CONNECT_TIMEOUT_MS", config_.unix_socket.connect_timeout_ms);
+
     config_.redis.host = read_env_string("REDIS_HOST", config_.redis.host);
     config_.redis.port = read_env_int("REDIS_PORT", config_.redis.port);
     config_.redis.db = read_env_int("REDIS_DB", config_.redis.db);
@@ -54,6 +65,8 @@ void ConfigManagerV2::reload_from_environment() {
         read_env_string("REDIS_LEGACY_ANCHOR_PREFIX", config_.redis.legacy_anchor_prefix);
     config_.redis.core_auction_full_prefix =
         read_env_string("REDIS_CORE_AUCTION_FULL_PREFIX", config_.redis.core_auction_full_prefix);
+    config_.redis.opening_cutoff_prefix = read_env_string("REDIS_OPENING_CUTOFF_PREFIX", config_.redis.opening_cutoff_prefix);
+    config_.redis.open2m_summary_prefix = read_env_string("REDIS_OPEN2M_SUMMARY_PREFIX", config_.redis.open2m_summary_prefix);
     config_.redis.quote_ttl_seconds = read_env_int("REDIS_QUOTE_TTL_SECONDS", config_.redis.quote_ttl_seconds);
     config_.redis.auction_ttl_seconds = read_env_int("REDIS_AUCTION_TTL_SECONDS", config_.redis.auction_ttl_seconds);
     config_.redis.auction_top_n = read_env_int("REDIS_AUCTION_TOP_N", config_.redis.auction_top_n);
@@ -86,6 +99,8 @@ void ConfigManagerV2::reload_from_environment() {
         read_env_int("REPORT_INTERVAL_SECONDS", config_.processing.report_interval_seconds);
     config_.processing.q2_min_write_interval_ms =
         read_env_int("Q2_MIN_WRITE_INTERVAL_MS", config_.processing.q2_min_write_interval_ms);
+    config_.processing.q2_keepalive_interval_ms = read_env_int("Q2_KEEPALIVE_INTERVAL_MS", config_.processing.q2_keepalive_interval_ms);
+    config_.processing.live_write_tdengine = read_env_bool("LIVE_WRITE_TDENGINE", config_.processing.live_write_tdengine);
     config_.processing.a2_latest_interval_ms =
         read_env_int("A2_LATEST_INTERVAL_MS", config_.processing.a2_latest_interval_ms);
     config_.processing.runtime_interval_ms =
@@ -134,6 +149,22 @@ CommandLineParseResult ConfigManagerV2::apply_command_line_to_config(int argc, c
         }
         if (arg == "--live" || arg == "-l") {
             config.runtime_mode = RuntimeMode::Live;
+            continue;
+        }
+        if (arg == "--unix-socket") {
+            const char* value = require_value(arg.c_str());
+            if (!result.ok) return result;
+            config.unix_socket.socket_path = value;
+            config.use_unix_socket = true;
+            config.runtime_mode = RuntimeMode::Live;
+            continue;
+        }
+        if (arg == "--unix-socket-listen" || arg == "--unix-socket-connect") {
+            config.unix_socket.listen_mode = arg == "--unix-socket-listen";
+            continue;
+        }
+        if (arg == "--live-write-tdengine" || arg == "--no-live-write-tdengine") {
+            config.processing.live_write_tdengine = arg == "--live-write-tdengine";
             continue;
         }
         if (arg == "--start" || arg == "-s") {
@@ -257,6 +288,9 @@ std::string ConfigManagerV2::usage_text(const char* program_name) {
         << "      --q2frame <path>        Write Q2Frame JSONL without opening Redis\n"
         << "      --auction-commands <path>\n"
         << "                               Replay-only journal of existing auction Redis commands\n"
+        << "      --unix-socket <path>    Use Unix socket live source\n"
+        << "      --unix-socket-listen / --unix-socket-connect\n"
+        << "      --live-write-tdengine / --no-live-write-tdengine\n"
         << "      --queue <name>           RabbitMQ queue name\n"
         << "      --replay-table <name>    TDengine replay table, default stock_tick_v2\n"
         << "      --replay-write-redis     Write Redis while replaying, enabled by default\n"

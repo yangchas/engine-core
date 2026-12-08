@@ -119,10 +119,16 @@ bool RedisV2Writer::should_write_q2(const QuoteState& state, int64_t logical_ts_
     if (!initialized_ || state.symbol[0] == '\0' || !is_equity_alias_state(state)) {
         return false;
     }
+    const bool keepalive_due = config_.processing.q2_keepalive_interval_ms > 0 &&
+        state.ts_ms > 0 && state.last_written_ts_ms > 0 &&
+        state.ts_ms > state.last_written_ts_ms &&
+        logical_ts_ms - state.last_written_ts_ms >= config_.processing.q2_keepalive_interval_ms;
     if (state.dirty_mask == DIRTY_NONE &&
-        !(state.auction_fields_reset_pending && state.ts_ms > 0)) {
+        !(state.auction_fields_reset_pending && state.ts_ms > 0) && !keepalive_due) {
         return false;
     }
+
+    if (keepalive_due) return true;
 
     const bool has_anchor_dirty = (state.dirty_mask & (DIRTY_A20 | DIRTY_A24 | DIRTY_A25)) != 0;
     if (has_anchor_dirty) {
@@ -455,7 +461,7 @@ std::vector<RedisCommand> RedisV2Writer::build_opening_cutoff_commands(
         &limit_state_valid_count,
         &invalid_row_count
     );
-    const std::string prefix = "market:opening:cutoff:" + date + ":0932";
+    const std::string prefix = config_.redis.opening_cutoff_prefix + date + ":0932";
     const std::string payload_key = prefix + ":payload";
     const std::string meta_key = prefix + ":meta";
 
@@ -547,13 +553,13 @@ std::vector<RedisCommand> RedisV2Writer::build_runtime_commands(
     if (!open_2m_summary_json.empty() && !trade_date_iso.empty()) {
         RedisCommand open_2m_set;
         open_2m_set.type = RedisCommandType::SetString;
-        open_2m_set.key = "market:open2m:summary:" + trade_date_iso;
+        open_2m_set.key = config_.redis.open2m_summary_prefix + trade_date_iso;
         open_2m_set.value = open_2m_summary_json;
         commands.emplace_back(std::move(open_2m_set));
 
         RedisCommand open_2m_expire;
         open_2m_expire.type = RedisCommandType::Expire;
-        open_2m_expire.key = "market:open2m:summary:" + trade_date_iso;
+        open_2m_expire.key = config_.redis.open2m_summary_prefix + trade_date_iso;
         open_2m_expire.ttl_seconds = config_.redis.quote_ttl_seconds;
         commands.emplace_back(std::move(open_2m_expire));
     }

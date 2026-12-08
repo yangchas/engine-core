@@ -63,7 +63,7 @@ std::vector<std::string> TdengineRowAdapter::field_names(TAOS_FIELD* fields, int
     }
     names.reserve(static_cast<std::size_t>(field_count));
     for (int i = 0; i < field_count; ++i) {
-        names.emplace_back(fields[i].name ? fields[i].name : "");
+        names.emplace_back(fields[i].name);
     }
     return names;
 }

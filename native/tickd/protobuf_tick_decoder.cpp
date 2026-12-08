@@ -60,6 +60,14 @@ SourceTickRecord from_proto_record(const dataservice::DataRecord& record) {
     source.symbol = record.symbol();
     source.exchange = record.exchange();
     source.market = record.market();
+    source.inst_vol = record.inst_vol();
+    source.inst_amt = record.inst_amt();
+    source.large_net = record.large_net();
+    source.limit_up = record.limit_up();
+    source.limit_down = record.limit_down();
+    source.limit_band_bp = static_cast<int16_t>(record.limit_band_bp());
+    source.no_price_limit = record.no_price_limit();
+    source.is_st = record.is_st();
     return source;
 }
 #endif
