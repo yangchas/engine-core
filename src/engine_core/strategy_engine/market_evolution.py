@@ -85,6 +85,11 @@ def compute_evolution_scores(records):
         row.update(axis1_prior_exhaustion=axis1, axis2_old_surrender=axis2,
                    axis3_intraday_reflow=axis3, clearing_score=clearing,
                    bulltrap_risk_score=risk, evolution_alert=alert)
+        for key in ('wdr_2d_mean', 'aft_bleed_2d_sum', 'distress_delta_1d',
+                    'axis1_prior_exhaustion', 'axis2_old_surrender', 'axis3_intraday_reflow',
+                    'clearing_score', 'bulltrap_risk_score'):
+            if row[key] is not None:
+                row[key] = round(row[key], 4)
     return rows
 
 
