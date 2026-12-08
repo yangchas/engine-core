@@ -251,7 +251,7 @@ def _empty_picks():
 def _brake_labels(payload):
     names = payload.get('symbol_names') or {}
     times = payload.get('sev_pos_trigger_times') or {}
-    return [f"{symbol} {names.get(symbol) or '未知'} {times.get(symbol) or '未知'}"
+    return [' '.join(str(v) for v in (symbol, names.get(symbol), times.get(symbol)) if v)
             for symbol in payload.get('sev_pos_trigger_symbols') or []]
 
 
@@ -262,11 +262,11 @@ def _risk_lines(payload):
     count = payload.get('active_monitoring_count')
     if isinstance(count, (int, float)) and count > 0:
         lines.append(f'🏛️ 真监管 · 重点监控 {count}只')
-        lines.extend(f"{s} {names.get(s) or '未知'} {windows.get(s) or '未知'}" for s in payload.get('active_monitoring_symbols') or [])
+        lines.extend(' '.join(str(v) for v in (s, names.get(s), windows.get(s)) if v) for s in payload.get('active_monitoring_symbols') or [])
     if _alert(payload):
         lines.extend([_warning_text(payload), *_brake_labels(payload)])
     rooms = payload.get('near_severe_rooms') or {}
-    near = [f"{s} {names.get(s) or '未知'}(余{_num(rooms.get(s), '%', True, 1)})" for s in payload.get('near_severe_symbols') or []]
+    near = [f"{s}{' '+str(names[s]) if names.get(s) else ''}(余{_num(rooms.get(s), '%', True, 1)})" for s in payload.get('near_severe_symbols') or []]
     if near:
         lines.append('临近冲线: ' + '、'.join(near))
     return lines
@@ -280,12 +280,12 @@ def _compact_warning(payload, warning=None):
     def pills(labels):
         return ' '.join(f'<span style="display:inline-block;background:#fff;border-radius:10px;padding:1px 6px;margin:2px">{_esc(label)}</span>' for label in labels)
     if isinstance(count, (int, float)) and count > 0:
-        labels = [f"{s} {names.get(s) or '未知'} {windows.get(s) or '未知'}" for s in payload.get('active_monitoring_symbols') or []]
+        labels = [' '.join(str(v) for v in (s, names.get(s), windows.get(s)) if v) for s in payload.get('active_monitoring_symbols') or []]
         blocks.append(f'<div class="core-block" style="background:#FFF1F2;color:#9F1239;border:1px solid #FECDD3;border-radius:6px;padding:6px">🏛️ 真监管 · 重点监控 {_esc(count)}只<br>{pills(labels)}</div>')
     if _alert(payload) or payload.get('near_severe_symbols'):
         title = _warning_text(payload) if _alert(payload) else '⚠️ 本地偏离风险'
         rooms = payload.get('near_severe_rooms') or {}
-        near = [f"{s} {names.get(s) or '未知'}(余{_num(rooms.get(s), '%', True, 1)})" for s in payload.get('near_severe_symbols') or []]
+        near = [f"{s}{' '+str(names[s]) if names.get(s) else ''}(余{_num(rooms.get(s), '%', True, 1)})" for s in payload.get('near_severe_symbols') or []]
         blocks.append(f'<div class="core-block" style="background:#FFFBEB;color:#92400E;border:1px solid #FDE68A;border-radius:6px;padding:6px">{_esc(title)}<br>{pills(_brake_labels(payload))}' + (f'<div>{_esc("临近冲线: " + "、".join(near))}</div>' if near else '') + '</div>')
     return ''.join(blocks)
 
@@ -693,12 +693,19 @@ def build_daily_summary_payload(trade_date, intraday_decisions=None, eod_marks=N
             picks = selection.get('picks')
             count = f'({len(picks)}股)' if isinstance(picks, (list, tuple)) else ''
             chain = f'{prefix} → {themes}{count}'
+            if (pct > 0 and not label.startswith('UNIFIED_') and label != 'DRAIN_EXIT'
+                    and selection.get('picks') == []
+                    and not any(t.get('side') == 'BUY' for t in (rec.get('execution') or {}).get('trades', []))
+                    and not marks.get(name, {}).get('positions')):
+                pct = 0
+                chain = f'{prefix} → 无候选(空仓观望)'
         import re
         chain = re.sub(r'(?<!\d)\d{6}(?!\d)', '', chain)
         nav = marks.get(name, {}).get('nav')
         nav = float(nav) if isinstance(nav, (int, float)) else None
-        strategies.append({'name': name, 'exposure_pct': pct, 'derivation': chain,
-                           'nav': nav, 'ret_pct': (nav - 1) * 100 if nav is not None else None})
+        strategies.append({'name': name, 'display_name': _display_name(name), 'exposure_pct': pct, 'derivation': chain,
+                           'nav': nav, 'ret_pct': (nav - 1) * 100 if nav is not None else None,
+                           'positions': _positions(marks[name].get('positions', []), marks[name].get('stock_names', {})) if name in marks else None})
     return {'trade_date': str(trade_date), 'macro': macro, 'strategies': strategies}
 
 
@@ -770,8 +777,15 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None
     artifact = read_preopen_market_history_artifact(shadow_dir, trade_date) if shadow_dir else None
     decision_records = _by_name(intraday_decisions or {})
     recap_artifact = artifact
-    if isinstance(artifact, dict) and 'dt_s3_seat_follow' not in decision_records:
-        recap_artifact = {**artifact, 'dt_seat_tags': {}}
+    if isinstance(artifact, dict):
+        symbol_names = dict(artifact.get('symbol_names') or {})
+        for record in (*_by_name(marks).values(), *decision_records.values()):
+            for symbol, stock_name in (record.get('stock_names') or {}).items():
+                if stock_name and not symbol_names.get(symbol):
+                    symbol_names[symbol] = stock_name
+        recap_artifact = {**artifact, 'symbol_names': symbol_names}
+        if 'dt_s3_seat_follow' not in decision_records:
+            recap_artifact['dt_seat_tags'] = {}
     recap = _preopen_summary(recap_artifact, decision_records)
     if not intraday_decisions and not recap:
         return _legacy_eod_shadow_email(trade_date, marks, recipients=recipients, subject_prefix=subject_prefix, macro_record=macro_record)
@@ -791,7 +805,7 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None
         cards.append(_eod_row(name, mark, deriv, positions))
     if recap:
         lines.extend(['盘前监管与龙虎榜复盘摘要' if 'dt_s3_seat_follow' in decision_records else '盘前监管复盘摘要', *recap])
-    recap_html = _compact_warning(artifact) if artifact else ''
+    recap_html = _compact_warning(recap_artifact) if recap_artifact else ''
     header = _compact_header('18:10', trade_date, len(by_name_marks), '多策略推导线与仓位', count_label=f'{len(by_name_marks)}策略')
     footer = _footer('只读影子验证，不构成交易指令')
     return _message(subject, lines, recipients, _compact_page(header + _eod_macro_card(macro_record) + ''.join(cards) + recap_html + footer))

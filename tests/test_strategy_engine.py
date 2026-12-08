@@ -1392,3 +1392,46 @@ def test_td_limit_up_cache_conversion_and_missing_dates():
     result, source = adapters._resonance_cache(LateReader(), [kept], dates, '2026-12-01')
     assert source == 'degraded_missing_limit_up'
     assert result == [kept]
+
+
+def test_summary_empty_auction_and_settled_positions():
+    from engine_core.strategy_engine.mailer import build_daily_summary_payload
+    name = 'dt_s3_seat_follow'
+    decisions = {name: {'regime': {'label': 'AUCTION_ON', 'target_exposure': 0.5},
+                        'selection': {'picks': []}, 'execution': {'trades': []}}}
+    result = build_daily_summary_payload('2026-12-08', decisions)['strategies'][0]
+    assert result['exposure_pct'] == 0
+    assert result['derivation'] == 'AUCTION_ON 竞价信号 → 无候选(空仓观望)'
+    assert result['positions'] is None
+
+
+def test_compact_warning_missing_symbol_names():
+    from engine_core.strategy_engine.mailer import _compact_warning
+    payload = {'active_monitoring_count': 1, 'active_monitoring_symbols': ['000001'],
+               'sev_pos_trigger_symbols': ['000002'], 'near_severe_symbols': ['000003'],
+               'near_severe_rooms': {'000003': 1.0}}
+    rendered = _compact_warning(payload)
+    assert '未知' not in rendered
+    assert all(symbol in rendered for symbol in payload['active_monitoring_symbols'])
+    assert '000003' in rendered
+
+
+def test_close_section_names_order_positions_and_unsettled(monkeypatch):
+    from pathlib import Path
+    from engine_core.email_board import _render_shadow_strategy_section
+    from engine_core.strategy_engine.mailer import build_daily_summary_payload
+    decisions = {'b1_dual_green': {'regime': {'target_exposure': 0, 'label': 'BEAR_CASH'}},
+                 'unified_ab50_dtcool0': {'regime': {'target_exposure': 0, 'label': 'UNIFIED_IDLE'}}}
+    marks = {'unified_ab50_dtcool0': {'positions': [{'symbol': '000001', 'qty': 100, 'cost_basis': 10}],
+                                      'stock_names': {'000001': '测试股份'}}}
+    payload = build_daily_summary_payload('2026-12-07', decisions, marks)
+    result = payload['strategies']
+    assert [item['name'] for item in result] == list(decisions)
+    assert '测试股份' in result[1]['positions']
+    assert next(x for x in result if x['name'] == 'b1_dual_green')['display_name'].startswith('牛熊双模快打')
+    monkeypatch.setattr(Path, 'read_text', lambda self, **kwargs: json.dumps(payload))
+    section = _render_shadow_strategy_section('2026-12-08')
+    assert section.index('unified_ab50_dtcool0') < section.index('b1_dual_green')
+    assert '牛熊双模快打(09:45买) [b1_dual_green]' in section
+    assert '测试股份' in section
+    assert 'NAV — (—)' in section and 'NAV 未知' not in section
