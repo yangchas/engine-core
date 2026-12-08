@@ -74,7 +74,7 @@ RuntimePipelineResult RuntimePipeline::process_batch(
     }
     result.redis_format_stats = RedisCommandFormatter::estimate(result.redis_commands);
     const bool write_tdengine = !config_.processing.dry_run &&
-        (batch.mode != RuntimeMode::Replay || config_.replay.write_tdengine);
+        (batch.mode == RuntimeMode::Replay ? config_.replay.write_tdengine : config_.processing.live_write_tdengine);
     if (write_tdengine) {
         result.tdengine_statements = tdengine_writer_.build_batch_statements(
             batch,
@@ -145,7 +145,7 @@ RuntimePipelineResult RuntimePipeline::process_clock(int64_t logical_ts_ms, uint
     result.redis_format_stats = RedisCommandFormatter::estimate(result.redis_commands);
 
     const bool write_tdengine = !config_.processing.dry_run &&
-        (config_.runtime_mode != RuntimeMode::Replay || config_.replay.write_tdengine);
+        (config_.runtime_mode == RuntimeMode::Replay ? config_.replay.write_tdengine : config_.processing.live_write_tdengine);
     if (write_tdengine) {
         result.tdengine_statements = tdengine_writer_.build_clock_statements(
             engine_.quote_store(),

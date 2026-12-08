@@ -19,6 +19,13 @@ struct RabbitMqConfig {
     int heartbeat_seconds = 30;
 };
 
+struct UnixSocketConfig {
+    std::string socket_path;
+    bool listen_mode = true;
+    int consume_timeout_ms = 250;
+    int connect_timeout_ms = 1000;
+};
+
 struct RedisConfig {
     std::string host = "localhost";
     int port = 6379;
@@ -30,6 +37,8 @@ struct RedisConfig {
     std::string legacy_auction_prefix = "market:auction:";
     std::string legacy_anchor_prefix = "market:auction:anchor:";
     std::string core_auction_full_prefix = "core:auction:full:";
+    std::string opening_cutoff_prefix = "market:opening:cutoff:";
+    std::string open2m_summary_prefix = "market:open2m:summary:";
     int quote_ttl_seconds = 86400;
     int auction_ttl_seconds = 172800;
     int auction_top_n = 200;
@@ -72,6 +81,8 @@ struct ProcessingConfig {
     int volatility_threshold_ms = 10000;
 
     int q2_min_write_interval_ms = 400;
+    int q2_keepalive_interval_ms = 20000;
+    bool live_write_tdengine = true;
     int a2_latest_interval_ms = 1000;
     int runtime_interval_ms = 2000;
     bool dry_run = false;
@@ -103,6 +114,8 @@ struct RuntimeKeysConfig {
 
 struct ConfigV2 {
     RuntimeMode runtime_mode = RuntimeMode::Live;
+    bool use_unix_socket = false;
+    UnixSocketConfig unix_socket;
     RabbitMqConfig rabbitmq;
     RedisConfig redis;
     TdengineConfig tdengine;

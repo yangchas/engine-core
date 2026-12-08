@@ -34,7 +34,7 @@ RedisExecutionResult HiredisRedisCommandExecutor::preflight() {
     redisReply* reply = static_cast<redisReply*>(redisCommand(context_, "PING"));
     if (!reply) {
         result.ok = false;
-        result.error = context_ && context_->errstr ? context_->errstr : "redis ping failed";
+        result.error = context_ ? context_->errstr : "redis ping failed";
         disconnect();
         return result;
     }
@@ -142,7 +142,7 @@ bool HiredisRedisCommandExecutor::connect(RedisExecutionResult& result) {
     context_ = redisConnectWithTimeout(config_.redis.host.c_str(), config_.redis.port, connect_timeout);
     if (!context_ || context_->err) {
         result.ok = false;
-        result.error = context_ && context_->errstr ? context_->errstr : "redis connect failed";
+        result.error = context_ ? context_->errstr : "redis connect failed";
         disconnect();
         return false;
     }
@@ -199,7 +199,7 @@ bool HiredisRedisCommandExecutor::append(const RedisArgvCommand& command, RedisE
     }
     if (redisAppendCommandArgv(context_, static_cast<int>(argv.size()), argv.data(), argvlen.data()) != REDIS_OK) {
         result.ok = false;
-        result.error = context_ && context_->errstr ? context_->errstr : "redis append failed";
+        result.error = context_ ? context_->errstr : "redis append failed";
         return false;
     }
     return true;
@@ -213,7 +213,7 @@ bool HiredisRedisCommandExecutor::drain(int expected_replies, RedisExecutionResu
                 freeReplyObject(reply_void);
             }
             result.ok = false;
-            result.error = context_ && context_->errstr ? context_->errstr : "redis get reply failed";
+            result.error = context_ ? context_->errstr : "redis get reply failed";
             return false;
         }
         auto* reply = static_cast<redisReply*>(reply_void);

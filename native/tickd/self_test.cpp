@@ -1,6 +1,11 @@
 #include "self_test.h"
 
+#include <chrono>
 #include <cstdio>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
@@ -37,6 +42,8 @@
 #include "td_replay_tick_source.h"
 #include "tdengine_row_adapter.h"
 #include "tdengine_v2_writer.h"
+#include "unix_socket_tick_source.h"
+#include "quote_calculator.h"
 
 #if defined(TICKD_ENABLE_ZLIB)
 #include <zlib.h>
@@ -67,7 +74,8 @@ private:
 class RecordingTDExecutor final : public ITDengineCommandExecutor {
 public:
     explicit RecordingTDExecutor(std::vector<std::string>& calls) : calls_(calls) {}
-    TDengineExecutionResult preflight() override { return {}; }
+    TDengineExecutionResult preflight() override { ++preflights; return {}; }
+    int preflights = 0;
     TDengineExecutionResult execute(const std::vector<std::string>&) override {
         calls_.push_back("tdengine");
         return {};
@@ -226,6 +234,12 @@ public:
     std::vector<RedisCommand> executed;
 };
 
+std::ifstream open_tick_fixture(const char* relative_path) {
+    std::ifstream input(relative_path);
+    if (!input) input.open(std::string("native/tickd/") + relative_path);
+    return input;
+}
+
 bool expect(bool condition, const char* message) {
     if (!condition) {
         std::cerr << "self-test failed: " << message << std::endl;
@@ -300,12 +314,114 @@ bool test_c1574_real_book_amounts() {
     fields = writer.build_q2_fields(state);
     if (!expect((state.dirty_mask & DIRTY_QUOTE_CORE) && writer.should_write_q2(state, batch.logical_ts_ms) &&
                 field_is(fields, "b1a", "9300000") && field_is(fields, "a1a", "223200"), "C1574 ask appearance dirties q2")) return false;
+    writer.mark_q2_written(state, batch.logical_ts_ms);
+    state.auction_fields_reset_pending = false;
+    const int64_t written_ts = state.last_written_ts_ms;
+    if (!expect(!writer.should_write_q2(state, written_ts + 20000), "C1771 no tick means no keepalive")) return false;
+    changed.ts_ms = written_ts + 5000;
+    batch.logical_ts_ms = changed.ts_ms; batch.ticks = {changed};
+    engine.on_batch(batch);
+    if (!expect(state.dirty_mask == DIRTY_NONE && !writer.should_write_q2(state, batch.logical_ts_ms), "C1771 early tick does not write")) return false;
+    changed.ts_ms = written_ts + 20000;
+    batch.logical_ts_ms = changed.ts_ms; batch.ticks = {changed};
+    engine.on_batch(batch);
+    if (!expect(state.dirty_mask == DIRTY_NONE && writer.should_write_q2(state, batch.logical_ts_ms), "C1771 fresh tick triggers keepalive")) return false;
+    writer.mark_q2_written(state, batch.logical_ts_ms);
+    if (!expect(state.last_written_ts_ms == changed.ts_ms, "C1771 keepalive updates timestamp")) return false;
     return true;
 }
+
+#if defined(TICKD_ENABLE_PROTOBUF) && defined(TICKD_ENABLE_ZLIB)
+bool test_c1771_socket() {
+    dataservice::DataBatch batch;
+    auto* record = batch.add_records();
+    record->set_tss(make_local_ts_ms(2026, 4, 29, 9, 35, 0));
+    record->set_symbol("000001"); record->set_exchange("SZ"); record->set_market("sz");
+    record->set_lp(10.5f); record->set_lc(10.0f);
+    record->set_bp1(10.5f); record->set_bv1(1000);
+    record->set_inst_vol(123); record->set_inst_amt(456); record->set_large_net(-78);
+    record->set_limit_up(10.5); record->set_limit_down(9.5);
+    record->set_limit_band_bp(500); record->set_is_st(true);
+    std::string plain; if (!expect(batch.SerializeToString(&plain), "C1771 serialize")) return false;
+    z_stream stream{};
+    if (!expect(deflateInit2(&stream, Z_BEST_SPEED, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) == Z_OK, "C1771 gzip init")) return false;
+    std::string compressed(compressBound(plain.size()) + 32, '\0');
+    stream.next_in = reinterpret_cast<Bytef*>(&plain[0]); stream.avail_in = static_cast<uInt>(plain.size());
+    stream.next_out = reinterpret_cast<Bytef*>(&compressed[0]); stream.avail_out = static_cast<uInt>(compressed.size());
+    const int zresult = deflate(&stream, Z_FINISH); compressed.resize(stream.total_out); deflateEnd(&stream);
+    if (!expect(zresult == Z_STREAM_END, "C1771 gzip")) return false;
+    dataservice::DataRequest request; request.set_compression(dataservice::GZIP); request.set_compressed_data(compressed);
+    std::string payload; if (!expect(request.SerializeToString(&payload), "C1771 request serialize")) return false;
+    const std::string header = "{\"record_count\":1,\"compression\":\"GZIP\",\"timestamp\":1777425845000,\"batch_id\":\"c1771\",\"proto_version\":\"v1\"}";
+    auto append_len = [](std::vector<char>& out, uint32_t n) {
+        out.push_back(static_cast<char>(n >> 24)); out.push_back(static_cast<char>(n >> 16));
+        out.push_back(static_cast<char>(n >> 8)); out.push_back(static_cast<char>(n));
+    };
+    std::vector<char> body; append_len(body, static_cast<uint32_t>(header.size()));
+    body.insert(body.end(), header.begin(), header.end()); body.insert(body.end(), payload.begin(), payload.end());
+    std::vector<char> frame; append_len(frame, static_cast<uint32_t>(body.size())); frame.insert(frame.end(), body.begin(), body.end());
+    const std::string path = "/tmp/tickd_selftest_" + std::to_string(getpid()) + ".sock";
+    ConfigV2 config; config.unix_socket.socket_path = path; config.unix_socket.consume_timeout_ms = 20;
+    UnixSocketTickSource source(config);
+    if (!expect(source.start(), "C1771 listen start")) return false;
+    const auto begin = std::chrono::steady_clock::now();
+    if (!expect(source.next_batch().status == TickSourceStatus::Empty &&
+        std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(250), "C1771 idle bounded")) return false;
+    sockaddr_un address{}; address.sun_family = AF_UNIX; std::memcpy(address.sun_path, path.c_str(), path.size() + 1);
+    auto connect_peer = [&]() { int fd = ::socket(AF_UNIX, SOCK_STREAM, 0); if (fd >= 0 && ::connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0) return fd; if (fd >= 0) ::close(fd); return -1; };
+    auto consume = [&](UnixSocketTickSource& input, int fd) {
+        if (::send(fd, frame.data(), 2, 0) != 2) return false;
+        for (int i = 0; i < 2; ++i) if (input.next_batch().status != TickSourceStatus::Empty) return false;
+        if (::send(fd, frame.data() + 2, frame.size() - 2, 0) != static_cast<ssize_t>(frame.size() - 2)) return false;
+        TickSourceResult result;
+        for (int i = 0; i < 5; ++i) { result = input.next_batch(); if (result.status != TickSourceStatus::Empty) break; }
+        if (result.status != TickSourceStatus::Ok || result.requires_ack || result.batch.ticks.size() != 1) return false;
+        const RawTick& tick = result.batch.ticks[0];
+        if (tick.inst_vol != 123 || tick.inst_amt_yuan != 456 || tick.large_net_yuan != -78 ||
+            tick.limit_up_milli != 10500 || tick.limit_down_milli != 9500 || tick.limit_band_bp != 500 || !tick.is_st || tick.no_price_limit) return false;
+        ConfigV2 engine_config; EngineCore engine(engine_config);
+        if (!engine.initialize()) return false;
+        engine.on_batch(result.batch);
+        bool matched = false;
+        engine.quote_store().for_each_active([&](const QuoteState& state) {
+            matched = state.inst_vol == 123 && state.inst_amt_yuan == 456 &&
+                state.large_net_yuan == -78 && state.limit_state == LimitState::Up;
+        });
+        return matched;
+    };
+    int peer = connect_peer(); if (!expect(peer >= 0 && consume(source, peer), "C1771 fragmented listen and fields")) return false;
+    ::close(peer); source.next_batch();
+    peer = connect_peer(); if (!expect(peer >= 0 && consume(source, peer), "C1771 listen reconnect")) return false;
+    ::close(peer); source.stop();
+    if (!expect(::access(path.c_str(), F_OK) != 0, "C1771 socket cleanup")) return false;
+    const int server = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (!expect(server >= 0 && ::bind(server, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0 && ::listen(server, 4) == 0, "C1771 connect server")) return false;
+    config.unix_socket.listen_mode = false; UnixSocketTickSource connector(config);
+    if (!expect(connector.start(), "C1771 connect start")) return false;
+    peer = ::accept(server, nullptr, nullptr);
+    if (!expect(peer >= 0 && consume(connector, peer), "C1771 connect mode")) return false;
+    ::close(peer); connector.next_batch();
+    bool reconnected = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < deadline) {
+        connector.next_batch();
+        pollfd incoming{server, POLLIN, 0};
+        if (::poll(&incoming, 1, 0) > 0) { reconnected = true; break; }
+    }
+    if (!expect(reconnected, "C1771 connect retries after EOF")) return false;
+    peer = ::accept(server, nullptr, nullptr);
+    if (!expect(peer >= 0 && consume(connector, peer), "C1771 connect reconnect frame")) return false;
+    ::close(peer); connector.stop(); ::close(server); ::unlink(path.c_str());
+    return true;
+}
+#endif
 
 }  // namespace
 
 bool run_self_test() {
+#if defined(TICKD_ENABLE_PROTOBUF) && defined(TICKD_ENABLE_ZLIB)
+    if (!test_c1771_socket()) return false;
+#endif
     if (!test_c1574_real_book_amounts()) return false;
     const std::string wire_header =
         "{\"record_count\":2,\"compression\":\"GZIP\",\"original_size\":100,"
@@ -665,6 +781,20 @@ bool run_self_test() {
     );
     if (!expect(proto_decode.ok, "protobuf request decode")) return false;
     if (!expect(decoded_records.size() == 1 && decoded_records[0].symbol == "000070", "protobuf decoded symbol")) return false;
+    if (!expect(decoded_records[0].inst_vol == 0 && decoded_records[0].inst_amt == 0 &&
+                decoded_records[0].large_net == 0 && decoded_records[0].limit_up == 0 &&
+                decoded_records[0].limit_down == 0 && decoded_records[0].limit_band_bp == 0 &&
+                !decoded_records[0].no_price_limit && !decoded_records[0].is_st, "C1771 old proto defaults")) return false;
+    proto_record->set_no_price_limit(true);
+    if (!expect(proto_batch.SerializeToString(&proto_batch_bytes), "C1771 no-limit serialize")) return false;
+    proto_request.set_compressed_data(proto_batch_bytes);
+    if (!expect(proto_request.SerializeToString(&proto_request_bytes), "C1771 no-limit request")) return false;
+    if (!expect(ProtobufTickDecoder::decode_data_request_payload(proto_request_bytes.data(), proto_request_bytes.size(), decoded_records).ok &&
+                decoded_records.size() == 1 && decoded_records[0].no_price_limit, "C1771 no-limit decode")) return false;
+    proto_record->set_no_price_limit(false);
+    if (!expect(proto_batch.SerializeToString(&proto_batch_bytes), "C1771 restore batch")) return false;
+    proto_request.set_compressed_data(proto_batch_bytes);
+    if (!expect(proto_request.SerializeToString(&proto_request_bytes), "C1771 restore request")) return false;
 
     const std::string live_header =
         "{\"record_count\":1,\"compression\":\"NONE\",\"original_size\":"
@@ -868,6 +998,14 @@ bool run_self_test() {
         cutoff_result.engine_stats.snapshot_trigger,
         ts_0932_10
     );
+    ConfigV2 shadow_cutoff_config = clock_pipeline_config;
+    shadow_cutoff_config.redis.opening_cutoff_prefix = "core:test:cutoff:";
+    RedisV2Writer shadow_cutoff_writer(shadow_cutoff_config);
+    if (!expect(shadow_cutoff_writer.initialize(), "C1771 shadow cutoff init")) return false;
+    const auto shadow_cutoff = shadow_cutoff_writer.build_opening_cutoff_commands(
+        clock_pipeline.engine().quote_store(), cutoff_result.engine_stats.snapshot_trigger, ts_0932_10);
+    if (!expect(!shadow_cutoff.empty() && shadow_cutoff[0].key.find("core:test:cutoff:") == 0 &&
+                shadow_cutoff[0].secondary_key.find("core:test:cutoff:") == 0, "C1771 shadow cutoff prefix")) return false;
     bool has_cutoff_publish = false;
     for (const RedisCommand& command : cutoff_commands) {
         if (command.type == RedisCommandType::AtomicCutoffPublish &&
@@ -1341,7 +1479,7 @@ bool run_self_test() {
     RedisV2Writer redis_writer(config);
     if (!expect(redis_writer.initialize(), "redis writer initialize")) return false;
     // C977: use the last real TD tick per symbol before the 0925 barrier.
-    std::ifstream c977_file("tests/fixtures/t1v2/auction_full_2026-11-11.json");
+    std::ifstream c977_file = open_tick_fixture("tests/fixtures/t1v2/auction_full_2026-11-11.json");
     std::stringstream c977_stream; c977_stream << c977_file.rdbuf();
     const std::string c977_text = c977_stream.str();
     const std::regex c977_object_re(R"(\{[^}]+\})");
@@ -1472,7 +1610,7 @@ bool run_self_test() {
         c977_cutoff_ok = c977_cutoff_batch.ticks.size() == 2 && c977_before_px > 0 && cmd.value.find("\"301718\":{\"price_milli\":" + std::to_string(c977_before_px)) != std::string::npos;
     if (!expect(c977_cutoff_ok, "C977 0920 retains real pre-cutoff price")) return false;
     // C976: TD rows are replayed individually so each price source is checked.
-    std::ifstream c976_fixture("tests/fixtures/t1v2/tick_2026-11-11_auction.json");
+    std::ifstream c976_fixture = open_tick_fixture("tests/fixtures/t1v2/tick_2026-11-11_auction.json");
     std::stringstream c976_stream;
     c976_stream << c976_fixture.rdbuf();
     const std::string c976_text = c976_stream.str();
@@ -1526,10 +1664,10 @@ bool run_self_test() {
                 c976_missing.find("\"a25_fb\":") == std::string::npos,
                 "C976 missing book has no price")) return false;
     // TD-stored upstream ticks: exercise the archive through its public writer.
-    std::ifstream fixture("tests/fixtures/t1v2/tick_2026-11-10_auction.json");
+    std::ifstream fixture = open_tick_fixture("tests/fixtures/t1v2/tick_2026-11-10_auction.json");
     std::stringstream fixture_stream;
     fixture_stream << fixture.rdbuf();
-    std::ifstream extra_fixture("tests/fixtures/t1v2/tick_2026-11-10_C958.json");
+    std::ifstream extra_fixture = open_tick_fixture("tests/fixtures/t1v2/tick_2026-11-10_C958.json");
     fixture_stream << extra_fixture.rdbuf();
     const std::string fixture_text = fixture_stream.str();
     const std::regex object_re(R"(\{[^}]+\})");
@@ -1830,6 +1968,31 @@ bool run_self_test() {
     if (!expect(execution_result.redis_committed_quotes > 0, "runtime execution coordinator commit count")) return false;
     if (!expect(count_dirty_quotes(pipeline.engine().quote_store()) == 0, "runtime pipeline dirty after commit")) return false;
     pipeline.shutdown();
+
+    ConfigV2 shadow_config = config;
+    shadow_config.runtime_mode = RuntimeMode::Live;
+    shadow_config.processing.live_write_tdengine = false;
+    shadow_config.redis.open2m_summary_prefix = "core:test:open2m:";
+    RuntimePipeline shadow_pipeline(shadow_config);
+    if (!expect(shadow_pipeline.initialize(), "C1771 shadow pipeline init")) return false;
+    TickBatch shadow_batch = trade_batch1; shadow_batch.mode = RuntimeMode::Live;
+    if (!expect(shadow_pipeline.process_batch(shadow_batch, {}).tdengine_statements.empty(), "C1771 live batch suppresses TD")) return false;
+    shadow_batch = trade_batch2; shadow_batch.mode = RuntimeMode::Live;
+    const auto shadow_result = shadow_pipeline.process_batch(shadow_batch, {});
+    bool shadow_summary = false;
+    for (const auto& command : shadow_result.redis_commands) {
+        if (command.key.find("core:test:open2m:") == 0) shadow_summary = true;
+        if (!expect(command.key.find("market:open2m:summary:") != 0, "C1771 no production summary")) return false;
+    }
+    if (!expect(shadow_summary && shadow_result.tdengine_statements.empty() &&
+                shadow_pipeline.process_clock(ts_0932_10, 4).tdengine_statements.empty(), "C1771 shadow summary and clock")) return false;
+    std::vector<std::string> shadow_calls;
+    RecordingTDExecutor shadow_td(shadow_calls);
+    TickSourceResult shadow_end; shadow_end.status = TickSourceStatus::EndOfStream;
+    RuntimeLoop shadow_loop(shadow_config, std::make_unique<FakeTickSource>(std::vector<TickSourceResult>{shadow_end}),
+                            null_redis_executor, shadow_td);
+    if (!expect(shadow_loop.run().ok && shadow_td.preflights == 0, "C1771 live skips TD preflight")) return false;
+    shadow_pipeline.shutdown();
 
     RuntimePipeline intraday_pipeline(config);
     if (!expect(intraday_pipeline.initialize(), "intraday runtime pipeline initialize")) return false;

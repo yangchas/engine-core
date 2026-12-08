@@ -1,6 +1,7 @@
 #include "tick_source_factory.h"
 
 #include "rabbitmq_tick_source.h"
+#include "unix_socket_tick_source.h"
 #include "td_replay_tick_source.h"
 #include "tickpack_tick_source.h"
 
@@ -12,6 +13,9 @@ std::unique_ptr<ITickSource> TickSourceFactory::create(const ConfigV2& config) {
             return std::make_unique<TickPackTickSource>(config);
         }
         return std::make_unique<TdReplayTickSource>(config);
+    }
+    if (config.use_unix_socket || !config.unix_socket.socket_path.empty()) {
+        return std::make_unique<UnixSocketTickSource>(config);
     }
     return std::make_unique<RabbitMqTickSource>(config);
 }

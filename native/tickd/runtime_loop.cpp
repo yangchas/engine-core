@@ -546,7 +546,7 @@ bool RuntimeLoop::should_preflight_tdengine() const {
     if (config_.processing.dry_run) {
         return false;
     }
-    return config_.runtime_mode != RuntimeMode::Replay || config_.replay.write_tdengine;
+    return config_.runtime_mode == RuntimeMode::Replay ? config_.replay.write_tdengine : config_.processing.live_write_tdengine;
 }
 
 bool RuntimeLoop::should_stop_after_empty(RuntimeLoopStats& stats) const {

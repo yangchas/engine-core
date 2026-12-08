@@ -40,6 +40,14 @@ message DataRecord {
   string symbol=30;
   string exchange=31;
   string market=32;
+  int64 inst_vol = 33;
+  int64 inst_amt = 34;
+  int64 large_net = 35;
+  double limit_up = 36;
+  double limit_down = 37;
+  int32 limit_band_bp = 38;
+  bool no_price_limit = 39;
+  bool is_st = 40;
 }
 
 message DataBatch {
