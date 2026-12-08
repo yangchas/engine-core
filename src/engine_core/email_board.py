@@ -1621,11 +1621,12 @@ def _render_shadow_strategy_section(trade_date: str) -> str:
     try:
         path = Path(os.environ.get('CORE_DATA_ROOT', '/home/exedev/core-data')) / 'shadow_strategies' / 'daily_summary' / f'{trade_date}.json'
         payload = json.loads(path.read_text(encoding='utf-8'))
-        strategies = payload['strategies']
+        from .strategy_engine.mailer import _display_name
+        strategies = sorted(payload['strategies'], key=lambda item: item.get('name') != 'unified_ab50_dtcool0')
         if not strategies:
             return ''
         def number(value, fmt, suffix=''):
-            return format(value, fmt) + suffix if isinstance(value, (int, float)) and math.isfinite(value) else '未知'
+            return format(value, fmt) + suffix if isinstance(value, (int, float)) and math.isfinite(value) else '—'
         parts = ['<section data-section="close-strategies" style="background:white;padding:12px 14px;margin:8px 0">',
                  '<h2 style="margin:0 0 6px;font-size:16px">④ 多策略推导线与仓位</h2>']
         macro = payload.get('macro')
@@ -1638,7 +1639,9 @@ def _render_shadow_strategy_section(trade_date: str) -> str:
             exposure = number(item.get('exposure_pct'), '.0f', '%')
             nav = number(item.get('nav'), '.4f')
             ret = number(item.get('ret_pct'), '+.2f', '%')
-            parts.append(f'<div>{branch} <strong>{_esc(item["name"])}</strong> ｜ 仓位 <strong>{exposure}</strong> ｜ 推导：{_esc(item["derivation"])} ｜ NAV {nav} ({ret})</div>')
+            display_name = item.get("display_name") or _display_name(item["name"])
+            positions = f' ｜ 持仓：{_esc(item["positions"])}' if item.get("positions") else ""
+            parts.append(f'<div>{branch} <strong>{_esc(display_name)}</strong> ｜ 仓位 <strong>{exposure}</strong> ｜ 推导：{_esc(item["derivation"])} ｜ NAV {nav} ({ret}){positions}</div>')
         return ''.join(parts) + '</section>'
     except Exception:
         return ''
