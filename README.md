@@ -12,6 +12,10 @@
 
 ## 1. 系统全景架构与工程铁律
 
+![数据流的 3D 光流概念图](docs/assets/dataflow-concept-3d.jpg)
+
+*水晶涡轮 tickd → 双圆柱库与截停阀 / 琥珀道岔 guardiand → 热力立方、演化雷达与天平交易台 → 双轨终端。*
+
 ![五层系统架构：采集、编排、数据、策略与交付](docs/assets/system-architecture.svg)
 
 - **时点一致性**：PIT 快照和跨日历史按可用时间读取；历史结果不能充当运行时输入。
