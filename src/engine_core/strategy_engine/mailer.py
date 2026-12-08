@@ -427,6 +427,33 @@ def _preopen_summary(artifact, records):
     return lines
 
 
+def _render_extreme_radar(row):
+    tag = row.get('extreme_radar_tag')
+    styles = {'BOT_CLEAR': ('熊底真出清', '#047857', '#ecfdf5'),
+              'FAKE_BOT': ('熊市假出清·防接飞刀', '#b91c1c', '#fef2f2'),
+              'TOP_DUMP_EXTREME': ('反手砸盘极值', '#b45309', '#fffbeb')}
+    if tag not in styles:
+        return '', ''
+    label, color, background = styles[tag]
+    def value(key, fmt='.2f', scale=1):
+        v = row.get(key)
+        return format(v * scale, fmt) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else '—'
+    pct = value('core_ld_pry_w', '.1f', 100)
+    ratio = value('ld_peak_pry_ratio', '.1f', 100)
+    yld = value('yld_45')
+    if tag == 'BOT_CLEAR':
+        detail = f"锚点撬板 {pct}%({value('core_pry_cnt', '.0f')}/{value('core_deep_cnt', '.0f')}) ｜ 跌停撬开比 {ratio}% ｜ 昨跌停45 {yld}%"
+    elif tag == 'FAKE_BOT':
+        detail = f'昨跌停45 {yld}% ｜ 锚点撬板 {pct}% ｜ 跌停撬开比 {ratio}%'
+    else:
+        detail = f"反手砸盘归一 {value('active_dump_impulse_volnorm', '.4f')} ({value('active_dump_impulse', '.4f')}pp) ｜ 锚点炸板 {value('core_lu_crack_w', '.1f', 100)}%"
+    hits = row.get('extreme_radar_hits')
+    if tag != 'FAKE_BOT' and isinstance(hits, list) and hits:
+        detail += ' ｜ ' + '、'.join(str(hit) for hit in hits[:3])
+    line = f'极值雷达：{label} ｜ {detail}'
+    return f'<div style="background:{background};color:{color};padding:6px 8px;margin:4px 0;font-size:13px">{_esc(line)}</div>', line
+
+
 def _render_evolution_banner(evolution_summary, *, trade_date=None):
     if not isinstance(evolution_summary, dict) or not isinstance(evolution_summary.get('latest'), dict) or not evolution_summary['latest']:
         return '', ''
@@ -448,7 +475,9 @@ def _render_evolution_banner(evolution_summary, *, trade_date=None):
     line = (f"{title}：{label} ｜ 前序恶化 {value('prev1_distress', '.2f')} / {value('distress_worsening_streak', '.0f')}连日 / 骗炮 {trap}"
             f" ｜ 旧2B+/昨热45 {value('y2bp_45', '.2f')} / {value('yhot_top3_45', '.2f')} ｜ Top5板块净流 {value('hp_45_top5_net_yi', '.1f')}亿"
             f" ｜ 净Div45 {value('clean_div45', '.2f')} ｜ 出清分 {value('clearing_score', '.2f')} ｜ 次日偏向 {bias}")
-    return f'<div style="background:{background};color:{color};padding:6px 8px;margin:4px 0;font-size:13px">{_esc(line)}</div>', line
+    html = f'<div style="background:{background};color:{color};padding:6px 8px;margin:4px 0;font-size:13px">{_esc(line)}</div>'
+    radar_html, radar_line = _render_extreme_radar(row)
+    return html + radar_html, line + ('\n' + radar_line if radar_line else '')
 
 
 def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_prefix=None, evolution_summary=None):

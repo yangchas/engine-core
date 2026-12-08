@@ -85,6 +85,14 @@ def compute_evolution_scores(records):
         row.update(axis1_prior_exhaustion=axis1, axis2_old_surrender=axis2,
                    axis3_intraday_reflow=axis3, clearing_score=clearing,
                    bulltrap_risk_score=risk, evolution_alert=alert)
+        ld_pry, ld_rat, yld = (row.get(k) for k in ('core_ld_pry_w', 'ld_peak_pry_ratio', 'yld_45'))
+        dump_vn = row.get('active_dump_impulse_volnorm')
+        med_vals = [row.get('med' + k) for k in ('31', '33', '35', '38') if row.get('med' + k) is not None]
+        med_rebound = row['med45'] - min(med_vals) if med_vals and row.get('med45') is not None else None
+        row['extreme_radar_tag'] = (
+            'BOT_CLEAR' if ld_pry is not None and ld_pry >= .30 and ld_rat is not None and ld_rat >= .30 and yld is not None and yld > -2.5 else
+            'FAKE_BOT' if yld is not None and yld <= -5 and ((ld_pry is not None and ld_pry >= .30) or (ld_rat is not None and ld_rat >= .30) or (med_rebound is not None and med_rebound >= .50)) else
+            'TOP_DUMP_EXTREME' if dump_vn is not None and dump_vn <= -.55 else 'NONE')
         for key in ('wdr_2d_mean', 'aft_bleed_2d_sum', 'distress_delta_1d',
                     'axis1_prior_exhaustion', 'axis2_old_surrender', 'axis3_intraday_reflow',
                     'clearing_score', 'bulltrap_risk_score'):
@@ -113,6 +121,96 @@ def latest_evolution_summary(path, trade_date, window=5):
     else:
         bias = 'NEUTRAL'
     return {'latest': latest, 'recent': recent, 'next_day_bias': bias}
+
+
+def _add_extreme_radar(cur, day, rec, bars, bar_days, prev_day, groups, clean, snap, names, seasoned, limit, ret):
+    """Compute optional, point-in-time diagnostics without affecting the ledger."""
+    from statistics import median
+    keys = ('mkt_roll20_amp', 'ld_peak_pry_ratio', 'core_ld_pry_w', 'core_lu_crack_w',
+            'core_deep_cnt', 'core_pry_cnt', 'core_high_cnt', 'core_crack_cnt',
+            'active_dump_impulse', 'active_dump_impulse_volnorm')
+    missing = {key: None for key in keys}
+    rec.update(missing, extreme_radar_hits=[])
+    try:
+        if not prev_day:
+            return
+        prior = bars[prev_day]
+        ranked = lambda syms, count: sorted((s for s in syms if s in prior and seasoned(s) and prior[s]['amount'] is not None),
+                                             key=lambda s: (-prior[s]['amount'], s))[:count]
+        core = set(ranked(prior, 30)) | groups['y3bp'] | set(ranked(groups['ybrk'], 10))
+        candidates = sorted(core | {s for s, _, _ in clean[:50]})
+        if not candidates:
+            return
+        if any(len(s) != 6 or not s.isascii() or not s.isdigit() for s in candidates):
+            return
+        syms = ','.join("'" + s + "'" for s in candidates)
+        cur.execute(f"SELECT symbol,px_milli,pc_milli,amt_yuan,bv1,av1 FROM market_data1.stock_tick_v2 WHERE ts >= '{day} 09:30:00' AND ts <= '{day} 09:45:00' AND symbol IN ({syms}) ORDER BY ts")
+        paths = {}
+        for sym, px, pc, amt, bv, av in cur.fetchall():
+            s = str(sym).zfill(6)
+            tick = dict(px_milli=px, pc_milli=pc, amt_yuan=amt, bv1=bv, av1=av)
+            p = ret(tick)
+            if p is None:
+                continue
+            if s not in paths:
+                paths[s] = [p, p, 0, tick]
+            path = paths[s]
+            path[0], path[1] = min(path[0], p), max(path[1], p)
+            if p <= -limit(s) * 98.5:
+                if bv is None:
+                    path[2] = None
+                elif bv == 0 and path[2] is not None:
+                    path[2] += 1
+            path[3] = tick
+        if not paths:
+            return
+        daily_medians = []
+        for d in [d for d in bar_days if d < day][-20:]:
+            amps = [(b['high'] - b['low']) / b['pc'] * 100 for s, b in bars[d].items()
+                    if seasoned(s) and b['high'] is not None and b['low'] is not None and b['pc'] > 0]
+            if amps:
+                daily_medians.append(median(amps))
+        amp = median(daily_medians) if len(daily_medians) >= 5 else None
+        peak, ld45 = rec.get('peak_ld_35_38'), rec.get('ld45')
+        ratio = round(max(0., peak - ld45) / max(peak, 5), 4) if peak is not None and ld45 is not None else None
+        info = {}
+        for s, (low, high, sealed, last) in paths.items():
+            end = snap.get(s) or last
+            p, amt = ret(end), end.get('amt_yuan')
+            if p is None or amt is None or amt < 0:
+                continue
+            info[s] = dict(symbol=s, low=low, high=high, sealed=sealed, p=p, amt=amt,
+                           bv=end.get('bv1'), av=end.get('av1'))
+        if not info:
+            return
+        deep = [x for s, x in info.items() if s in core and x['low'] <= -8.5]
+        pry = [x for x in deep if (x['p'] > -limit(x['symbol']) * 98.5 or (x['bv'] is not None and x['bv'] != 0)) and x['p'] - x['low'] >= 2.5]
+        high = [x for s, x in info.items() if s in core and x['high'] >= 8.5]
+        crack = [x for x in high if (x['p'] < limit(x['symbol']) * 98.5 or (x['av'] is not None and x['av'] != 0)) and x['p'] - x['high'] <= -2.5]
+        def weighted(part, whole):
+            total = sum(x['amt'] for x in whole)
+            return round(sum(x['amt'] for x in part) / total, 4) if total > 0 else 0.0 if not whole else None
+        active = [info[s] for s, _, _ in clean[:50] if s in info]
+        total = sum(x['amt'] for x in active)
+        dump = sum(x['amt'] * min(0., x['p'] - x['high']) for x in active) / total if total > 0 else None
+        def hit_name(x):
+            name = str(names.get(x['symbol']) or '').strip()
+            return name if name and '未知' not in name else x['symbol']
+        hits = sorted(pry, key=lambda x: (-x['amt'], x['symbol']))[:3]
+        if hits:
+            hits = [f"{hit_name(x)}({x['low']:+.1f}%→{x['p']:+.1f}%{' 零封死' if x['sealed'] == 0 and x['low'] <= -9.5 else ''})" for x in hits]
+        else:
+            pool = {x['symbol']: x for x in active + crack if x['p'] - x['high'] <= -3.0}
+            ordered = sorted(pool.values(), key=lambda x: (-x['amt'] * abs(x['p'] - x['high']), x['symbol']))[:3]
+            hits = [f"{hit_name(x)}({x['high']:+.1f}%→{x['p']:+.1f}%)" for x in ordered]
+        rec.update(mkt_roll20_amp=round(amp, 4) if amp is not None else None, ld_peak_pry_ratio=ratio,
+                   core_ld_pry_w=weighted(pry, deep), core_lu_crack_w=weighted(crack, high),
+                   core_deep_cnt=len(deep), core_pry_cnt=len(pry), core_high_cnt=len(high), core_crack_cnt=len(crack),
+                   active_dump_impulse=round(dump, 4) if dump is not None else None,
+                   active_dump_impulse_volnorm=round(dump / amp, 4) if dump is not None and amp is not None and amp > 0 else None,
+                   extreme_radar_hits=hits)
+    except Exception:
+        rec.update(missing, extreme_radar_hits=[])
 
 
 def update_market_evolution_history(td_config, out_path, trade_date=None, *, intraday_only=False, sync_all=False, force=False):
@@ -261,6 +359,8 @@ def update_market_evolution_history(td_config, out_path, trade_date=None, *, int
                 downs = [rec['ld'+x] for x in ('35','38') if rec['ld'+x] is not None]
                 rec['peak_ld_35_38'] = max(downs) if downs else None
                 rec['pry_open_ld_to_45'] = diff(rec['peak_ld_35_38'], rec['ld45'])
+                _add_extreme_radar(cur, day, rec, bars, bar_days, prev_day, groups,
+                                   clean, snaps[cuts[6]], names, seasoned, limit, ret)
                 early, late = diff(totals['32'], totals['30']), diff(totals['35'], totals['33'])
                 rec['vol_slope_3335_vs_3032'] = rounded(max(0, late) / early, 4) if early is not None and early > 0 and late is not None else None
                 surge, dumps = [], []

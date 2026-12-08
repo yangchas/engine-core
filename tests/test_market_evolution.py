@@ -109,6 +109,68 @@ def test_update_live_intraday_contract(tmp_path):
     assert rec['is_complete_eod'] is False
     assert rec['eod_distress_score'] is None
     assert rec['hp_45_top5_net_yi'] is not None
+    assert rec['extreme_radar_tag'] == 'BOT_CLEAR'
+    assert any('四川长虹' in hit for hit in rec['extreme_radar_hits'])
+    _check_real_radar_render(rec, tmp_path, '熊底真出清')
+    for field in ('core_ld_pry_w', 'ld_peak_pry_ratio', 'yld_45'):
+        damaged = dict(rec, **{field: None}, active_dump_impulse_volnorm=None)
+        assert compute_evolution_scores([damaged])[0]['extreme_radar_tag'] != 'BOT_CLEAR'
+
+
+def _check_real_radar_render(rec, tmp_path, label):
+    from engine_core.email_board import _render_market_evolution_section
+    from engine_core.strategy_engine.mailer import _render_evolution_banner
+    summary = {'latest': rec, 'recent': [rec], 'next_day_bias': 'NEUTRAL'}
+    html, text = _render_evolution_banner(summary)
+    assert label in html and label in text and '<table' not in html
+    assert '\n极值雷达：' in text
+    path = tmp_path / 'shadow_strategies' / 'market_evolution_history.jsonl'
+    save_evolution_history(path, [rec])
+    import os
+    previous = os.environ.get('CORE_DATA_ROOT')
+    try:
+        os.environ['CORE_DATA_ROOT'] = str(tmp_path)
+        assert label in _render_market_evolution_section(rec['trade_date'])
+    finally:
+        if previous is None:
+            os.environ.pop('CORE_DATA_ROOT', None)
+        else:
+            os.environ['CORE_DATA_ROOT'] = previous
+    normal = dict(rec, extreme_radar_tag='NONE')
+    html, text = _render_evolution_banner(dict(summary, latest=normal))
+    assert '极值雷达' not in html and '极值雷达' not in text
+    save_evolution_history(path, [normal])
+    try:
+        os.environ['CORE_DATA_ROOT'] = str(tmp_path)
+        assert '极值雷达' not in _render_market_evolution_section(rec['trade_date'])
+    finally:
+        if previous is None:
+            os.environ.pop('CORE_DATA_ROOT', None)
+        else:
+            os.environ['CORE_DATA_ROOT'] = previous
+
+
+@pytest.mark.live
+@pytest.mark.parametrize(('day', 'tag', 'label'), [
+    ('2026-12-07', 'TOP_DUMP_EXTREME', '反手砸盘极值'),
+    ('2026-11-25', 'FAKE_BOT', '熊市假出清·防接飞刀'),
+])
+def test_real_extreme_radar_states(tmp_path, day, tag, label):
+    import os
+    from engine_core.strategy_engine.market_evolution import update_market_evolution_history
+    rec = update_market_evolution_history(os.environ['TD_CONFIG'], tmp_path / 'evo.jsonl', day, intraday_only=True)
+    assert rec['extreme_radar_tag'] == tag
+    _check_real_radar_render(rec, tmp_path, label)
+
+
+def test_historical_radar_missing_has_no_alert():
+    from pathlib import Path
+    from engine_core.strategy_engine.mailer import _render_evolution_banner
+    rows = load_evolution_history(Path('/home/exedev/core-data/shadow_strategies/market_evolution_history.jsonl'))
+    row = compute_evolution_scores([rows[-1]])[0]
+    assert row['extreme_radar_tag'] == 'NONE'
+    html, text = _render_evolution_banner({'latest': row})
+    assert '极值雷达' not in html and '极值雷达' not in text
 
 
 def test_cli_all_disabled_avoids_evolution_and_td(tmp_path, monkeypatch):

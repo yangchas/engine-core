@@ -1662,9 +1662,11 @@ def _render_market_evolution_section(trade_date: str) -> str:
                   'WEAK_FLOW_CAUTION': '弱流慎追(净流<25亿)', 'CAPITULATION_CLEARING': '旧王摆烂真出清', 'NORMAL': '常规轮动'}
         bias = {'BULLISH_CLEAR': '偏多出清', 'CAUTION_OVERHEAT': '谨慎防回撤', 'NEUTRAL': '中性轮动'}.get(summary.get('next_day_bias'), '—')
         latest = summary['latest']
+        from .strategy_engine.mailer import _render_extreme_radar
+        radar_html, _ = _render_extreme_radar(latest)
         parts = ['<section data-section="close-evolution" style="background:white;padding:12px 14px;margin:8px 0">',
                  '<h2 style="margin:0 0 6px;font-size:16px">⑤ 近 5 日跨日情绪演化链与明日剧本</h2>',
-                 f'<div>明日 T+1 演化偏向：<strong>{_esc(bias)}</strong>（最新出清分 {value(latest.get("clearing_score"), ".2f")} ｜ 旧王退位轴 Axis2 {value(latest.get("axis2_old_surrender"), ".2f")} ｜ 警示 {_esc(labels.get(latest.get("evolution_alert"), "—"))}）</div>',
+                 f'<div>明日 T+1 演化偏向：<strong>{_esc(bias)}</strong>（最新出清分 {value(latest.get("clearing_score"), ".2f")} ｜ 旧王退位轴 Axis2 {value(latest.get("axis2_old_surrender"), ".2f")} ｜ 警示 {_esc(labels.get(latest.get("evolution_alert"), "—"))}）</div>' + radar_html,
                  '<table width="100%" cellspacing="0" style="font-size:13px;border-collapse:collapse"><tr>' + ''.join(f'<th>{h}</th>' for h in ('日期', '竞价撤单%', '净Div45', '旧2B+/昨热45', '板块净流(45→终)', '午后%', '恶化度/骗炮', '演化信号')) + '</tr>']
         for row in summary['recent']:
             cells = (row.get('trade_date') or '—', value(row.get('ylu_withdraw_rate'), '.1f'), value(row.get('clean_div45'), '.2f'),
