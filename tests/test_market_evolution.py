@@ -18,7 +18,7 @@ def test_scores_only_use_prior_days():
     scored = compute_evolution_scores(records)
     assert scored[0]['axis1_prior_exhaustion'] is None
     assert scored[1]['prev1_distress'] == 0.6
-    assert scored[1]['axis1_prior_exhaustion'] == (0.6 + 1.0 + 0.5) / 3
+    assert scored[1]['axis1_prior_exhaustion'] == round((0.6 + 1.0 + 0.5) / 3, 4)
     assert scored[1]['axis2_old_surrender'] == 1.0
     assert scored[1]['evolution_alert'] == 'DIV45_BLEED'
     assert 'prev1_distress' not in records[1]
@@ -194,7 +194,7 @@ def test_intraday_evolution_banner(alert, label):
     record = StrategyEngine(spec, SingleAccountLedger(cost_bps=0)).run_intraday(make_snapshot())
     build = lambda **kw: build_intraday_shadow_email('2026-11-27', {NAME: record}, recipients=[RECIPIENT], **kw)
     assert [p.get_content() for p in build().iter_parts()] == [p.get_content() for p in build(evolution_summary=None).iter_parts()]
-    summary = {'latest': {'evolution_alert': alert, 'prev1_distress': None, 'clean_div45': 0}, 'next_day_bias': 'NEUTRAL'}
+    summary = {'latest': {'trade_date': '2026-11-27', 'evolution_alert': alert, 'prev1_distress': None, 'clean_div45': 0}, 'next_day_bias': 'NEUTRAL'}
     msg = build(evolution_summary=summary)
     for part in ('plain', 'html'):
         body = msg.get_body(preferencelist=(part,)).get_content()
@@ -202,6 +202,39 @@ def test_intraday_evolution_banner(alert, label):
         assert all(x in body for x in ('前序恶化', '旧2B+/昨热45', '出清分', '中性轮动', '—'))
         assert label.replace('<', '&lt;') in body if part == 'html' else label in body
     assert '前序恶化' not in build().get_body(preferencelist=('html',)).get_content()
+
+
+def test_real_evolution_precision_and_date_guard(monkeypatch):
+    from pathlib import Path
+    from test_egc45_strategy import NAME, make_snapshot
+    from engine_core import email_board
+    from engine_core.strategy_engine.engine import StrategyEngine, all_strategy_specs
+    from engine_core.strategy_engine.ledger import SingleAccountLedger
+    from engine_core.strategy_engine.mailer import RECIPIENT, _render_evolution_banner, build_intraday_shadow_email
+
+    rows = [row for row in load_evolution_history(Path('/home/exedev/core-data/shadow_strategies/market_evolution_history.jsonl')) if row['trade_date'] <= '2026-12-08']
+    assert rows[-1]['trade_date'] == '2026-12-08'
+    scored = compute_evolution_scores(rows)
+    fields = ('wdr_2d_mean', 'aft_bleed_2d_sum', 'distress_delta_1d', 'axis1_prior_exhaustion',
+              'axis2_old_surrender', 'axis3_intraday_reflow', 'clearing_score', 'bulltrap_risk_score')
+    assert all(v == round(v, 4) for row in scored for k in fields if (v := row[k]) is not None)
+    row = dict(rows[-1], clearing_score=0.7089055555555556, clean_div45=0.19486666666666666)
+    summary = {'latest': row, 'recent': [row], 'next_day_bias': 'NEUTRAL'}
+    html, line = _render_evolution_banner(summary)
+    assert all(x in line and x in html for x in ('0.71', '0.19'))
+    assert '0.7089055555555556' not in line and '0.19486666666666666' not in line
+    monkeypatch.setenv('CORE_DATA_ROOT', '/home/exedev/core-data')
+    close = email_board._render_market_evolution_section('2026-12-08')
+    assert '0.71' in close and '0.19' in close
+    assert '0.7089055555555556' not in close and '0.19486666666666666' not in close
+    spec = next(s for s in all_strategy_specs() if s.name == NAME)
+    record = StrategyEngine(spec, SingleAccountLedger(cost_bps=0)).run_intraday(make_snapshot())
+    for day in ('2026-12-08', '2026-12-09'):
+        msg = build_intraday_shadow_email(day, {NAME: record}, recipients=[RECIPIENT], evolution_summary=summary)
+        for part in ('plain', 'html'):
+            body = msg.get_body(preferencelist=(part,)).get_content()
+            assert ('演化天气(2026-12-08)' in body) == (day == '2026-12-08')
+            assert all(x not in body for x in ('<table', '<pre>', '未知'))
 
 
 def test_close_evolution_section(tmp_path, monkeypatch):
