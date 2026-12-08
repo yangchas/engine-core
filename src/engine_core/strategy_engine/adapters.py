@@ -1122,7 +1122,16 @@ def _compute_egc45_inputs(reader, trade_date, bars, dates, member_snapshot, name
             conn.close()
     else:
         blocked = set()
-    valid = lambda s: not s.startswith(('8', '4', '92')) and 'ST' not in (names.get(s) or '').upper()
+    min_prior_bars = min(5, len(dates))
+    bar_counts = defaultdict(int)
+    for day in dates:
+        for symbol in bars[day]:
+            bar_counts[symbol] += 1
+    def valid(s):
+        name = str(names.get(s) or '')
+        return (not s.startswith(('8', '4', '92')) and 'ST' not in name.upper() and '退' not in name
+                and not name.strip().upper().startswith(('N', 'C'))
+                and min_prior_bars > 0 and bar_counts.get(s, 0) >= min_prior_bars)
     market = [(s, (t['px_milli'] / t['pc_milli'] - 1) * 100, t.get('amt_yuan') or 0)
               for s, t in ticks.items() if valid(s) and (t.get('px_milli') or 0) > 0 and (t.get('pc_milli') or 0) > 0]
     if not market:
