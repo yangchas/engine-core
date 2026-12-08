@@ -1,124 +1,124 @@
 <div align="center">
 
-# ⚙️ engine_core (`v1.0.0`)
+<img src="docs/assets/hero-banner.svg" alt="Cobra engine_core：实时行情、编排、策略与情绪演化" width="100%">
 
-### **实时盘口采集 · 工作流编排 · 竞价/开盘/收盘决策报告一体化 Monorepo**
+![Python](https://img.shields.io/badge/Python-核心引擎-0F1B31?style=flat-square&logo=python&logoColor=38BDF8) ![C++](https://img.shields.io/badge/C%2B%2B17-tickd-0F1B31?style=flat-square&logo=cplusplus&logoColor=38BDF8) ![Go](https://img.shields.io/badge/Go-guardiand-0F1B31?style=flat-square&logo=go&logoColor=10B981) ![Storage](https://img.shields.io/badge/Redis%20%2B%20TDengine-数据底座-0F1B31?style=flat-square)
 
-`REDIS + TDENGINE`　·　`MISSING ≠ ZERO`　·　`NO LOOK-AHEAD`　·　`SEAMLESS DEGRADATION`
+[系统架构](#1-系统全景架构与工程铁律) · [核心模块](#2-八大核心模块) · [策略与演化](#3-多柱策略与跨日演化) · [交易时钟](#4-交易时钟与双轨交付) · [存储与降级](#5-存储与降级) · [红队门禁](#6-五关红队门禁) · [构建运维](#7-仓库与运维)
 
 </div>
 
----
+`engine_core` 将 A 股行情采集、交易日编排、数据管道、市场情报和策略计算放在同一仓库。C++ 采集微观盘口，Go 调度交易日任务，Python 负责数据、因子、策略与报告；各层通过明确的数据和时间边界协作。
 
-## 1. 系统定位与总体架构
+## 1. 系统全景架构与工程铁律
 
-`engine_core` 是 A 股日内短线与题材演化的全链路生产系统（单仓 Monorepo），由三大核心组件组成：
+![五层系统架构：采集、编排、数据、策略与交付](docs/assets/system-architecture.svg)
 
-```mermaid
-flowchart LR
-  RMQ[RabbitMQ 行情流] --> TICKD[native/tickd C++17]
-  TICKD -->|实时 q2:* 含 b1a/a1a & 竞价全量| REDIS[(Redis 热层)]
-  TICKD -->|09:45前五档 tick| TD[(TDengine 时序库)]
-  EXT[Kaipan / Baostock / 问财] --> GUARD[native/guardiand Go]
-  GUARD -->|任务编排 / Gate / 多级 Ladder| CORE[src/engine_core Python]
-  REDIS --> CORE
-  TD --> CORE
-  CORE -->|4封正式邮件| MAIL[09:26 竞价 · 09:35/09:45 开盘 · 17:40 收盘]
-```
+- **时点一致性**：PIT 快照和跨日历史按可用时间读取；历史结果不能充当运行时输入。
+- **Missing ≠ Zero**：缺失保留缺失语义，不能把未知行情当作零。
+- **单账户组合**：统一组合用账本管理策略柱和持仓，避免把独立策略收益简单相加。
+- **写入错峰**：盘口时序写入设置截止点，盘后重任务受负载门限和调度控制；具体写入行为以部署配置为准。
+- **配置边界**：策略支持 `on`、`drain`、`off`，邮件开关独立；配置经解析与校验后生效。
 
-| 组件 | 路径 | 语言 | 职责 |
-|---|---|---|---|
-| **实时行情采集端** | `native/tickd/` | C++17 | 消费 RabbitMQ 原始五档行情，实时写入 Redis `q2:*`（含一档盘口金额 `b1a`/`a1a`、大单净额、涨速、竞价锚点）与全量竞价视图 `core:auction:full:*`，并在 `09:45:59` 前落盘五档 tick 至 TDengine `market_data1.stock_tick_v2` |
-| **工作流调度守护进程** | `native/guardiand/` | Go | 原生交易日任务编排器：支持开机初始化链、9 种前置 `gate`、DAG `depends_on`、`catchup`/`late_until` 迟到回补、指数退避、盘后重型任务 `cost=heavy` 负载退让（`heavy_max_load5`），以及多级 `ladder` 自动降级 |
-| **核心计算与报告引擎** | `src/engine_core/` | Python 3.12 | 全链路数据管道、盘中涨停池实时真封单/开板风险判定、竞价 V3 全景报告、开盘极简确定性快报、收盘复盘报告与邮件投递 |
+> [!IMPORTANT]
+> 降级可以更换数据来源，不能悄悄更改字段语义；确定性回放也不能证明生产批次具有相同输入完整度。
 
----
+## 2. 八大核心模块
 
-## 2. 仓库目录结构
+![八大模块图谱](docs/assets/module-constellation.svg)
+
+| 子系统 | 入口与职责 | 数据边界 |
+|---|---|---|
+| 行情采集 | `native/tickd/`：Protobuf 解码、盘口与竞价计算、分钟环形缓冲 | 消费行情流，写热态视图与时序数据 |
+| 编排 | `native/guardiand/`、`src/engine_core/guardian/`：日历、DAG、门禁、重试及 ladder | 调度任务；数据就绪与任务成功分别判断 |
+| 数据底座 | `data_pipeline/`、`storage/`、`slices/`：数据读取、参考快照与归档 | Redis 热层、TDengine 与 PIT 参考数据 |
+| 竞价与收盘 | `auction_panorama*.py`、`close_review.py`、`story_composer.py`、`tradability_funnel.py` | 形成竞价矩阵和复盘事实与展示 |
+| 情绪因子 | `sentiment_review/factors/`：全市场、极值、梯队与题材竞争因子 | 基于可用事实计算，缺失仍为缺失 |
+| 策略与组合 | `strategy_engine/engine.py`、`regime.py`、`selector.py`、`ledger.py`、`unified_portfolio.py` | 选择、执行模拟与单账户账本分层 |
+| 跨日演化 | `strategy_engine/market_evolution.py`、`market_history.py` | 按交易日保存历史；前日收盘指标仅在完整时参与 |
+| 交付与验证 | `strategy_engine/mailer.py`、`email_board.py`、`scripts/redteam_gate.py` | 策略与市场邮件分轨；红队校验运行配置及回归 |
+
+规模按本工作树统计：`src/engine_core` 319 个 Python 文件；`native/tickd` 82 个 `.cpp/.h/.hpp` 文件；`native/guardiand` 递归 9 个 Go 文件；`tests` 有 439 个 `test_*.py` 文件。文件数不是功能数，也不是测试用例数。
+
+## 3. 多柱策略与跨日演化
+
+![三轴情绪演化和策略矩阵](docs/assets/evolution-matrix.svg)
+
+| 策略 / 组合 | 作用与参考时点 |
+|---|---|
+| `unified_ab50_dtcool0` | 统一账户组合 |
+| `egc45_expectation_gap` | 题材预期差容量，09:45 |
+| `egc45_evo_gated` | 演化门控对照，09:45 |
+| `b1_dual_green` | 双模绿灯，09:45 |
+| `c6_300_ice_pos20_top5` | 冰点策略，09:30 |
+| `dt_s3_seat_follow` | 龙虎榜席位跟随，09:30 |
+
+表中是代码提供的策略，并非当前启用状态。`on` 允许运行，`drain` 仅处理退出，`off` 关闭；各策略邮件另有开关，实际状态以部署配置为准。
+
+演化引擎把前序衰竭、旧王退位和盘中回流汇聚为出清评分与告警。`clean_div45` 排除上市不足 5 日的 N/C 新股，以降低新股对净分化的扰动；值达到 3.5 时产生 `DIV45_BLEED` 告警。相关输入缺失时不能假定分数完整；告警与策略决策是不同层次。
+
+## 4. 交易时钟与双轨交付
+
+![交易日时间线](docs/assets/trading-day-timeline.svg)
+
+时间线展示关键参考节点，实际触发由日历、配置、依赖和数据就绪共同决定。
+
+| 轨道 | 代码 | 主要内容与参考时点 |
+|---|---|---|
+| 策略执行 | `strategy_engine/mailer.py` | 策略选择、组合和账本；竞价、开盘及盘后时段由配置决定 |
+| 市场情报 | `email_board.py` 与竞价、收盘渲染 | 09:26 竞价、09:35 / 09:45 开盘、17:40 收盘等视图 |
+
+## 5. 存储与降级
+
+| 层 | 职责与例子 |
+|---|---|
+| Redis | `q2:*` 实时快照、`core:auction:full:*` 竞价视图，以及热板和涨停池缓存 |
+| TDengine | 五档 tick、竞价快照、日线及指标；参考快照支持 PIT 读取 |
+| 运行总账 | 盘前市场历史、演化历史和 shadow 账本记录，用于跨日与组合状态 |
+
+当 `tickd` 不可用，`guardiand` 的 ladder 可在主任务失败或超时后请求降级：竞价可由替代来源构造标准事实，开盘报告可使用热板与昨日高标，涨停池可按节点和预算使用替代来源。来源、覆盖与可用字段可能不同，消费方仍须识别缺失；盘后数据链路另受调度和负载约束。
+
+## 6. 五关红队门禁
+
+`scripts/redteam_gate.py` 运行策略、组合、静态数据、演化和门禁测试，并按以下五个检查面报告：
+
+1. overnight and drain；
+2. close recap fan-out；
+3. switch matrix；
+4. clean configuration；
+5. guardian and static refresh。
+
+`--check-live` 在测试通过后进一步只读检查部署配置、策略模式和 guardian 校验。五关共用测试套件结果；它们不是五次相互独立的测试运行。真实发布闸门另行执行，不由此脚本的 PASS 替代。
+
+## 7. 仓库与运维
+
+<details>
+<summary>目录与构建、验证命令</summary>
 
 ```text
-engine_core/
-├── src/engine_core/          # Python 核心引擎、数据管道、报告渲染与邮件投递
-│   ├── data_pipeline/        # 去 catalog 数据存取、B4 契约校验、日K/涨停池/热板 provider
-│   ├── guardian/             # 任务命令构造、门禁校验、盘前健康检查、多收件人分流
-│   ├── auction_panorama*.py  # 09:26 竞价 V3 全景计算与 2D 题材连板矩阵渲染
-│   ├── email_board.py        # 09:35/09:45 极简确定性开盘快报（~9KB 一屏）与收盘看板
-│   ├── close_review.py       # 17:40 收盘复盘推导（含热板象限演化与开盘检查点追踪）
-│   └── q2.py                 # Redis q2:* 实时行情适配（含 b1a/a1a 一档挂单金额）
-├── native/
-│   ├── guardiand/            # Go 原生任务编排器源码与配置生成工具
-│   └── tickd/                # C++17 实时行情采集与盘口计算引擎
-├── examples/                 # 生产入口脚本（guardian_handler.py / run_daily_reports.py 等）
-├── tests/                    # 单元与真实数据契约回归测试
-└── docs/                     # 架构说明（ARCHITECTURE.md）与专题技术文档
+src/engine_core/       Python 核心、数据管道、策略、报告与 guardian 适配
+native/tickd/         C++17 行情采集
+native/guardiand/     Go 编排守护进程
+examples/             运行入口与真实数据夹具捕获
+scripts/              校验脚本
+ tests/               测试及真实响应夹具
+ docs/                设计文档与视觉资产
 ```
 
----
-
-## 3. 生产存储规范（已全面去 `catalog`）
-
-- **热态与实时数据 → Redis**：
-  - `q2:<symbol>`：全市场 5,200+ 只股票实时快照（含 `b1a` 买一金额元、`a1a` 卖一金额元、涨跌停状态 `ls`、`spd1m`/`amt2m`/`ln`）
-  - `core:auction:full:<date>:<0920|0924|0925>`：全量竞价定点视图
-  - `core:cache:data:hot_plates:<date>:*`：开盘啦全天多时点热板快照
-  - `core:cache:data:limit_up_pool_today:<date>:*`：盘中涨停池（含实时 `seal_amount`、`ask1_amount`、`seal_status`: `SEALED / OPEN_RISK / EMPTY_BOOK`）
-  - `core:view:limit_up_pool:<date>` / `core:view:plate_stock_index:<date>`：昨日涨停池与板块映射视图
-- **历史与盘后时序数据 → TDengine**：
-  - `core_data.daily_kline_v1`、`daily_dde_v1`、`price_volume_indicators_v1`、`chip_indicators_v1`、`dde_indicators_v1`、`adjust_factor_v1`
-  - `market_data1.stock_tick_v2`（`09:15–09:45:59` 五档逐笔）
-  - `cold_*`：异步冷归档表
-- **静态参考资产**：允许使用规范化 CSV；生产链路禁止读写旧 `catalog.json`。
-
----
-
-## 4. 每日 4 封核心生产报告
-
-| 时点 | 阶段 | 体积 | 核心定位 |
-|---|---|---|---|
-| **09:26** | 竞价全景 V3 | ~62 KB | 热点题材竞价分桶、2D `连板天数 × 题材` 色块矩阵、资金去向雷达与风格分布 |
-| **09:35** | 开盘极简初验 | ~9 KB | 10 秒一屏确定性快报：大环境抛压定性 + 🔥真进攻主线 Top5 + 🩸放量失血避坑 + 硬封/开板/跌停（去ST带封单额）+ 急拉与砸盘避坑 + 核心高标 |
-| **09:45** | 开盘极简终验 | ~9 KB | 同上，开盘 15 分钟终局确认 |
-| **17:40** | 收盘复盘 | ~30 KB | 全天大盘、竞价与开盘检查点追踪、243 板块热板象限演化、连板晋级与昨日机会回看 |
-
-> **收件人隔离**：正式报告支持在 `guardiand` 配置的 `email_to` 中配置多收件人；所有测试、模拟演练（`--simulate-clock`）、告警（`Core [ALERT]`）与夜间报告强制仅发送给管理员单人邮箱。
-
----
-
-## 5. 工作流级无感降级（`tickd DEAD` 容灾）
-
-基于 `guardiand` 原生多级 `ladder`（`rung 0` 失败/超时自动切 `rung 1` 并传 `degrade_requested=true`），在数据适配层实现**下游渲染无感替换**：
-
-| 阶段 | 主链（`rung 0`） | 断源自动降级（`rung 1`） |
-|---|---|---|
-| **09:26 竞价** | `core:auction:full:0925` (`require_live_data=true`) | 问财竞价兜底 → 无感适配为标准 `facts_rows`，复用同一套 V3 竞价报告 |
-| **09:35 / 09:45 开盘** | `live_q2 + hot_plates` (`require_live_data=true`) | 纯开盘啦热板进攻主线 + 昨日高标（不依赖 `tickd`） |
-| **盘中涨停池** | Redis `q2:*`（实时 `b1a/a1a`） | 关键节点（`10:10 / 11:25 / 14:30 / 15:20`）自动切问财（受日预算与限频约束） |
-| **15:05 / 17:40 盘后** | `Baostock → WenCai → Q2FinalProvider` | 天生不依赖 `tickd`，受 `cost=heavy` 与 `heavy_max_load5` 错峰退让保护 |
-
----
-
-## 6. 构建、测试与运维速查
-
-### Python 核心测试
 ```bash
-PYTHONPATH=src:. /home/exedev/services/engine-next/shared/venv/bin/python -m pytest -q \
-  tests/test_q2_adapter.py tests/test_limit_up_today.py tests/test_email_board.py \
-  tests/test_auction_panorama_view.py tests/test_daily_pipeline.py
+# Python 回归与线上配置只读校验
+PYTHONPATH=src:. "$VENV_PYTHON" scripts/redteam_gate.py --check-live
+
+# tickd 构建与自检
+(cd native/tickd && CORE_DATA_ROOT="$CORE_DATA_ROOT" bash make.sh --self-test --out=build/tickd)
+
+# guardiand 构建及配置校验
+(cd native/guardiand && go build ./...)
+"$CORE_DATA_ROOT/guardian-native/guardiand" validate "$CORE_DATA_ROOT/guardian-native/config.json"
 ```
 
-### 编译与自检 `native/tickd`（C++17）
-```bash
-cd native/tickd
-CORE_DATA_ROOT=/home/exedev/core-data bash make.sh --self-test --out=build/tickd
-```
+在由 supervisor 管理且经运维授权的部署中，可使用 `kill -TERM "$(pgrep -x guardiand | head -n 1)"` 请求停止，由 supervisor 按其配置拉起；先确认进程和部署环境。
 
-### 校验与重启 `guardiand`
-```bash
-# 校验配置
-/home/exedev/core-data/guardian-native/guardiand validate /home/exedev/core-data/guardian-native/config.json
+</details>
 
-# 平滑重启（由 supervisor.sh 5 秒后自动拉起并加载新 config_version）
-kill -TERM "$(pgrep -x guardiand | head -n 1)"
-```
-
-更多架构细节与线上目录拓扑见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) 与 [native/tickd/README.md](native/tickd/README.md)。
+更多细节见 [架构文档](docs/ARCHITECTURE.md) 和 [tickd 说明](native/tickd/README.md)。
