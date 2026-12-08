@@ -207,6 +207,10 @@ class AuctionAlwaysOnRegime:
 
 
 class ExpectationGapCapacityRegime:
+    def __init__(self, *, min_top5_net_yi=None, max_yhot_top3_45=None):
+        self.min_top5_net_yi = min_top5_net_yi
+        self.max_yhot_top3_45 = max_yhot_top3_45
+
     def detect(self, snapshot, history=()):
         meta = dict(snapshot.egc45_meta or {})
         status, div45 = meta.get('status'), meta.get('div45')
@@ -215,11 +219,17 @@ class ExpectationGapCapacityRegime:
         crowd_alert = artifact.get('high_board_crowd_alert') is True
         metrics = {'status': status or 'UNSET', 'div45': div45,
                    's1_count': int(meta.get('s1_count') or 0), 's2_count': int(meta.get('s2_count') or 0),
-                   'union_count': len(candidates), 'high_board_crowd_alert': crowd_alert}
+                   'union_count': len(candidates), 'high_board_crowd_alert': crowd_alert,
+                   'hp_45_top5_net_yi': meta.get('hp_45_top5_net_yi'), 'yhot_top3_45': meta.get('yhot_top3_45')}
         if status != 'READY':
             return RegimeDecision('EGC45_OFF', 0.0, 0.0, metrics, (str(status or 'EGC45_DATA_UNAVAILABLE'),))
         if not isinstance(div45, (int, float)) or isinstance(div45, bool) or not isfinite(div45) or div45 >= 3.5:
             return RegimeDecision('EGC45_OFF', 0.0, 0.0, metrics, ('DIV45_BRAKE',))
+        hp_net, yhot = meta.get('hp_45_top5_net_yi'), meta.get('yhot_top3_45')
+        if self.min_top5_net_yi is not None and (not isinstance(hp_net, (int, float)) or isinstance(hp_net, bool) or not isfinite(hp_net) or hp_net < self.min_top5_net_yi):
+            return RegimeDecision('EGC45_OFF', 0.0, 0.0, metrics, ('EVO_WEAK_FLOW_BRAKE',))
+        if self.max_yhot_top3_45 is not None and isinstance(yhot, (int, float)) and not isinstance(yhot, bool) and isfinite(yhot) and yhot > self.max_yhot_top3_45:
+            return RegimeDecision('EGC45_OFF', 0.0, 0.0, metrics, ('EVO_OLD_HOT_CLIMAX_BRAKE',))
         if not candidates:
             return RegimeDecision('EGC45_OFF', 0.0, 0.0, metrics, ('NO_EGC45_SIGNAL',))
         if crowd_alert:

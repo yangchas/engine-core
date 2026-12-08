@@ -143,7 +143,7 @@ def test_gate3_toggle_matrix_and_negative_assertions(tmp_path, monkeypatch):
 def test_gate4_clean_room_whitelist_blocks_retired_zombies(tmp_path):
     path = tmp_path / 'strategies.json'
     assert {s.name for s in resolve_strategy_specs(path)} == {C6, DT, B1}
-    assert len(all_strategy_specs()) == 18
+    assert len(all_strategy_specs()) == 19
     path.write_text('{}')
     assert resolve_strategy_specs(path) == ()
     path.write_text(json.dumps({C6: {'enabled': True}}))
