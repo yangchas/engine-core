@@ -7,8 +7,8 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from .adapters import load_dataset, extract_regime_history, load_backtest_snapshots, load_live_shadow_snapshot, update_macro_regime_history, load_live_c6_preopen_inputs, load_live_auction_preopen_inputs, load_live_v1_open_inputs, load_live_tld_0924_inputs
-from .engine import RegimeHistoryStore, StrategyEngine, all_strategy_specs, default_strategy_specs, resolve_strategy_specs, load_strategies_config, resolve_unified_config, resolve_router_configs, is_strategy_email_enabled, strategy_run_mode, resolve_drain_strategy_specs, has_open_positions, state_traded_on
+from .adapters import load_dataset, extract_regime_history, load_backtest_snapshots, load_live_shadow_snapshot, update_macro_regime_history, load_live_c6_preopen_inputs, load_live_auction_preopen_inputs, load_live_v1_open_inputs, load_live_tld_0924_inputs, load_eod_tld_watch_summary
+from .engine import RegimeHistoryStore, StrategyEngine, all_strategy_specs, default_strategy_specs, resolve_strategy_specs, load_strategies_config, resolve_unified_config, resolve_router_configs, is_strategy_email_enabled, strategy_run_mode, resolve_drain_strategy_specs, has_open_positions, state_traded_on, load_tld_trauma_store, save_tld_trauma_store
 from .ledger import SingleAccountLedger
 from .unified_portfolio import B1, C6, DT, UNIFIED_PORTFOLIO_NAME, ALL_PORTFOLIO_NAMES, ROUTER_PORTFOLIO_NAMES, UnifiedPortfolioConfig, run_unified_intraday, run_router_intraday
 from .mailer import build_intraday_shadow_email, build_eod_shadow_email, build_daily_summary_payload, render_daily_summary_md, send_shadow_email, build_c6_preopen_email, build_auction_preopen_email, build_v1_open_email, build_tld_0924_email
@@ -87,6 +87,38 @@ def _write_json(path, value):
     temp = path.with_suffix(path.suffix+'.tmp')
     temp.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True)+'\n', encoding='utf-8')
     temp.replace(path)
+
+
+def _advance_tld_trauma_shadow(root, snapshot, spec):
+    from dataclasses import replace
+    from .regime import evaluate_tld_trauma_state
+    saved = load_tld_trauma_store(root)
+    last_day = saved.get('last_trade_date', '')
+    if last_day > snapshot.trade_date:
+        raise ValueError('trauma shadow runs must be chronological')
+    if last_day == snapshot.trade_date:
+        return
+    ledger = SingleAccountLedger.from_dict(saved['ledger']) if saved.get('ledger') else SingleAccountLedger(1_000_000.0, cost_bps=40.0)
+    positions = {p.batch_id: p for p in ledger.positions}
+    meta = {**(snapshot.tld_meta or {}), 'trauma_state': 'ON'}
+    decision = StrategyEngine(spec, ledger).run_intraday(replace(snapshot, tld_meta=meta))
+    grouped = {}
+    for trade in decision['execution']['trades']:
+        if trade['side'] != 'SELL':
+            continue
+        pos = positions[trade['batch_id']]
+        cost = pos.qty * pos.cost_basis * (1 + ledger.cost_bps / 20000)
+        totals = grouped.setdefault(pos.buy_date, [0.0, 0.0])
+        totals[0] += cost
+        totals[1] += trade['qty'] * trade['price'] - trade['fee']
+    events = {(e['entry_date'], e['exit_date']): e for e in saved.get('events', [])}
+    for entry_date, (cost, proceeds) in grouped.items():
+        events[(entry_date, snapshot.trade_date)] = {'entry_date': entry_date, 'exit_date': snapshot.trade_date,
+                                                       'day_ret_pct': 100 * (proceeds / cost - 1)}
+    ordered = sorted(events.values(), key=lambda e: (e['exit_date'], e['entry_date']))
+    state, _ = evaluate_tld_trauma_state(ordered, snapshot.trade_date, include_trade_date=True)
+    save_tld_trauma_store(root, {'events': ordered, 'state': state, 'ledger': ledger.to_dict(),
+                                 'last_trade_date': snapshot.trade_date})
 
 
 def _shadow_runtime_plan(root, trade_date=None):
@@ -191,6 +223,8 @@ def _send_from_logs(root, args, *, intraday):
         records[name] = matches[-1]
     if not records:
         return None
+    if not intraday and 'tld_auction_lift' in records and strategy_run_mode('tld_auction_lift', load_strategies_config(root / 'strategies.json')) == 'on':
+        records['tld_auction_lift']['eod_tld_watch'] = load_eod_tld_watch_summary(args.trade_date, args.td_config, root, args.stock_static)
     builder = build_intraday_shadow_email if intraday else build_eod_shadow_email
     options = {'recipients': [x.strip() for x in args.email_to.split(',')]}
     if args.subject_prefix is not None:
@@ -295,6 +329,11 @@ def _tld_auction_0924(args, trade_date):
     response = {'contract': 1, 'artifacts': [], **payload, 'status': 'ok'}
     if not payload.get('enabled') or not payload.get('email_enabled'):
         response.update(detail='tld_auction_0924 disabled', email_status='skipped')
+    elif not payload.get('gate_open'):
+        reason = payload.get('gate_block_reason') or 'gate_unavailable'
+        if reason == 'pool_overflow':
+            reason += f": {payload['pool_count']}>{payload['pool_cap']}"
+        response.update(detail=f'tld_auction_0924 skipped ({reason})', email_status='skipped')
     elif not payload.get('picks'):
         response.update(detail='tld_auction_0924 skipped (0 picks)', email_status='skipped')
     elif getattr(args, 'no_email', False) or not args.email_to:
@@ -514,6 +553,9 @@ def main(argv=None):
             _write_daily_summary(root, args.trade_date)
             return None
         snapshot = load_live_shadow_snapshot(args.trade_date, args.td_config, args.kaipan_cache, args.stock_static, shadow_dir=root)
+        tld_spec = next((s for s in specs if s.name == 'tld_auction_lift'), None)
+        if tld_spec:
+            _advance_tld_trauma_shadow(root, snapshot, tld_spec)
         from .adapters import _read_names
         static_names = _read_names(args.stock_static)
         for spec in (*specs, *drain_specs):

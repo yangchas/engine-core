@@ -1363,13 +1363,16 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     _attach_market_history_tags(auction, artifact)
     from .resonance import build_resonance_candidates
     resonance = build_resonance_candidates(bars, dates, resonance_cache, {c['symbol']: c for c in auction}, include_theme_followers=True) if 'resonance' in needs else []
-    tld, tld25, tld30 = (), None, None
+    tld, tld25, tld30, tld_meta = (), None, None, None
     if 'tld_auction' in needs:
-        from .engine import _saved_state
+        from .engine import _saved_state, load_tld_trauma_store
+        from .regime import evaluate_tld_trauma_state
         positions = ((_saved_state(shadow_dir, 'tld_auction_lift').get('ledger') or {}).get('positions') or []) if shadow_dir else []
-        tld, tld25, tld30 = _build_tld_auction_inputs(reader, trade_date, bars, dates, names, held_symbols=[p['symbol'] for p in positions])
+        tld, tld25, tld30 = _build_tld_auction_inputs(reader, trade_date, bars, dates[-20:], names, held_symbols=[p['symbol'] for p in positions])
+        state, last_event = evaluate_tld_trauma_state(load_tld_trauma_store(shadow_dir)['events'] if shadow_dir else [], trade_date)
+        tld_meta = {'pool_count': _tld_pool_count(tld), 'pool_cap': 30, 'trauma_state': state, 'last_event': last_event}
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
-                          tld_auction_candidates=tld, quotes_0925_tld=tld25, quotes_093005_tld=tld30,
+                          tld_auction_candidates=tld, tld_meta=tld_meta, quotes_0925_tld=tld25, quotes_093005_tld=tld30,
                           quotes_094500=t4500, quotes_094545=t4545, egc45_candidates=egc45_candidates, egc45_meta=egc45_meta,
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,
                           auction_candidates=auction, resonance_candidates=resonance, quotes_093505=t3505, solo_vol3x_candidates=solo,
@@ -1529,20 +1532,57 @@ def _build_tld_auction_inputs(reader, trade_date, bars, dates, names, *, include
     return candidates, buy25, buy30
 
 
+def _tld_pool_count(candidates):
+    return sum(c['dde_ratio_t1'] is not None and c['dde_ratio_t1'] >= -10 for c in candidates)
+
+
+def load_eod_tld_watch_summary(trade_date, td_config, shadow_dir, stock_static_path=None):
+    from datetime import date, timedelta
+    from engine_core.sentiment_review.adapters.td_reader import TDReader
+    from .engine import load_tld_trauma_store
+    from .regime import evaluate_tld_trauma_state
+    try:
+        day = date.fromisoformat(trade_date)
+        reader = TDReader(config=td_config)
+        bars = _bars(reader, (day - timedelta(days=45)).isoformat(), trade_date)
+        dates = sorted(d for d in bars if d <= trade_date)[-20:]
+        if len(dates) < 2 or dates[-1] != trade_date:
+            return None
+        names, _ = _live_names(reader, trade_date + 'T23:59:59+08:00', stock_static_path)
+        prev, current = bars[dates[-2]], bars[trade_date]
+        count = 0
+        for symbol, b in current.items():
+            a, name = prev.get(symbol), names.get(symbol) or ''
+            if (not a or not symbol.startswith(('00', '60', '300', '301')) or not name
+                    or 'ST' in name.upper() or '退' in name or name.upper().startswith(('N', 'C'))
+                    or sum(symbol in bars[d] and bars[d][symbol].get('close') is not None for d in dates) < 10):
+                continue
+            pct2, amt2, pct1 = a.get('pct_chg'), a.get('amount_yuan'), b.get('pct_chg')
+            if pct2 is not None and amt2 is not None and pct1 is not None and pct2 >= 6.5 and amt2 >= 1e8 and pct1 <= -5:
+                count += 1
+        state, last_event = evaluate_tld_trauma_state(load_tld_trauma_store(shadow_dir)['events'], trade_date, include_trade_date=True)
+        return {'trade_date': trade_date, 'next_kline_pre_pool_count': count, 'pool_cap': 30,
+                'next_trauma_state': state, 'last_event': last_event,
+                'next_day_watch': state == 'ON' and count > 0, 'pool_warn': count > 30}
+    except Exception:
+        return None
+
+
 def load_live_tld_0924_inputs(trade_date, td_config, shadow_dir, stock_static_path=None):
     from datetime import date, timedelta
     from pathlib import Path
     from types import SimpleNamespace
     from engine_core.sentiment_review.adapters.td_reader import TDReader
-    from .engine import load_strategies_config, is_strategy_email_enabled, is_strategy_enabled, _saved_state
+    from .engine import load_strategies_config, is_strategy_email_enabled, is_strategy_enabled, load_tld_trauma_store
+    from .regime import evaluate_tld_trauma_state
     from .selector import TldAuctionLiftSelector
     day = date.fromisoformat(trade_date)
     config = load_strategies_config(Path(shadow_dir) / 'strategies.json')
     enabled = is_strategy_enabled('tld_auction_lift', config, False)
     email_enabled = is_strategy_email_enabled('tld_auction_lift', config, False)
     base = {'trade_date': trade_date, 'asof_ts': trade_date + 'T09:24:20+08:00',
-            'enabled': enabled, 'email_enabled': email_enabled, 'conflict_switch': False,
-            'held_positions': [], 'single_slot_weight_pct': 0.0, 'picks': [],
+            'enabled': enabled, 'email_enabled': email_enabled,
+            'single_slot_weight_pct': 0.0, 'picks': [],
             'total_picks': 0, 'candidate_pool_count': 0}
     if not enabled or not email_enabled:
         return base
@@ -1554,13 +1594,11 @@ def load_live_tld_0924_inputs(trade_date, td_config, shadow_dir, stock_static_pa
     names, _ = _live_names(reader, trade_date + 'T09:24:20+08:00', stock_static_path)
     candidates, _, _ = _build_tld_auction_inputs(reader, trade_date, bars, dates, names, include_post_0924=False)
     selection = TldAuctionLiftSelector().select(SimpleNamespace(tld_auction_candidates=candidates))
-    ledger = _saved_state(shadow_dir, 'tld_auction_lift').get('ledger') or {}
-    positions = ledger.get('positions') or []
-    cash = ledger.get('cash', ledger.get('initial_cash', 1000000.0))
-    equity = cash + sum(p['qty'] * p['cost_basis'] for p in positions)
-    conflict = bool(selection.picks and any(p['buy_date'] < trade_date for p in positions) and cash < equity - 1e-6)
-    held = [{**p, 'name': names.get(p['symbol']) or p.get('name') or p['symbol']} for p in positions if p['buy_date'] < trade_date]
+    pool_count = _tld_pool_count(candidates)
+    state, last_event = evaluate_tld_trauma_state(load_tld_trauma_store(shadow_dir)['events'], trade_date)
+    reason = 'pool_overflow' if pool_count > 30 else 'trauma_sleep' if state != 'ON' else ''
     picks = list(selection.evidence)
-    return {**base, 'prior_trade_date': dates[-1], 'conflict_switch': conflict,
-            'held_positions': held, 'single_slot_weight_pct': 100.0 / len(picks) if picks else 0.0,
+    return {**base, 'prior_trade_date': dates[-1], 'pool_count': pool_count, 'pool_cap': 30,
+            'trauma_state': state, 'last_event': last_event, 'gate_open': not reason, 'gate_block_reason': reason,
+            'single_slot_weight_pct': 100.0 / len(picks) if picks else 0.0,
             'picks': picks, 'total_picks': len(picks), 'candidate_pool_count': selection.funnel_counts['eligible']}

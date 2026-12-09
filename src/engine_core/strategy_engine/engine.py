@@ -3,7 +3,7 @@ from dataclasses import asdict, dataclass, replace
 import json
 import math
 from pathlib import Path
-from .regime import ExpectationGapCapacityRegime, WeatherSoloRegime, PrevWeatherSoloRegime, MacroB1Regime, AlwaysOnBaselineRegime, BearIceRegime, AuctionAlwaysOnRegime
+from .regime import ExpectationGapCapacityRegime, WeatherSoloRegime, PrevWeatherSoloRegime, MacroB1Regime, AlwaysOnBaselineRegime, BearIceRegime, AuctionAlwaysOnRegime, TldPoolTraumaRegime
 from .selector import TldAuctionLiftSelector, ExpectationGapCapacitySelector, MainThemeNormalizedAccelSelector, LowPos20SectorSelector, ChiNextIceBigDropSelector, HighPosAuctionContSelector, DragonTigerSeatSelector, ExtremeIceLowVol45Selector, SoloVol3xLift35Selector, ThemePeerRelay0925Selector, ThemeFunnel1B2B0925Selector
 from .portfolio import SyncSwitchPortfolioPolicy
 from .resonance import SymbioticResonanceSelector, ThemeSuccessionResonanceSelector, SoloUpperShadowBreakoutSelector
@@ -128,7 +128,7 @@ class StrategyEngine:
 
 def all_strategy_specs():
     old = MainThemeNormalizedAccelSelector()
-    specs = (StrategySpec('tld_auction_lift', AuctionAlwaysOnRegime(1.0, 1.0), TldAuctionLiftSelector(), SyncSwitchPortfolioPolicy(False), cost_bps=40.0, category='auction', slots=('0924', '0945', '1810'), enabled=False, buy_quotes_attr='quotes_0925_tld', sell_quotes_attr='quotes_094500', buy_before_sell=True, conflict_switch_sell_quotes_attr='quotes_0925_tld', conflict_switch_buy_quotes_attr='quotes_093005_tld'),
+    specs = (StrategySpec('tld_auction_lift', TldPoolTraumaRegime(1.0, 1.0, 30), TldAuctionLiftSelector(), SyncSwitchPortfolioPolicy(False), cost_bps=40.0, category='auction', slots=('0924', '0945', '1810'), enabled=False, buy_quotes_attr='quotes_0925_tld', sell_quotes_attr='quotes_094500', buy_before_sell=True),
             StrategySpec('egc45_expectation_gap', ExpectationGapCapacityRegime(), ExpectationGapCapacitySelector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_094545', sell_quotes_attr='quotes_094500', buy_before_sell=False, enabled=False),
             StrategySpec('egc45_evo_gated', ExpectationGapCapacityRegime(min_top5_net_yi=25.0, max_yhot_top3_45=5.0), ExpectationGapCapacitySelector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_094545', sell_quotes_attr='quotes_094500', buy_before_sell=False, enabled=False),
             StrategySpec('b1_low_pos20', MacroB1Regime(), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='macro', enabled=False),
@@ -163,7 +163,7 @@ def resolve_strategy_specs(config_path=None):
 
 # Describes the existing adapter and mail paths for later integration.
 _NAMES = {
-    'tld_auction_lift': ('屠龙刀水上竞价反核(09:24全仓切仓)', '屠龙刀竞价'),
+    'tld_auction_lift': ('屠龙刀水上竞价反核(池≤30+创伤记忆)', '屠龙刀竞价'),
     'egc45_expectation_gap': ('题材预期差容量双模(09:45买)', '预期差容量'),
     'egc45_evo_gated': ('题材预期差演化门控对照(09:45买)', '预期差演化门控'),
     'b1_low_pos20': ('牛市低位板块(09:45买)', '牛市低位'),
@@ -210,7 +210,7 @@ def _metadata(name):
                 portfolio_sleeve='morning' if name == 'tld_auction_lift' or name in _PREOPEN or name in {'v1_h3_cont_2m', 'solo_vol3x_lift35'} else 'intraday',
                 supports_dt_cooldown=name == 'dt_s3_seat_follow',
                 mail_slots=(('0924', '0946', '1810') if name == 'tld_auction_lift' else ('0926', '0946', '1810') if name in _PREOPEN else ('0932', '0946', '1810') if name == 'v1_h3_cont_2m' else ('0946', '1810')),
-                sell_time_label='09:45(冲突09:25)' if name == 'tld_auction_lift' else '09:31:30' if name in {'v1_h3_cont_2m', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'solo_shd_break_pos'} else '09:45',
+                sell_time_label='09:31:30' if name in {'v1_h3_cont_2m', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'solo_shd_break_pos'} else '09:45',
                 data_needs=frozenset(needs), uses_ice_gate=name in _ICE, uses_sector_funnel=name in _SECTOR,
                 strict_buy_quotes=name in {'c6_ice_low_vol_45', 'solo_vol3x_lift35', 'tld_auction_lift'},
                 strict_execution_fallback=name in {'solo_vol3x_lift35', 'tld_auction_lift'})
@@ -258,6 +258,18 @@ def is_strategy_email_enabled(name, cfg, default_enabled=False, *, allow_drain=F
 def _saved_state(shadow_dir, name):
     path = Path(shadow_dir) / f'{name}.json'
     return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
+
+
+def load_tld_trauma_store(shadow_dir):
+    path = Path(shadow_dir) / 'tld_trauma_state.json'
+    return json.loads(path.read_text(encoding='utf-8')) if path.exists() else {'state': 'ON', 'events': []}
+
+
+def save_tld_trauma_store(shadow_dir, store):
+    path = Path(shadow_dir) / 'tld_trauma_state.json'
+    temp = path.with_suffix('.json.tmp')
+    temp.write_text(json.dumps(store, ensure_ascii=False, allow_nan=False), encoding='utf-8')
+    temp.replace(path)
 
 
 def has_open_positions(shadow_dir, name):
