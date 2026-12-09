@@ -1,0 +1,175 @@
+from engine_core.strategy_engine.engine import resolve_router_configs
+
+
+def test_router_defaults_disabled():
+    configs = resolve_router_configs({}, None)
+    assert configs['router_v1_0_toolbox'][0] is False
+    assert configs['router_v1_0_toolbox'][1].use_inertia is False
+    assert configs['router_v1_1_inertia'][0] is False
+    assert configs['router_v1_1_inertia'][1].use_inertia is True
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from engine_core.strategy_engine.contracts import MarketSnapshot
+from engine_core.strategy_engine.ledger import SingleAccountLedger
+from engine_core.strategy_engine.unified_portfolio import (
+    B1, C6, DT, EGC45, EGC45_EVO, ROUTER_V1_1_NAME,
+    RouterPortfolioConfig, run_router_intraday,
+)
+
+
+def recorded_quotes():
+    root = Path(__file__).parent / 'fixtures/real'
+    quotes = {}
+    for path in sorted(root.glob('td_stock_tick_2026-11-16_*_092430_092600_*.json')):
+        raw = json.loads(path.read_text())
+        rows = (dict(zip(raw['columns'], row)) for row in reversed(raw['rows']))
+        tick = next((r for r in rows if r.get('ap1_milli') and r.get('av1') and r.get('bp1_milli') and r.get('bv1')), None)
+        if tick:
+            quotes[tick['symbol']] = tick
+    assert len(quotes) >= 10
+    return quotes
+
+
+def signal(symbols, metrics=None):
+    return {'regime': {'target_exposure': 1, 'metrics': metrics or {}}, 'selection': {'picks': symbols}}
+
+
+def run(decisions, *, latest=None, state=None, config=RouterPortfolioConfig(), ledger=None, snapshot=None, drain=False):
+    quotes = recorded_quotes()
+    snap = snapshot or MarketSnapshot('2026-11-16', '2026-11-13', '2026-11-16T09:45:45', {}, [], [], quotes, quotes_093005=quotes, quotes_094500=quotes, quotes_094545=quotes)
+    ledger = ledger or SingleAccountLedger(initial_cash=100000, cost_bps=0)
+    row = {'trade_date': snap.trade_date, 'hp_45_top5_net_yi': 30, 'clean_div45': 2, 'yhot_top3_45': 2}
+    row.update(latest or {})
+    decision, state = run_router_intraday(snap, decisions, ledger, state or {}, config, evolution_summary={'latest': row}, drain_only=drain)
+    return decision, state, ledger
+
+
+def amounts(decision, origin):
+    return [x['amount_yuan'] for x in decision['selection']['evidence'] if x['origin'] == origin]
+
+
+def test_egc_priority_and_b1_limits():
+    s = list(recorded_quotes())
+    d, _, ledger = run({EGC45: signal(s[:2]), B1: signal(s[2:7])})
+    assert sum(amounts(d, EGC45)) == pytest.approx(2 * 100000 / 3)
+    assert sum(amounts(d, B1)) == pytest.approx(30000)
+    assert [x['origin'] for x in d['selection']['evidence']][:2] == [EGC45, EGC45]
+    assert ledger.cash >= 0
+    solo, _, _ = run({B1: signal(s[:6])})
+    assert sum(amounts(solo, B1)) == pytest.approx(50000)
+    assert max(amounts(solo, B1)) <= 10000
+
+
+@pytest.mark.parametrize('latest', [{'hp_45_top5_net_yi': 16.8}, {'clean_div45': 3.8}])
+def test_gate_cash(latest):
+    s = list(recorded_quotes())
+    d, _, ledger = run({EGC45: signal(s[:3]), B1: signal(s[3:])}, latest=latest)
+    assert d['regime']['label'] == 'ROUTER_CASH_GATE'
+    assert ledger.cash == 100000
+
+
+def test_retreat_morning_and_late_caps():
+    s = list(recorded_quotes())
+    cfg = RouterPortfolioConfig(portfolio_name=ROUTER_V1_1_NAME, use_inertia=True)
+    d, _, ledger = run({C6: signal(s[:1]), DT: signal(s[1:2]), EGC45: signal(s[2:5]), B1: signal(s[5:])}, latest={'regime_inertia_prev': 'RETREAT_INERTIA'}, config=cfg)
+    assert sum(amounts(d, C6)) == pytest.approx(20000)
+    assert sum(amounts(d, DT)) == pytest.approx(12500)
+    assert sum(amounts(d, EGC45)) == pytest.approx(40000)
+    assert max(amounts(d, EGC45)) <= 20000
+    assert not amounts(d, B1)
+    assert ledger.cash >= 0
+
+
+def test_t1_drain_and_lockup():
+    quotes = recorded_quotes()
+    s = list(quotes)
+    cfg = RouterPortfolioConfig()
+    _, state, ledger = run({EGC45: signal(s[:1])}, config=cfg)
+    next_snap = MarketSnapshot('2026-11-17', '2026-11-16', '2026-11-17T09:45:45', {}, [], [], quotes, quotes_093005=quotes, quotes_094500=quotes, quotes_094545=quotes)
+    d, _, ledger = run({EGC45: signal(s[1:2])}, ledger=ledger, state=state, snapshot=next_snap)
+    assert [t['side'] for t in d['execution']['trades']] == ['SELL', 'BUY']
+    assert ledger.cash >= 0
+    locked = dict(quotes)
+    locked[s[1]] = {**quotes[s[1]], 'bv1': 0}
+    next_snap = replace(next_snap, trade_date='2026-11-18', prior_trade_date='2026-11-17', asof_ts='2026-11-18T09:45:45', quotes_094500=locked, quotes_0945=locked)
+    d, _, _ = run({EGC45: signal(s[2:3])}, ledger=ledger, state={'position_pillars': {ledger.positions[0].batch_id: EGC45}}, snapshot=next_snap, drain=True)
+    assert d['regime']['label'] == 'ROUTER_DRAIN'
+    assert d['execution']['sell_lockups'] == 1
+    assert not d['execution']['trades']
+
+
+def test_morning_counterfactual_and_fallback():
+    s = list(recorded_quotes())
+    decisions = {C6: signal(s[:1]), DT: signal(s[1:2]), EGC45: signal(s[2:3], {'hp_45_top5_net_yi': 30, 'div45': 2})}
+    good, _, _ = run(decisions)
+    bad, _, _ = run(decisions, latest={'hp_45_top5_net_yi': 16.8, 'clean_div45': 3.8, 'yhot_top3_45': 9})
+    def early(d):
+        return [(x['symbol'], x['amount_yuan']) for x in d['selection']['evidence'] if x['origin'] in (C6, DT)]
+    assert early(good) == early(bad)
+    fallback, _, _ = run(decisions, latest={'trade_date': '2026-11-13'}, state={'last_inertia': 'RETREAT_INERTIA'})
+    assert fallback['regime']['metrics']['gate45'] is True
+    assert fallback['regime']['metrics']['prev_inertia'] == 'RETREAT_INERTIA'
+
+
+def test_custom_config_and_evo_fallback():
+    cfg = {'router_v1_1_inertia': {'enabled': True, 'pillars': [EGC45_EVO, B1], 'params': {'egc_cap': 0.4, 'use_inertia': False}}}
+    enabled, config, active = resolve_router_configs(cfg, {EGC45_EVO, B1})['router_v1_1_inertia']
+    assert enabled and active == (EGC45_EVO, B1)
+    assert config.egc_cap == 0.4 and config.use_inertia is False
+    s = list(recorded_quotes())
+    d, _, _ = run({EGC45_EVO: signal(s[:3])}, config=config)
+    assert sum(amounts(d, EGC45_EVO)) == pytest.approx(40000)
+
+
+def test_router_runtime_and_chinese_labels(tmp_path):
+    from engine_core.strategy_engine import cli, mailer
+    from engine_core.strategy_engine.unified_portfolio import ROUTER_V1_0_NAME
+    (tmp_path / 'strategies.json').write_text(json.dumps({ROUTER_V1_0_NAME: {'enabled': True}, B1: {'enabled': True}}))
+    assert ROUTER_V1_0_NAME in cli._shadow_names(tmp_path)
+    assert mailer._ROUTER_LABEL_ZH['ROUTER_CASH_GATE'] == '弱流抽血空仓'
+
+
+@pytest.mark.parametrize('mode', ['on', 'drain', 'off'])
+@pytest.mark.parametrize('email', [True, False])
+def test_router_switch_matrix(tmp_path, mode, email):
+    from engine_core.strategy_engine import cli
+    from engine_core.strategy_engine.unified_portfolio import ROUTER_PORTFOLIO_NAMES
+    cfg = {B1: {'enabled': True}}
+    for name in ROUTER_PORTFOLIO_NAMES:
+        cfg[name] = {'enabled': mode == 'on', 'mode': mode, 'email': email}
+        if mode == 'drain':
+            (tmp_path / (name + '.json')).write_text(json.dumps({'last_trade_date': '2026-11-16', 'ledger': {'positions': [{}]}}))
+    (tmp_path / 'strategies.json').write_text(json.dumps(cfg))
+    for name in ROUTER_PORTFOLIO_NAMES:
+        assert (name in cli._shadow_names(tmp_path)) == (mode != 'off')
+        assert (name in cli._email_shadow_names(tmp_path)) == (mode != 'off' and email)
+
+
+def test_router_chinese_mail_and_summary_from_recorded_ticks():
+    from engine_core.strategy_engine.mailer import (RECIPIENT, build_intraday_shadow_email,
+        build_eod_shadow_email, render_daily_summary_md)
+    from engine_core.strategy_engine.unified_portfolio import ROUTER_V1_0_NAME
+    symbols = list(recorded_quotes())
+    active, _, ledger = run({EGC45: signal(symbols[:1])}, config=RouterPortfolioConfig(portfolio_name=ROUTER_V1_1_NAME, use_inertia=True), latest={'regime_inertia_prev': 'RETREAT_INERTIA'})
+    cash, _, empty_ledger = run({}, latest={'hp_45_top5_net_yi': 16.8})
+    records = {ROUTER_V1_1_NAME: active, ROUTER_V1_0_NAME: cash}
+    prices = {p.symbol: p.cost_basis for p in ledger.positions}
+    marks = {}
+    for name, account in ((ROUTER_V1_1_NAME, ledger), (ROUTER_V1_0_NAME, empty_ledger)):
+        mark = account.mark_eod('2026-11-16', prices)
+        mark.update(strategy=name, positions=account.to_dict()['positions'], stock_names={})
+        marks[name] = mark
+    messages = [build_intraday_shadow_email('2026-11-16', records, recipients=[RECIPIENT]),
+                build_eod_shadow_email('2026-11-16', marks, recipients=[RECIPIENT], intraday_decisions=records)]
+    contents = [part.get_content() for msg in messages for part in msg.iter_parts()]
+    contents.append(render_daily_summary_md('2026-11-16', records, marks))
+    for content in contents:
+        assert '<table' not in content and '未知' not in content
+        for raw in ('ROUTER_', 'QUAD_', 'RETREAT_INERTIA', 'router_v1_', 'BUY ', 'SELL '):
+            assert raw not in content
+        assert '弱流抽血空仓' in content and '防守退潮' in content

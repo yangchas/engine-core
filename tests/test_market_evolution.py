@@ -8,6 +8,29 @@ from engine_core.strategy_engine.market_evolution import (
 )
 
 
+@pytest.mark.live
+def test_inertia_real_history_causal_transitions():
+    from pathlib import Path
+    root = Path('/home/exedev/core-data/shadow_strategies')
+    history = load_evolution_history(root / 'market_evolution_history.jsonl')
+    macro = load_evolution_history(root / 'macro_regime_history.jsonl')
+    temps = {row['trade_date']: row.get('eod_temp') for row in macro}
+    scored = {row['trade_date']: row for row in compute_evolution_scores(history, macro_eod_temps=temps)}
+    assert scored['2026-12-04']['regime_inertia_break'] == 'DOWN_BREAK'
+    assert scored['2026-12-07']['regime_inertia_prev'] == 'RETREAT_INERTIA'
+    assert scored['2026-12-08']['regime_inertia_break'] == 'UP_ICEBREAK'
+    assert scored['2026-12-09']['regime_inertia_prev'] == 'ROTATION_INERTIA'
+    if scored['2026-12-09'].get('is_complete_eod') is not True:
+        assert scored['2026-12-09']['regime_inertia_next'] is None
+        assert scored['2026-12-09']['regime_inertia_break'] == 'INTRADAY_PENDING'
+    assert scored['2026-12-09']['router_quadrant'] == 'QUAD_D_CASH'
+    from engine_core.strategy_engine.mailer import _render_evolution_banner
+    html, text = _render_evolution_banner({'latest': scored['2026-12-09']}, trade_date='2026-12-09')
+    assert '情绪惯性：温和轮动' in text
+    assert '开盘象限：弱流抽血（空仓避险）' in text
+    assert '<table' not in html and '未知' not in html
+
+
 def test_scores_only_use_prior_days():
     records = [
         {'trade_date': '2026-12-07', 'is_complete_eod': True,
@@ -89,13 +112,28 @@ def test_update_completed_day_preserves_old_history_without_td(tmp_path, monkeyp
     config.touch()
     path = tmp_path / 'history.jsonl'
     rows = [{'trade_date': '2026-09-29', 'is_complete_eod': True, 'value': 123},
-            {'trade_date': '2026-12-08', 'is_complete_eod': True, 'value': 456}]
+            {'trade_date': '2026-12-08', 'is_complete_eod': True, 'value': 456,
+             'regime_inertia_prev': 'ROTATION_INERTIA'}]
     save_evolution_history(path, rows)
     def unexpected(*args, **kwargs):
         pytest.fail('TD must not be accessed')
     monkeypatch.setattr('engine_core.sentiment_review.adapters.td_reader.TDReader', unexpected)
     assert evo.update_market_evolution_history(config, path, '2026-12-08') == rows[1]
     assert load_evolution_history(path) == rows
+
+
+def test_completed_day_missing_inertia_is_recomputed_without_td(tmp_path, monkeypatch):
+    from engine_core.strategy_engine import market_evolution as evo
+    config = tmp_path / 'config'
+    config.touch()
+    path = tmp_path / 'history.jsonl'
+    save_evolution_history(path, [{'trade_date': '2026-12-08', 'is_complete_eod': True}])
+    def unexpected(*args, **kwargs):
+        pytest.fail('TD must not be accessed')
+    monkeypatch.setattr('engine_core.sentiment_review.adapters.td_reader.TDReader', unexpected)
+    result = evo.update_market_evolution_history(config, path, '2026-12-08')
+    assert result['regime_inertia_prev'] == 'ROTATION_INERTIA'
+    assert load_evolution_history(path) == [result]
 
 
 @pytest.mark.live
@@ -163,6 +201,7 @@ def test_real_extreme_radar_states(tmp_path, day, tag, label):
     _check_real_radar_render(rec, tmp_path, label)
 
 
+@pytest.mark.live
 def test_historical_radar_missing_has_no_alert():
     from pathlib import Path
     from engine_core.strategy_engine.mailer import _render_evolution_banner
@@ -266,6 +305,7 @@ def test_intraday_evolution_banner(alert, label):
     assert '前序恶化' not in build().get_body(preferencelist=('html',)).get_content()
 
 
+@pytest.mark.live
 def test_real_evolution_precision_and_date_guard(monkeypatch):
     from pathlib import Path
     from test_egc45_strategy import NAME, make_snapshot
