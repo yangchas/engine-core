@@ -227,7 +227,7 @@ def _send_from_logs(root, args, *, intraday):
         records['tld_auction_lift']['eod_tld_watch'] = load_eod_tld_watch_summary(args.trade_date, args.td_config, root, args.stock_static)
     if not intraday:
         config = load_strategies_config(root / 'strategies.json')
-        for name in ('lkl_space_dragon', 'lkl_first_break_rebound'):
+        for name in ('lkl_space_dragon', 'lkl_first_break_rebound', 'cyb_20cm_space_1b'):
             if name in records and strategy_run_mode(name, config) == 'on':
                 records[name]['eod_lkl_watch'] = load_eod_lkl_watch_summary(args.trade_date, args.td_config, root, args.stock_static)
                 break

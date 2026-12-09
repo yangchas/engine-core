@@ -294,3 +294,17 @@ class ExpectationGapCapacityRegime:
         if crowd_alert:
             return RegimeDecision('EGC45_ON', 0.5, 1.0 / 6.0, metrics, ('CROWD_ALERT_HALF',))
         return RegimeDecision('EGC45_ON', 1.0, 1.0 / 3.0, metrics, ('EGC45_DUAL_READY',))
+
+
+@dataclass(frozen=True)
+class CybSpace1bRegime:
+    target_exposure: float = 1.0
+    max_single_weight: float = 0.5
+
+    def detect(self, snapshot, history=()):
+        bucket = (snapshot.lkl_meta or {}).get('height_vs_brk4_bucket')
+        active = bucket == 'ABOVE_PREV'
+        return RegimeDecision('CYB_1B_ON' if active else 'CYB_1B_OFF',
+                              self.target_exposure if active else 0.0,
+                              self.max_single_weight if active else 0.0,
+                              {'height_vs_brk4_bucket': bucket}, ())

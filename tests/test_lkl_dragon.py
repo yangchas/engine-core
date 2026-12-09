@@ -91,4 +91,16 @@ def test_lkl_mail_operation_discipline():
     body = message.get_body(preferencelist=('plain',)).get_content()
     assert '收盘涨停格局持有，首次断板次日 09:45 卖出。' in body
     assert '次日 09:45 卖出落袋。' in body
-    assert body.count('上限09:24价×1.03且不超涨停价') == 2
+    assert body.count('挂涨停价限价单扫盘集合竞价买入') == 2
+
+
+def test_lkl_mail_warns_only_above_serious_anomaly_threshold():
+    from engine_core.strategy_engine.mailer import build_lkl_0924_email, RECIPIENT
+
+    for ret, expected in ((88.5, True), (60.0, False)):
+        evidence = [{'rank': 1, 'ret_10d_t1': ret}]
+        pillars = {name: {'enabled': True, 'evidence': evidence} for name in
+                   ('lkl_space_dragon', 'lkl_first_break_rebound')}
+        msg = build_lkl_0924_email('2026-12-09', {'pillars': pillars}, recipients=[RECIPIENT])
+        body = msg.get_body(preferencelist=('plain',)).get_content()
+        assert body.count('严重异动红线预警') == (2 if expected else 0)

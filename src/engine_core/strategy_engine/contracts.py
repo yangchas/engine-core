@@ -33,6 +33,8 @@ class MarketSnapshot:
     quotes_093005_tld: Mapping[str, Any] | None = None
     lkl_space_candidates: Any = ()
     lkl_break_candidates: Any = ()
+    cyb_space_1b_candidates: Any = ()
+    quotes_0925_cyb: Mapping[str, Any] | None = None
     lkl_meta: Mapping[str, Any] | None = None
     quotes_0925_lkl: Mapping[str, Any] | None = None
 
@@ -50,7 +52,7 @@ class RegimeDecision:
     reasons: tuple
 
     def __post_init__(self):
-        if self.label not in ('WARM_SOLO', 'COLD_SOLO', 'CROWDED', 'RED', 'WARM', 'COLD', 'BULL', 'BULL_EMERGENCY_EXIT', 'BEAR_CASH', 'BEAR_GREEN', 'BASELINE_ON', 'BEAR_ICE', 'AUCTION_ON', 'EGC45_ON', 'EGC45_OFF', 'TLD_ON', 'TLD_OFF', 'LKL_A_ON', 'LKL_A_OFF', 'LKL_B_ON', 'LKL_B_OFF'):
+        if self.label not in ('WARM_SOLO', 'COLD_SOLO', 'CROWDED', 'RED', 'WARM', 'COLD', 'BULL', 'BULL_EMERGENCY_EXIT', 'BEAR_CASH', 'BEAR_GREEN', 'BASELINE_ON', 'BEAR_ICE', 'AUCTION_ON', 'EGC45_ON', 'EGC45_OFF', 'TLD_ON', 'TLD_OFF', 'LKL_A_ON', 'LKL_A_OFF', 'LKL_B_ON', 'LKL_B_OFF', 'CYB_1B_ON', 'CYB_1B_OFF'):
             raise ValueError('invalid regime label')
 
 

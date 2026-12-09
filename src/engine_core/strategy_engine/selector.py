@@ -375,9 +375,9 @@ def _lkl_pool(snapshot, rows, streak_key, maximum_key):
 
 
 def _lkl_result(rows, pool, top_k, score_key):
-    evidence = tuple({**c, 'rank': i, 'limit_order_px': min(round(c['px_24'] * 1.03, 2), c['limit_up_t'])}
+    evidence = tuple({**c, 'rank': i, 'limit_order_px': round(float(c['limit_up_t']), 2)}
                      for i, c in enumerate(pool[:2], 1))
-    picks = tuple((c['symbol'], c['name'], min(round(c['px_24'] * 1.03, 2), c['limit_up_t']),
+    picks = tuple((c['symbol'], c['name'], round(float(c['limit_up_t']), 2),
                    float(c[score_key])) for c in pool[:top_k])
     return SelectionResult((), picks, {'input': len(rows), 'eligible': len(pool), 'selected': len(picks)}, evidence=evidence)
 
@@ -405,3 +405,32 @@ class LklFirstBreakSelector:
         pool = [c for c in _lkl_pool(snapshot, rows, 'lb_t2', 'mkt_max_lb_t2') if c.get('lb_t1') == 0]
         pool.sort(key=lambda c: (-c['lb_t2'], -c['amt_t1_yi'], c['symbol']))
         return _lkl_result(rows, pool, self.top_k, 'lb_t2')
+
+
+@dataclass(frozen=True)
+class CybSpace1bSelector:
+    top_k: int = 2
+    chg_lo: float = -2.0
+    chg_hi: float = 8.0
+    min_d_chg: float = -2.0
+
+    def select(self, snapshot):
+        from .lkl import is_cyb_permitted
+        rows = snapshot.cyb_space_1b_candidates or ()
+        pool = []
+        for c in rows:
+            if (not is_cyb_permitted(c.get('symbol'), c.get('name'))
+                    or c.get('in_key_monitoring') is True or c.get('lb_t1') != 1
+                    or c.get('limit_pct') != 20 or c.get('limit_state_24') in (None, 1)
+                    or not all(_number(c.get(k)) for k in ('amt_t1_yi', 'px_24', 'limit_up_t', 'chg_24', 'd_chg_20_24'))
+                    or min(c['amt_t1_yi'], c['px_24'], c['limit_up_t']) <= 0
+                    or not self.chg_lo <= c['chg_24'] <= self.chg_hi
+                    or c['d_chg_20_24'] < self.min_d_chg):
+                continue
+            pool.append(c)
+        pool.sort(key=lambda c: (-c['amt_t1_yi'], c['symbol']))
+        def limit(c):
+            return min(round(c['px_24'] * 1.03, 2), round(float(c['limit_up_t']), 2))
+        evidence = tuple({**c, 'rank': i, 'limit_order_px': limit(c)} for i, c in enumerate(pool[:4], 1))
+        picks = tuple((c['symbol'], c['name'], limit(c), float(c['amt_t1_yi'])) for c in pool[:self.top_k])
+        return SelectionResult((), picks, {'input': len(rows), 'eligible': len(pool), 'selected': len(picks)}, evidence=evidence)
