@@ -6,8 +6,8 @@ from pathlib import Path
 from .regime import ExpectationGapCapacityRegime, WeatherSoloRegime, PrevWeatherSoloRegime, MacroB1Regime, AlwaysOnBaselineRegime, BearIceRegime, AuctionAlwaysOnRegime, TldPoolTraumaRegime
 from .selector import TldAuctionLiftSelector, ExpectationGapCapacitySelector, MainThemeNormalizedAccelSelector, LowPos20SectorSelector, ChiNextIceBigDropSelector, HighPosAuctionContSelector, DragonTigerSeatSelector, ExtremeIceLowVol45Selector, SoloVol3xLift35Selector, ThemePeerRelay0925Selector, ThemeFunnel1B2B0925Selector
 from .portfolio import SyncSwitchPortfolioPolicy, EodLuHoldPortfolioPolicy
-from .regime import LklSpaceDragonRegime, LklFirstBreakRegime
-from .selector import LklSpaceDragonSelector, LklFirstBreakSelector
+from .regime import LklSpaceDragonRegime, LklFirstBreakRegime, CybSpace1bRegime
+from .selector import LklSpaceDragonSelector, LklFirstBreakSelector, CybSpace1bSelector
 from .resonance import SymbioticResonanceSelector, ThemeSuccessionResonanceSelector, SoloUpperShadowBreakoutSelector
 
 
@@ -114,7 +114,7 @@ class StrategyEngine:
         if self.history_store:
             self.history_store.append({**snapshot.regime_raw, 'trade_date': snapshot.trade_date, 'time': '09:45'}, overwrite=True)
         names = {}
-        for candidate in (*snapshot.candidates, *snapshot.auction_candidates, *snapshot.solo_vol3x_candidates, *snapshot.egc45_candidates, *snapshot.tld_auction_candidates, *snapshot.lkl_space_candidates, *snapshot.lkl_break_candidates):
+        for candidate in (*snapshot.candidates, *snapshot.auction_candidates, *snapshot.solo_vol3x_candidates, *snapshot.egc45_candidates, *snapshot.tld_auction_candidates, *snapshot.lkl_space_candidates, *snapshot.lkl_break_candidates, *snapshot.cyb_space_1b_candidates):
             symbol = candidate.get('symbol') if isinstance(candidate, dict) else candidate.symbol
             name = candidate.get('name') if isinstance(candidate, dict) else candidate.name
             if symbol and name:
@@ -130,7 +130,8 @@ class StrategyEngine:
 
 def all_strategy_specs():
     old = MainThemeNormalizedAccelSelector()
-    specs = (StrategySpec('lkl_space_dragon', LklSpaceDragonRegime(1.0, 1.0), LklSpaceDragonSelector(1, 5.0), EodLuHoldPortfolioPolicy(), cost_bps=40.0, category='auction', slots=('0924', '0945', '1810'), enabled=False, buy_quotes_attr='quotes_0925_lkl', sell_quotes_attr='quotes_094500', buy_before_sell=True),
+    specs = (StrategySpec('cyb_20cm_space_1b', CybSpace1bRegime(1.0, 0.5), CybSpace1bSelector(2, -2.0, 8.0, -2.0), SyncSwitchPortfolioPolicy(False), cost_bps=40.0, category='auction', slots=('0924', '0945', '1810'), enabled=False, buy_quotes_attr='quotes_0925_cyb', sell_quotes_attr='quotes_094500', buy_before_sell=True),
+            StrategySpec('lkl_space_dragon', LklSpaceDragonRegime(1.0, 1.0), LklSpaceDragonSelector(1, 5.0), EodLuHoldPortfolioPolicy(), cost_bps=40.0, category='auction', slots=('0924', '0945', '1810'), enabled=False, buy_quotes_attr='quotes_0925_lkl', sell_quotes_attr='quotes_094500', buy_before_sell=True),
             StrategySpec('lkl_first_break_rebound', LklFirstBreakRegime(1.0, 1.0, 2), LklFirstBreakSelector(1), SyncSwitchPortfolioPolicy(False), cost_bps=40.0, category='auction', slots=('0924', '0945', '1810'), enabled=False, buy_quotes_attr='quotes_0925_lkl', sell_quotes_attr='quotes_094500', buy_before_sell=True),
             StrategySpec('tld_auction_lift', TldPoolTraumaRegime(1.0, 1.0, 30), TldAuctionLiftSelector(), SyncSwitchPortfolioPolicy(False), cost_bps=40.0, category='auction', slots=('0924', '0945', '1810'), enabled=False, buy_quotes_attr='quotes_0925_tld', sell_quotes_attr='quotes_094500', buy_before_sell=True),
             StrategySpec('egc45_expectation_gap', ExpectationGapCapacityRegime(), ExpectationGapCapacitySelector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_094545', sell_quotes_attr='quotes_094500', buy_before_sell=False, enabled=False),
@@ -166,8 +167,9 @@ def resolve_strategy_specs(config_path=None):
                  if is_strategy_enabled(spec.name, cfg, False if has_config else spec.enabled))
 
 # Describes the existing adapter and mail paths for later integration.
-_LKL = {'lkl_space_dragon', 'lkl_first_break_rebound'}
+_LKL = {'lkl_space_dragon', 'lkl_first_break_rebound', 'cyb_20cm_space_1b'}
 _NAMES = {
+    'cyb_20cm_space_1b': ('创业板20cm首板破局(09:25买)', '创业板首板破局'),
     'lkl_space_dragon': ('龙空龙·换代真龙(09:25买)', '换代真龙'),
     'lkl_first_break_rebound': ('龙空龙·高标首断反核(09:25买)', '首断反核'),
     'tld_auction_lift': ('屠龙刀水上竞价反核(池≤30+创伤记忆)', '屠龙刀竞价'),

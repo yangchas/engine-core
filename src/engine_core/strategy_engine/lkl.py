@@ -11,6 +11,11 @@ def is_lkl_permitted(symbol, name, monitored_symbols=()):
             and symbol not in monitored_symbols)
 
 
+def is_cyb_permitted(symbol, name, monitored_symbols=()):
+    return (isinstance(symbol, str) and symbol.startswith(('300', '301'))
+            and is_lkl_permitted(symbol, name, monitored_symbols))
+
+
 def limit_pct_for_symbol(symbol):
     return 20 if symbol.startswith(('300', '301')) else 10
 
@@ -68,7 +73,8 @@ def compute_lkl_context(bars, dates, names, monitored_symbols=()):
               'height_vs_brk4_bucket': 'NO_PRIOR',
               'mkt_ge80_10d_cnt_t1': None, 'mkt_ge80_10d_symbols': None,
               'held_prev_close_lu': {s: bool(bar_is_lu(s, b)) for s, b in last.items()},
-              'space_pre': [], 'break_pre': []}
+              'space_pre': [], 'break_pre': [], 'cyb_1b_pre': []}
+    ret_10d_map = {}
     if track:
         for key in ('symbol', 'name', 'peak_lb', 'broken_date'):
             result['last_brk4_' + key] = track[key]
@@ -93,6 +99,8 @@ def compute_lkl_context(bars, dates, names, monitored_symbols=()):
             if (is_lkl_permitted(s, names.get(s)) and _valid(row) and _positive(old.get('close'))
                     and all(s in bars.get(day, {}) for day in dates[-11:])):
                 ret = (row['close'] / old['close'] - 1) * 100
+                if all(_valid(bars.get(day, {}).get(s)) for day in dates[-11:]):
+                    ret_10d_map[s] = ret
                 if ret >= 80:
                     mines.append((s, names[s], ret))
         result['mkt_ge80_10d_symbols'] = sorted(mines)
@@ -113,11 +121,15 @@ def compute_lkl_context(bars, dates, names, monitored_symbols=()):
         item = {'symbol': s, 'name': names[s], 'limit_pct': limit_pct, 'lb_t1': lb1,
                 'amt_t1_yi': amt_yi, 'pre_close_t': row['close'],
                 'limit_up_t': round(row['close'] * (1 + limit_pct / 100) + 1e-9, 2),
-                'pct_chg_t1': pct, 'in_key_monitoring': s in monitored}
+                'pct_chg_t1': pct, 'in_key_monitoring': s in monitored,
+                'ret_10d_t1': ret_10d_map.get(s)}
         if s in monitored:
             continue
+        if is_cyb_permitted(s, names.get(s), monitored) and lb1 == 1 and amt_yi > 0:
+            result['cyb_1b_pre'].append(item)
         if lb1 >= 3 and lb1 >= maximum - 1 and amt_yi > 5:
             result['space_pre'].append({**item, 'is_sole_top_t1': lb1 == maximum and result['top_lb_count_t1'] == 1})
         if lb2 >= 3 and lb2 >= result['mkt_max_lb_t2'] - 1 and lb1 == 0 and not bar_is_lu(s, row):
             result['break_pre'].append({**item, 'lb_t2': lb2})
+    result['cyb_1b_pre'].sort(key=lambda c: (-c['amt_t1_yi'], c['symbol']))
     return result

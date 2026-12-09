@@ -1371,13 +1371,14 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
         tld, tld25, tld30 = _build_tld_auction_inputs(reader, trade_date, bars, dates[-20:], names, held_symbols=[p['symbol'] for p in positions])
         state, last_event = evaluate_tld_trauma_state(load_tld_trauma_store(shadow_dir)['events'] if shadow_dir else [], trade_date)
         tld_meta = {'pool_count': _tld_pool_count(tld), 'pool_cap': 30, 'trauma_state': state, 'last_event': last_event}
-    lkl_space, lkl_break, lkl_meta, lkl_quotes = (), (), None, None
+    lkl_space, lkl_break, lkl_meta, lkl_quotes, cyb_quotes = (), (), None, None, None
     if 'lkl_auction' in needs:
         from .engine import _saved_state
         held = ((_saved_state(shadow_dir, 'lkl_space_dragon').get('ledger') or {}).get('positions') or []) if shadow_dir else []
-        lkl_space, lkl_break, lkl_meta, lkl_quotes = _build_lkl_auction_inputs(reader, trade_date, bars, dates, names, held_symbols=[p['symbol'] for p in held])
+        lkl_space, lkl_break, lkl_meta, lkl_quotes, cyb_quotes = _build_lkl_auction_inputs(reader, trade_date, bars, dates, names, held_symbols=[p['symbol'] for p in held])
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
                           lkl_space_candidates=lkl_space, lkl_break_candidates=lkl_break, lkl_meta=lkl_meta, quotes_0925_lkl=lkl_quotes,
+                          cyb_space_1b_candidates=(lkl_meta or {}).get('cyb_1b_pre', ()), quotes_0925_cyb=cyb_quotes,
                           tld_auction_candidates=tld, tld_meta=tld_meta, quotes_0925_tld=tld25, quotes_093005_tld=tld30,
                           quotes_094500=t4500, quotes_094545=t4545, egc45_candidates=egc45_candidates, egc45_meta=egc45_meta,
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,
@@ -1645,7 +1646,7 @@ def _build_lkl_auction_inputs(reader, trade_date, bars, dates, names, *, include
     if not dates:
         raise ValueError('missing prior daily bars')
     ctx = compute_lkl_context(bars, dates, names, _load_monitored_symbols_asof(reader, dates[-1], trade_date))
-    candidates = (*ctx['space_pre'], *ctx['break_pre'])
+    candidates = (*ctx['space_pre'], *ctx['break_pre'], *ctx['cyb_1b_pre'])
     symbols = {c['symbol'] for c in candidates}
     auctions = _load_auction_v2(reader, trade_date, ('0920', '0924'), symbols, cutoff='09:24:20')
     if include_post_0924:
@@ -1667,8 +1668,14 @@ def _build_lkl_auction_inputs(reader, trade_date, bars, dates, names, *, include
             px, chg = q.get('px_milli'), q.get('chg_bp')
             if q.get('limit_state') is not None and q['limit_state'] != 1 and px is not None and px > 0 and chg is not None and chg / 100 < limit_pct_for_symbol(symbol) - .3:
                 price = px / 1000
-                quotes[symbol] = {'ask1': price, 'av1': 1000000, 'bp1': price, 'bv1': 1000000}
-    return ctx['space_pre'], ctx['break_pre'], ctx, quotes
+                quotes[symbol] = {'ap1': price, 'px': price, 'av1': 1000000, 'bp1': price, 'bv1': 1000000}
+    cyb_quotes = {}
+    for c in ctx['cyb_1b_pre']:
+        q = quotes.get(c['symbol'])
+        px24 = c.get('px_24')
+        if q and isinstance(px24, (int, float)) and px24 > 0 and q['px'] <= min(c['limit_up_t'], round(px24 * 1.03, 2)) + 1e-9:
+            cyb_quotes[c['symbol']] = q
+    return ctx['space_pre'], ctx['break_pre'], ctx, quotes, cyb_quotes
 
 
 def _lkl_held_status(shadow_dir, ctx):
@@ -1689,10 +1696,10 @@ def load_live_lkl_0924_inputs(trade_date, td_config, shadow_dir, stock_static_pa
     from types import SimpleNamespace
     from engine_core.sentiment_review.adapters.td_reader import TDReader
     from .engine import load_strategies_config, is_strategy_enabled, is_strategy_email_enabled
-    from .regime import LklSpaceDragonRegime, LklFirstBreakRegime
-    from .selector import LklSpaceDragonSelector, LklFirstBreakSelector
+    from .regime import LklSpaceDragonRegime, LklFirstBreakRegime, CybSpace1bRegime
+    from .selector import LklSpaceDragonSelector, LklFirstBreakSelector, CybSpace1bSelector
     config = load_strategies_config(Path(shadow_dir) / 'strategies.json')
-    names = ('lkl_space_dragon', 'lkl_first_break_rebound')
+    names = ('lkl_space_dragon', 'lkl_first_break_rebound', 'cyb_20cm_space_1b')
     enabled = {n: is_strategy_enabled(n, config, False) and is_strategy_email_enabled(n, config, False) for n in names}
     payload = {'trade_date': trade_date, 'enabled': any(enabled.values()), 'pillars': {}, 'space_held_status': []}
     if not payload['enabled']:
@@ -1702,9 +1709,9 @@ def load_live_lkl_0924_inputs(trade_date, td_config, shadow_dir, stock_static_pa
     bars = _bars(reader, (day-timedelta(days=105)).isoformat(), (day-timedelta(days=1)).isoformat())
     dates = sorted(d for d in bars if d < trade_date)
     stock_names, _ = _live_names(reader, trade_date+'T09:24:20+08:00', stock_static_path)
-    space, broken, ctx, _ = _build_lkl_auction_inputs(reader, trade_date, bars, dates, stock_names, include_post_0924=False)
-    snapshot = SimpleNamespace(lkl_meta=ctx, lkl_space_candidates=space, lkl_break_candidates=broken)
-    for name, regime, selector in zip(names, (LklSpaceDragonRegime(), LklFirstBreakRegime()), (LklSpaceDragonSelector(), LklFirstBreakSelector())):
+    space, broken, ctx, _, _ = _build_lkl_auction_inputs(reader, trade_date, bars, dates, stock_names, include_post_0924=False)
+    snapshot = SimpleNamespace(lkl_meta=ctx, lkl_space_candidates=space, lkl_break_candidates=broken, cyb_space_1b_candidates=ctx['cyb_1b_pre'])
+    for name, regime, selector in zip(names, (LklSpaceDragonRegime(), LklFirstBreakRegime(), CybSpace1bRegime()), (LklSpaceDragonSelector(), LklFirstBreakSelector(), CybSpace1bSelector())):
         gate = enabled[name] and regime.detect(snapshot).target_exposure > 0
         selection = selector.select(snapshot)
         payload['pillars'][name] = {'enabled': enabled[name], 'gate_open': gate, 'gate_block_reason': '' if gate else '门控关闭',
