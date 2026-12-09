@@ -1363,7 +1363,13 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     _attach_market_history_tags(auction, artifact)
     from .resonance import build_resonance_candidates
     resonance = build_resonance_candidates(bars, dates, resonance_cache, {c['symbol']: c for c in auction}, include_theme_followers=True) if 'resonance' in needs else []
+    tld, tld25, tld30 = (), None, None
+    if 'tld_auction' in needs:
+        from .engine import _saved_state
+        positions = ((_saved_state(shadow_dir, 'tld_auction_lift').get('ledger') or {}).get('positions') or []) if shadow_dir else []
+        tld, tld25, tld30 = _build_tld_auction_inputs(reader, trade_date, bars, dates, names, held_symbols=[p['symbol'] for p in positions])
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
+                          tld_auction_candidates=tld, quotes_0925_tld=tld25, quotes_093005_tld=tld30,
                           quotes_094500=t4500, quotes_094545=t4545, egc45_candidates=egc45_candidates, egc45_meta=egc45_meta,
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,
                           auction_candidates=auction, resonance_candidates=resonance, quotes_093505=t3505, solo_vol3x_candidates=solo,
@@ -1398,3 +1404,161 @@ def update_macro_regime_history(td_config, out_path, start_date='2026-05-12', en
     tmp.write_text(''.join(json.dumps(existing[d], ensure_ascii=False, allow_nan=False) + '\n' for d in sorted(existing)), encoding='utf-8')
     tmp.replace(path)
     return records
+
+
+def _load_daily_dde(reader, prev_date):
+    return {str(row['symbol']): row.get('ddje') for row in reader.read('daily_dde', prev_date, prev_date)}
+
+
+def _load_auction_v2(reader, trade_date, tags):
+    from datetime import date, timedelta
+    import taos
+    day = date.fromisoformat(trade_date)
+    if not set(tags) <= {'0920', '0924', '0925'}:
+        raise ValueError('invalid auction tag')
+    if not tags:
+        return {}
+    tags_sql = ','.join("'" + t + "'" for t in tags)
+    sql = ("SELECT symbol,auction_tag,ts,px_milli,chg_bp,match_amt_yuan,rest_bid_amt_yuan,rest_ask_amt_yuan,limit_state "
+           f"FROM market_data1.auction_snapshot_v2 WHERE ts >= '{day}' AND ts < '{day + timedelta(days=1)}' "
+           f"AND auction_tag IN ({tags_sql}) ORDER BY ts DESC")
+    conn = taos.connect(**reader.connect_options)
+    try:
+        rows = conn.query(sql).fetch_all()
+    finally:
+        conn.close()
+    result = {}
+    keys = ('symbol', 'auction_tag', 'ts', 'px_milli', 'chg_bp', 'match_amt_yuan', 'rest_bid_amt_yuan', 'rest_ask_amt_yuan', 'limit_state')
+    for values in rows:
+        row = dict(zip(keys, values))
+        result.setdefault((str(row['symbol']), str(row['auction_tag'])), row)
+    return result
+
+
+def _tld_open_ticks(reader, trade_date, symbols):
+    from datetime import date
+    import taos
+    date.fromisoformat(trade_date)
+    symbols = sorted(s for s in symbols if len(s) == 6 and s.isdigit())
+    if not symbols:
+        return {}
+    symbols_sql = ','.join("'" + s + "'" for s in symbols)
+    sql = ("SELECT symbol,ts,px_milli,ap1_milli,av1,bp1_milli,bv1 FROM market_data1.stock_tick_v2 "
+           f"WHERE ts >= '{trade_date} 09:30:05' AND ts <= '{trade_date} 09:30:30' "
+           f"AND symbol IN ({symbols_sql}) ORDER BY ts ASC")
+    conn = taos.connect(**reader.connect_options)
+    try:
+        rows = conn.query(sql).fetch_all()
+    finally:
+        conn.close()
+    result = {}
+    for symbol, ts, px, ap, av, bp, bv in rows:
+        result.setdefault(str(symbol), {'px': px / 1000 if px is not None else None,
+            'ap1': ap / 1000 if ap is not None else None, 'av1': av,
+            'bp1': bp / 1000 if bp is not None else None, 'bv1': bv})
+    return result
+
+
+def _build_tld_auction_inputs(reader, trade_date, bars, dates, names, *, include_post_0924=True, held_symbols=(), stock_static_meta=None):
+    from types import SimpleNamespace
+    from .selector import TldAuctionLiftSelector
+    if len(dates) < 2:
+        raise ValueError('missing prior daily bars')
+    d2, d1 = dates[-2:]
+    dde = _load_daily_dde(reader, d1)
+    auctions = _load_auction_v2(reader, trade_date, ('0920', '0924', '0925') if include_post_0924 else ('0920', '0924'))
+    if not include_post_0924 and not any(tag == '0924' for _, tag in auctions):
+        raise ValueError('0924 auction snapshot not ready')
+    candidates = []
+    for symbol, a in bars[d2].items():
+        b = bars[d1].get(symbol)
+        name = names.get(symbol) or ''
+        meta = (stock_static_meta or {}).get(symbol, {})
+        if (not b or symbol.startswith(('8', '4', '92')) or meta.get('is_st') or not name
+                or 'ST' in name.upper() or '退' in name or name.upper().startswith(('N', 'C'))
+                or sum(symbol in bars[d] and bars[d][symbol].get('close') is not None for d in dates) < 10):
+            continue
+        pct2, amt2, pct1, close1, amt1 = (a.get('pct_chg'), a.get('amount_yuan'), b.get('pct_chg'), b.get('close'), b.get('amount_yuan'))
+        if any(v is None for v in (pct2, amt2, pct1, close1)) or pct2 < 6.5 or amt2 < 1e8 or pct1 > -5 or close1 <= 0:
+            continue
+        limit_pct = 20 if symbol.startswith(('30', '68')) else 10
+        q20, q24, q25 = (auctions.get((symbol, tag), {}) for tag in ('0920', '0924', '0925'))
+        def price(q):
+            v = q.get('px_milli')
+            return v / 1000 if v is not None else None
+        def change(q):
+            v = q.get('chg_bp')
+            return v / 100 if v is not None else None
+        px24, px25, ch20, ch24, ch25 = price(q24), price(q25), change(q20), change(q24), change(q25)
+        dd = dde.get(symbol)
+        sig = q24.get('limit_state') is not None and q24['limit_state'] != 1 and px24 is not None and px24 > 0 and ch24 is not None and ch24 < limit_pct - .8 and (q24.get('match_amt_yuan') or 0) > 0
+        fill = q25.get('limit_state') is not None and q25['limit_state'] != 1 and px25 is not None and px25 > 0 and ch25 is not None and ch25 < limit_pct - .3
+        candidates.append(dict(symbol=symbol, name=name, limit_pct=limit_pct, pct_chg_t2=pct2, amt_t2_yi=amt2/1e8, pct_chg_t1=pct1, close_t1=close1,
+            dde_ratio_t1=100*dd/amt1 if dd is not None and amt1 is not None and amt1 > 0 else None, chg_20=ch20, chg_24=ch24,
+            d_chg_20_24=ch24-ch20 if ch24 is not None and ch20 is not None else None, px_24=px24, px_25=px25, sig24_buyable=int(sig), buy25_fillable=int(fill)))
+    buy25, buy30 = {}, {}
+    if include_post_0924:
+        selected = TldAuctionLiftSelector().select(SimpleNamespace(tld_auction_candidates=candidates))
+        selected_symbols = {p[0] for p in selected.picks}
+        ticks = _tld_open_ticks(reader, trade_date, selected_symbols)
+        for c in candidates:
+            symbol, px25, px24 = c['symbol'], c['px_25'], c['px_24']
+            limit_up = c['close_t1'] * (1 + c['limit_pct']/100)
+            valid = c['buy25_fillable'] == 1 and px25 is not None and px24 is not None and px25 <= min(limit_up, px24*1.03)+1e-9
+            if valid:
+                buy25[symbol] = {'ap1': px25, 'av1': 1.0, 'px': px25}
+            if symbol in selected_symbols:
+                tick = ticks.get(symbol, {})
+                ap, av = tick.get('ap1'), tick.get('av1')
+                if valid and ap is not None and ap > 0 and av is not None and av > 0 and ap <= min(limit_up, px25*1.02)+1e-9:
+                    buy30[symbol] = tick
+        for symbol in held_symbols:
+            q = auctions.get((symbol, '0925'), {})
+            raw = q.get('px_milli')
+            px = raw/1000 if raw is not None else None
+            prev = bars[d1].get(symbol, {}).get('close')
+            limit_pct = 20 if symbol.startswith(('30', '68')) else 10
+            locked = (q.get('limit_state') == -1 or (prev is not None and px is not None and (q.get('rest_ask_amt_yuan') or 0) > 0 and (q.get('rest_bid_amt_yuan') or 0) <= 0 and px <= prev*(1-limit_pct/100)*1.002))
+            valid = (px is not None and px > 0 and prev is not None
+                     and q.get('limit_state') is not None
+                     and q.get('rest_bid_amt_yuan') is not None
+                     and q.get('rest_ask_amt_yuan') is not None and not locked)
+            buy25.setdefault(symbol, {}).update({'bp1': px if valid else None, 'bv1': 1.0 if valid else 0.0, 'px': px if valid else None})
+    return candidates, buy25, buy30
+
+
+def load_live_tld_0924_inputs(trade_date, td_config, shadow_dir, stock_static_path=None):
+    from datetime import date, timedelta
+    from pathlib import Path
+    from types import SimpleNamespace
+    from engine_core.sentiment_review.adapters.td_reader import TDReader
+    from .engine import load_strategies_config, is_strategy_email_enabled, is_strategy_enabled, _saved_state
+    from .selector import TldAuctionLiftSelector
+    day = date.fromisoformat(trade_date)
+    config = load_strategies_config(Path(shadow_dir) / 'strategies.json')
+    enabled = is_strategy_enabled('tld_auction_lift', config, False)
+    email_enabled = is_strategy_email_enabled('tld_auction_lift', config, False)
+    base = {'trade_date': trade_date, 'asof_ts': trade_date + 'T09:24:20+08:00',
+            'enabled': enabled, 'email_enabled': email_enabled, 'conflict_switch': False,
+            'held_positions': [], 'single_slot_weight_pct': 0.0, 'picks': [],
+            'total_picks': 0, 'candidate_pool_count': 0}
+    if not enabled or not email_enabled:
+        return base
+    reader = TDReader(config=td_config)
+    bars = _bars(reader, (day-timedelta(days=45)).isoformat(), (day-timedelta(days=1)).isoformat())
+    dates = sorted(d for d in bars if d < trade_date)[-20:]
+    if len(dates) < 2:
+        raise ValueError('missing prior daily bars')
+    names, _ = _live_names(reader, trade_date + 'T09:24:20+08:00', stock_static_path)
+    candidates, _, _ = _build_tld_auction_inputs(reader, trade_date, bars, dates, names, include_post_0924=False)
+    selection = TldAuctionLiftSelector().select(SimpleNamespace(tld_auction_candidates=candidates))
+    ledger = _saved_state(shadow_dir, 'tld_auction_lift').get('ledger') or {}
+    positions = ledger.get('positions') or []
+    cash = ledger.get('cash', ledger.get('initial_cash', 1000000.0))
+    equity = cash + sum(p['qty'] * p['cost_basis'] for p in positions)
+    conflict = bool(selection.picks and any(p['buy_date'] < trade_date for p in positions) and cash < equity - 1e-6)
+    held = [{**p, 'name': names.get(p['symbol']) or p.get('name') or p['symbol']} for p in positions if p['buy_date'] < trade_date]
+    picks = list(selection.evidence)
+    return {**base, 'prior_trade_date': dates[-1], 'conflict_switch': conflict,
+            'held_positions': held, 'single_slot_weight_pct': 100.0 / len(picks) if picks else 0.0,
+            'picks': picks, 'total_picks': len(picks), 'candidate_pool_count': selection.funnel_counts['eligible']}
