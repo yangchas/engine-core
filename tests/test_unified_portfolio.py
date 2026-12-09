@@ -520,8 +520,8 @@ def test_declarative_strategy_config():
     assert set(spec_by_name()) == {s.name for s in specs}
     assert all(s.display_name and s.short_name and s.mail_slots for s in specs)
     assert {s.name for s in specs if s.uses_ice_gate} == {C6, 'c6_ice_low_vol_45', 'r2_b1_ice25_s6'}
-    assert {s.name for s in specs if s.strict_buy_quotes} == {'c6_ice_low_vol_45', 'solo_vol3x_lift35', 'tld_auction_lift'}
-    assert {s.name for s in specs if s.strict_execution_fallback} == {'solo_vol3x_lift35', 'tld_auction_lift'}
+    assert {s.name for s in specs if s.strict_buy_quotes} == {'c6_ice_low_vol_45', 'solo_vol3x_lift35', 'tld_auction_lift', 'lkl_space_dragon', 'lkl_first_break_rebound'}
+    assert {s.name for s in specs if s.strict_execution_fallback} == {'solo_vol3x_lift35', 'tld_auction_lift', 'lkl_space_dragon', 'lkl_first_break_rebound'}
     assert spec_by_name()[DT].data_needs >= {'auction', 't3005', 't4500'}
     assert spec_by_name()[DT].mail_slots == ('0926', '0946', '1810')
     assert not is_strategy_email_enabled(C6, {C6: {'enabled': False, 'email': True}})

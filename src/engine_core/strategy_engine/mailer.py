@@ -20,6 +20,8 @@ _INERTIA_LABEL_ZH = {'ROTATION_INERTIA': '温和轮动', 'RETREAT_INERTIA': '防
 
 STRATEGY_DISPLAY_NAMES = {
     'tld_auction_lift': '屠龙刀水上竞价反核(池≤30+创伤记忆)',
+    'lkl_space_dragon': '龙空龙·换代真龙(09:25买)',
+    'lkl_first_break_rebound': '龙空龙·高标首断反核(09:25买)',
     'router_v1_0_toolbox': '工具箱路由无惯性版',
     'router_v1_1_inertia': '工具箱惯性路由防守版',
     'egc45_expectation_gap': '题材预期差容量双模(09:45买)',
@@ -45,6 +47,8 @@ STRATEGY_DISPLAY_NAMES = {
 
 _SHORT_NAMES = {
     'tld_auction_lift': '屠龙刀竞价',
+    'lkl_space_dragon': '换代真龙',
+    'lkl_first_break_rebound': '首断反核',
     'router_v1_0_toolbox': '路由无惯性',
     'router_v1_1_inertia': '惯性路由',
     'egc45_expectation_gap': '预期差容量',
@@ -618,7 +622,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         candidate_evidence = next(([e for e in r['selection'].get('evidence', []) if required <= e.keys()] for name, r in records.items() if name != 'unified_ab50_dtcool0' and any(required <= e.keys() for e in r['selection'].get('evidence', []))), [])
     for e in candidate_evidence:
         bt = buy_by_sym.get(e['symbol'])
-        if main.get('strategy') == 'tld_auction_lift':
+        if main.get('strategy') in ('tld_auction_lift', 'lkl_space_dragon', 'lkl_first_break_rebound'):
             rows.append([_esc(e['symbol']), _esc(e.get('name') or ''), _esc(f"09:24涨幅 {_num(e.get('chg_24'), '%', True)}；拉升 {_num(e.get('d_chg_20_24'), '%', True)}")])
             continue
         if main.get('strategy') == 'solo_vol3x_lift35':
@@ -644,7 +648,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     trigger_line = f'<div style="margin-bottom:5px;color:#374151">{_esc(explain)}</div>'
     if regime['target_exposure'] == 0:
         trigger_line += '<div style="background:#fef2f2;color:#b91c1c;padding:4px 8px;border-radius:4px;margin-bottom:5px">未触发买点，今日空仓观望 · 今日候补观察（未买入）</div>'
-    evidence_labels = ['代码', '标的', '竞价情况'] if main.get('strategy') == 'tld_auction_lift' else ['#', '标的', '选股原因'] if main.get('strategy') == 'solo_vol3x_lift35' else ['#', '标的', '板块/板', '09:25→09:45(加速)', '归一化分', '承接', '09:45成交额', '卖一价', '买入仓位/金额', '昨日基因']
+    evidence_labels = ['代码', '标的', '竞价情况'] if main.get('strategy') in ('tld_auction_lift', 'lkl_space_dragon', 'lkl_first_break_rebound') else ['#', '标的', '选股原因'] if main.get('strategy') == 'solo_vol3x_lift35' else ['#', '标的', '板块/板', '09:25→09:45(加速)', '归一化分', '承接', '09:45成交额', '卖一价', '买入仓位/金额', '昨日基因']
     evidence_table = ''.join(_compact_card('<br>'.join(f'{_esc(label)}：{cell}' for label, cell in zip(evidence_labels, row))) for row in rows) if rows else '<div style="color:#6b7280">暂无通过护栏的候选</div>'
     compare = []
     lines = [f'影子策略 {trade_date}', '大盘环境与因子 10：', f"temp45={temp} top100={top} gap={gap} pos20={raw.get('pos20_med')} regime={regime['label']} target_exposure={regime['target_exposure']}", explain, 'B1 Top3 主线板块：' + ', '.join(str(t['theme']) + ' ' + _num(t.get('p45'), '%', True) for t in details), '选股漏斗：' + funnel_text, '漏斗明细：' + ' → '.join(f'{key}={funnel.get(key, "未知")}' for key in keys)]
@@ -712,9 +716,9 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
                 sub_cards.append(_ledger(content))
             else:
                 origin = evidence.get('origin', strategy_name)
-                timing = {'tld_auction_lift': '09:25 竞价买；次日 09:45 退出', 'egc45_evo_gated': '09:45:43 买入；次日 09:45:05 退出', 'egc45_expectation_gap': '09:45:43 买入；次日 09:45:05 退出', 'c6_300_ice_pos20_top5': '09:30:05 买入；次日 09:45 退出', 'dt_s3_seat_follow': '09:30:05 买入；次日 09:45 退出', 'b1_dual_green': '09:45 买入；退出时间以策略为准'}.get(origin, '买入与退出时间以策略为准')
+                timing = {'tld_auction_lift': '09:25 竞价买；次日 09:45 退出', 'lkl_space_dragon': '09:25 竞价买；涨停格局持有，首次断板次日 09:45 卖出', 'lkl_first_break_rebound': '09:25 竞价买；次日 09:45 卖出', 'egc45_evo_gated': '09:45:43 买入；次日 09:45:05 退出', 'egc45_expectation_gap': '09:45:43 买入；次日 09:45:05 退出', 'c6_300_ice_pos20_top5': '09:30:05 买入；次日 09:45 退出', 'dt_s3_seat_follow': '09:30:05 买入；次日 09:45 退出', 'b1_dual_green': '09:45 买入；退出时间以策略为准'}.get(origin, '买入与退出时间以策略为准')
                 buy_cards.append(_signal_card(f'{symbol} {name}', _badge(short, 'unified' if has_unified else 'buy'), metrics_html, timing + '；买入原因：' + reason, accent='#1D4ED8' if has_unified else '#DC2626'))
-    cand_cards = evidence_table if main.get('strategy') in ('solo_vol3x_lift35', 'tld_auction_lift') else ''.join(_ledger(
+    cand_cards = evidence_table if main.get('strategy') in ('solo_vol3x_lift35', 'tld_auction_lift', 'lkl_space_dragon', 'lkl_first_break_rebound') else ''.join(_ledger(
         f"<strong>#{row[0]}</strong> {row[1]} {_badge(row[2])}<br>"
         f"09:25→09:45 {row[3]} ｜ 归一化分 {row[4]} ｜ 09:45成交额 {row[6]} ｜ 卖一 {row[7]} ｜ 昨日基因 {row[9]}"
     ) for row in rows) if rows else '<div style="color:#6b7280">暂无通过护栏的候选</div>'
@@ -940,7 +944,8 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None
             recap_artifact['dt_seat_tags'] = {}
     recap = _preopen_summary(recap_artifact, decision_records)
     watch = next((r.get('eod_tld_watch') for r in _by_name(marks).values() if r.get('eod_tld_watch')), None)
-    if not watch and not intraday_decisions and not recap and not (set(_by_name(marks)) & set(ROUTER_PORTFOLIO_NAMES)):
+    lkl_watch = next ( (r.get('eod_lkl_watch') for r in _by_name(marks).values() if r.get('eod_lkl_watch')), None)
+    if not watch and not lkl_watch and not intraday_decisions and not recap and not (set(_by_name(marks)) & set(ROUTER_PORTFOLIO_NAMES)):
         return _legacy_eod_shadow_email(trade_date, marks, recipients=recipients, subject_prefix=subject_prefix, macro_record=macro_record)
     payload = build_daily_summary_payload(trade_date, intraday_decisions, marks, macro_record)
     lines = _summary_lines(payload)
@@ -949,6 +954,17 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None
     by_name_marks = _by_name(marks)
     deriv_by_name = {item['name']: item for item in payload['strategies']}
     cards = []
+    if lkl_watch:
+        ctx = lkl_watch['lkl_meta']
+        items = [f"当前最高 {ctx.get('mkt_max_lb_t1')} 板，上一任断板总龙 {ctx.get('last_brk4_name') or '无'} {ctx.get('last_brk4_peak_lb') or '未知'} 板，高度状态 { _lkl_bucket(ctx.get('height_vs_brk4_bucket')) }；近十日涨幅超八成 {ctx.get('mkt_ge80_10d_cnt_t1')} 家"]
+        count = ctx.get('mkt_ge80_10d_cnt_t1')
+        items.append('换代真龙明日门控：' + ('开启' if ctx.get('height_vs_brk4_bucket') in ('EQUAL_PREV', 'ABOVE_PREV', 'NO_PRIOR') else '关闭'))
+        items.append('首断反核明日门控：' + ('开启' if isinstance(count, int) and not isinstance(count, bool) and 0 <= count <= 2 else '关闭'))
+        for key, label in (('space_pre', '换代真龙'), ('break_pre', '高标首断反核')):
+            items.append(label + '观察：' + ('、'.join(str(c['name']) + ' ' + c['symbol'] for c in ctx.get(key, [])) or '无'))
+        items.extend(row['symbol'] + (' 今日收盘封板，明日继续格局' if row['sealed'] is True else ' 今日未封板或行情缺失，明日09:45卖出旧仓') for row in lkl_watch.get('space_held_status', []))
+        lines.extend(['龙空龙明日关注', *items])
+        cards.append(_section('龙空龙明日关注', '<br>'.join(_esc(item) for item in items)))
     if watch:
         count = watch['next_kline_pre_pool_count']
         if watch['next_trauma_state'] == 'OFF':
@@ -1021,3 +1037,40 @@ def send_shadow_email(msg, *, smtp_config_path=None, dry_run=False):
     if not dry_run and receipt.status not in ('sent', 'skipped'):
         raise RuntimeError(f'email delivery incomplete: {receipt.status}')
     return receipt
+
+
+def _lkl_bucket(bucket):
+    return {'BELOW_PREV': '高度受压', 'EQUAL_PREV': '高度持平', 'ABOVE_PREV': '高度突破', 'NO_PRIOR': '无前任断板总龙'}.get(bucket, '未知')
+
+
+def build_lkl_0924_email(trade_date, payload, *, recipients, subject_prefix=None):
+    pillars = payload.get('pillars') or {}
+    labels = (('lkl_space_dragon', '换代真龙'), ('lkl_first_break_rebound', '首断反核'))
+    active = [(key, label, pillars.get(key) or {}) for key, label in labels if (pillars.get(key) or {}).get('enabled')]
+    headline = [label + '：' + '、'.join(c.get('name', '') for c in (pillar.get('evidence') or [])[:1]) for _, label, pillar in active if pillar.get('picks')]
+    subject = _subject('【09:24 龙空龙竞价】' + (' | '.join(headline) or '持仓提醒'), {}, subject_prefix)
+    ctx = payload.get('lkl_meta') or {}
+    lines = [subject]
+    cards = []
+    if sum(bool(p.get('picks')) for _, _, p in active) == 2:
+        lines.append('双柱物理零重股，建议各自独立子账户各 50% 并行')
+    for key, label, pillar in active:
+        gate = '开启' if pillar.get('gate_open') else '关闭'
+        detail = (f"最高 {ctx.get('mkt_max_lb_t1', '未知')} 板；上一任断板总龙 {ctx.get('last_brk4_name') or '无'} {ctx.get('last_brk4_peak_lb') or '未知'} 板；{_lkl_bucket(ctx.get('height_vs_brk4_bucket'))}" if key == labels[0][0] else f"全市场近十日涨幅超八成 {ctx.get('mkt_ge80_10d_cnt_t1', '未知')} 家，最多允许 2 家")
+        section = [f'{label}门控：{gate}；{detail}']
+        discipline = ('收盘涨停格局持有，首次断板次日 09:45 卖出。' if key == labels[0][0]
+                      else '次日 09:45 卖出落袋。')
+        section.append('操作纪律：09:24:20~09:25:00 挂限价单竞价买入（上限09:24价×1.03且不超涨停价）；' + discipline)
+        if key == labels[0][0]:
+            section.extend(row['symbol'] + ' ' + row['text'] for row in payload.get('space_held_status', []))
+        for c in pillar.get('evidence') or []:
+            amount = c.get('match_amt_24_wan')
+            warning = '（竞价偏薄注意滑点）' if isinstance(amount, (int, float)) and amount < 100 else ''
+            boards = (f"昨日连板 {c.get('lb_t1')} 板" + ('·独苗最高板' if c.get('is_sole_top_t1') else '')
+                      if key == labels[0][0] else f"前日连板 {c.get('lb_t2')} 板（昨日首断）")
+            section.append(f"{'主选' if c.get('rank') == 1 else '备选'} {c.get('name')} {c.get('symbol')}；09:24现价 {_num(c.get('px_24'))}；建议竞价上限价 {_num(c.get('limit_order_px'))}；涨幅 {_num(c.get('chg_24'), '%', True)}；09:20→09:24变化 {_num(c.get('d_chg_20_24'), '%', True)}；{boards}；昨日成交额 {_num(c.get('amt_t1_yi'), '亿元')}；09:24匹配额 {_num(amount, '万')}{warning}")
+        lines.extend(section)
+        cards.append(_section(label, '<br>'.join(_esc(x) for x in section)))
+    if len(lines) > 1 and '双柱物理' in lines[1]:
+        cards.insert(0, _card(_esc(lines[1])))
+    return _message(subject, lines, recipients, _compact_page(''.join(cards)))

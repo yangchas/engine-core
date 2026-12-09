@@ -1371,7 +1371,13 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
         tld, tld25, tld30 = _build_tld_auction_inputs(reader, trade_date, bars, dates[-20:], names, held_symbols=[p['symbol'] for p in positions])
         state, last_event = evaluate_tld_trauma_state(load_tld_trauma_store(shadow_dir)['events'] if shadow_dir else [], trade_date)
         tld_meta = {'pool_count': _tld_pool_count(tld), 'pool_cap': 30, 'trauma_state': state, 'last_event': last_event}
+    lkl_space, lkl_break, lkl_meta, lkl_quotes = (), (), None, None
+    if 'lkl_auction' in needs:
+        from .engine import _saved_state
+        held = ((_saved_state(shadow_dir, 'lkl_space_dragon').get('ledger') or {}).get('positions') or []) if shadow_dir else []
+        lkl_space, lkl_break, lkl_meta, lkl_quotes = _build_lkl_auction_inputs(reader, trade_date, bars, dates, names, held_symbols=[p['symbol'] for p in held])
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
+                          lkl_space_candidates=lkl_space, lkl_break_candidates=lkl_break, lkl_meta=lkl_meta, quotes_0925_lkl=lkl_quotes,
                           tld_auction_candidates=tld, tld_meta=tld_meta, quotes_0925_tld=tld25, quotes_093005_tld=tld30,
                           quotes_094500=t4500, quotes_094545=t4545, egc45_candidates=egc45_candidates, egc45_meta=egc45_meta,
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,
@@ -1413,18 +1419,22 @@ def _load_daily_dde(reader, prev_date):
     return {str(row['symbol']): row.get('ddje') for row in reader.read('daily_dde', prev_date, prev_date)}
 
 
-def _load_auction_v2(reader, trade_date, tags):
+def _load_auction_v2(reader, trade_date, tags, symbols=None, cutoff=None):
     from datetime import date, timedelta
     import taos
     day = date.fromisoformat(trade_date)
     if not set(tags) <= {'0920', '0924', '0925'}:
         raise ValueError('invalid auction tag')
-    if not tags:
+    if not tags or (symbols is not None and not symbols):
         return {}
+    if symbols is not None and any(not isinstance(s, str) or len(s) != 6 or not s.isascii() or not s.isdigit() for s in symbols):
+        raise ValueError('invalid auction symbol')
+    symbol_sql = '' if symbols is None else " AND symbol IN (" + ','.join("'" + s + "'" for s in sorted(symbols)) + ")"
+    cutoff_sql = f" AND ts <= '{day} {cutoff}'" if cutoff else ''
     tags_sql = ','.join("'" + t + "'" for t in tags)
     sql = ("SELECT symbol,auction_tag,ts,px_milli,chg_bp,match_amt_yuan,rest_bid_amt_yuan,rest_ask_amt_yuan,limit_state "
            f"FROM market_data1.auction_snapshot_v2 WHERE ts >= '{day}' AND ts < '{day + timedelta(days=1)}' "
-           f"AND auction_tag IN ({tags_sql}) ORDER BY ts DESC")
+           f"AND auction_tag IN ({tags_sql}){symbol_sql}{cutoff_sql} ORDER BY ts DESC")
     conn = taos.connect(**reader.connect_options)
     try:
         rows = conn.query(sql).fetch_all()
@@ -1602,3 +1612,122 @@ def load_live_tld_0924_inputs(trade_date, td_config, shadow_dir, stock_static_pa
             'trauma_state': state, 'last_event': last_event, 'gate_open': not reason, 'gate_block_reason': reason,
             'single_slot_weight_pct': 100.0 / len(picks) if picks else 0.0,
             'picks': picks, 'total_picks': len(picks), 'candidate_pool_count': selection.funnel_counts['eligible']}
+
+
+def _load_monitored_symbols_asof(reader, prev_date, trade_date):
+    import taos
+    conn = taos.connect(**reader.connect_options)
+    try:
+        cur = conn.cursor()
+        try:
+            try:
+                cur.execute(f"SELECT symbol FROM stock_market_history_2026.key_monitoring_daily_v1 WHERE ts >= '{prev_date} 00:00:00' AND ts <= '{prev_date} 23:59:59'")
+                rows = cur.fetchall()
+            except Exception:
+                rows = ()
+            if not rows:
+                cur.execute(f"SELECT symbol FROM stock_market_history_2026.key_monitoring_period_v1 WHERE first_request_date < '{trade_date}' AND period_start_date <= '{trade_date}' AND period_end_date >= '{trade_date}'")
+                rows = cur.fetchall()
+            return {str(r[0]).zfill(6) for r in rows}
+        finally:
+            cur.close()
+    finally:
+        conn.close()
+
+
+def _build_lkl_auction_inputs(reader, trade_date, bars, dates, names, *, include_post_0924=True, held_symbols=()):
+    from datetime import date, timedelta
+    from .lkl import compute_lkl_context, limit_pct_for_symbol
+    day = date.fromisoformat(trade_date)
+    if len(dates) < 60:
+        bars = _bars(reader, (day - timedelta(days=105)).isoformat(), (day - timedelta(days=1)).isoformat())
+        dates = sorted(d for d in bars if d < trade_date)
+    if not dates:
+        raise ValueError('missing prior daily bars')
+    ctx = compute_lkl_context(bars, dates, names, _load_monitored_symbols_asof(reader, dates[-1], trade_date))
+    candidates = (*ctx['space_pre'], *ctx['break_pre'])
+    symbols = {c['symbol'] for c in candidates}
+    auctions = _load_auction_v2(reader, trade_date, ('0920', '0924'), symbols, cutoff='09:24:20')
+    if include_post_0924:
+        auctions.update(_load_auction_v2(reader, trade_date, ('0925',), symbols | set(held_symbols)))
+    for c in candidates:
+        q20, q24 = (auctions.get((c['symbol'], tag), {}) for tag in ('0920', '0924'))
+        def convert(q, field, divisor):
+            value = q.get(field)
+            return value / divisor if value is not None else None
+        ch20, ch24 = convert(q20, 'chg_bp', 100), convert(q24, 'chg_bp', 100)
+        c.update(px_20=convert(q20, 'px_milli', 1000), px_24=convert(q24, 'px_milli', 1000),
+                 chg_20=ch20, chg_24=ch24, d_chg_20_24=ch24-ch20 if ch20 is not None and ch24 is not None else None,
+                 limit_state_24=q24.get('limit_state'), match_amt_24_wan=convert(q24, 'match_amt_yuan', 10000),
+                 mkt_max_lb_t1=ctx['mkt_max_lb_t1'], mkt_max_lb_t2=ctx['mkt_max_lb_t2'])
+    quotes = {}
+    if include_post_0924:
+        for symbol in symbols | set(held_symbols):
+            q = auctions.get((symbol, '0925'), {})
+            px, chg = q.get('px_milli'), q.get('chg_bp')
+            if q.get('limit_state') is not None and q['limit_state'] != 1 and px is not None and px > 0 and chg is not None and chg / 100 < limit_pct_for_symbol(symbol) - .3:
+                price = px / 1000
+                quotes[symbol] = {'ask1': price, 'av1': 1000000, 'bp1': price, 'bv1': 1000000}
+    return ctx['space_pre'], ctx['break_pre'], ctx, quotes
+
+
+def _lkl_held_status(shadow_dir, ctx):
+    from .engine import _saved_state
+    positions = ((_saved_state(shadow_dir, 'lkl_space_dragon').get('ledger') or {}).get('positions') or []) if shadow_dir else []
+    result = []
+    for position in positions:
+        symbol = position['symbol']
+        sealed = ctx.get('held_prev_close_lu', {}).get(symbol)
+        text = '昨日收盘封板，继续格局，今日不买新票' if sealed is True else '昨日未封板或行情缺失，今日09:45卖出旧仓，明日再接新龙'
+        result.append({'symbol': symbol, 'sealed': sealed, 'text': text})
+    return result
+
+
+def load_live_lkl_0924_inputs(trade_date, td_config, shadow_dir, stock_static_path=None):
+    from datetime import date, timedelta
+    from pathlib import Path
+    from types import SimpleNamespace
+    from engine_core.sentiment_review.adapters.td_reader import TDReader
+    from .engine import load_strategies_config, is_strategy_enabled, is_strategy_email_enabled
+    from .regime import LklSpaceDragonRegime, LklFirstBreakRegime
+    from .selector import LklSpaceDragonSelector, LklFirstBreakSelector
+    config = load_strategies_config(Path(shadow_dir) / 'strategies.json')
+    names = ('lkl_space_dragon', 'lkl_first_break_rebound')
+    enabled = {n: is_strategy_enabled(n, config, False) and is_strategy_email_enabled(n, config, False) for n in names}
+    payload = {'trade_date': trade_date, 'enabled': any(enabled.values()), 'pillars': {}, 'space_held_status': []}
+    if not payload['enabled']:
+        return payload
+    day = date.fromisoformat(trade_date)
+    reader = TDReader(config=td_config)
+    bars = _bars(reader, (day-timedelta(days=105)).isoformat(), (day-timedelta(days=1)).isoformat())
+    dates = sorted(d for d in bars if d < trade_date)
+    stock_names, _ = _live_names(reader, trade_date+'T09:24:20+08:00', stock_static_path)
+    space, broken, ctx, _ = _build_lkl_auction_inputs(reader, trade_date, bars, dates, stock_names, include_post_0924=False)
+    snapshot = SimpleNamespace(lkl_meta=ctx, lkl_space_candidates=space, lkl_break_candidates=broken)
+    for name, regime, selector in zip(names, (LklSpaceDragonRegime(), LklFirstBreakRegime()), (LklSpaceDragonSelector(), LklFirstBreakSelector())):
+        gate = enabled[name] and regime.detect(snapshot).target_exposure > 0
+        selection = selector.select(snapshot)
+        payload['pillars'][name] = {'enabled': enabled[name], 'gate_open': gate, 'gate_block_reason': '' if gate else '门控关闭',
+                                     'picks': list(selection.picks) if gate else [], 'evidence': list(selection.evidence) if gate else []}
+    payload['lkl_meta'] = ctx
+    if enabled[names[0]]:
+        payload['space_held_status'] = _lkl_held_status(shadow_dir, ctx)
+        if payload['space_held_status']:
+            payload['pillars'][names[0]]['picks'] = []
+            payload['pillars'][names[0]]['evidence'] = []
+    return payload
+
+
+def load_eod_lkl_watch_summary(trade_date, td_config, shadow_dir, stock_static_path=None):
+    from datetime import date, timedelta
+    from engine_core.sentiment_review.adapters.td_reader import TDReader
+    from .lkl import compute_lkl_context
+    day = date.fromisoformat(trade_date)
+    reader = TDReader(config=td_config)
+    bars = _bars(reader, (day-timedelta(days=105)).isoformat(), trade_date)
+    dates = sorted(d for d in bars if d <= trade_date)
+    if not dates or dates[-1] != trade_date:
+        raise ValueError('missing closing daily bars')
+    names, _ = _live_names(reader, trade_date+'T23:59:59+08:00', stock_static_path)
+    ctx = compute_lkl_context(bars, dates, names, _load_monitored_symbols_asof(reader, trade_date, (day+timedelta(days=1)).isoformat()))
+    return {'trade_date': trade_date, 'lkl_meta': ctx, 'space_held_status': _lkl_held_status(shadow_dir, ctx)}
