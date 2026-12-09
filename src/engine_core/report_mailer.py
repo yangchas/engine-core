@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import smtplib
@@ -169,6 +170,71 @@ def _report_summary(report_path: Path | None) -> tuple[str, dict]:
     return "\n".join(lines), data
 
 
+def _subject_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _report_subject(prefix: str, stage: str, time_label: str | None,
+                    data: Mapping[str, object], quality: str, recovery_failed: bool) -> str:
+    stage = str(stage).lower()
+    market = data.get("market")
+    market = market if isinstance(market, Mapping) else {}
+    if "auction" in stage:
+        label, fallback = f"【{time_label or '09:26'} 竞价大盘】", "竞价全景"
+        panorama = data.get("auction_panorama")
+        brief = panorama.get("quickbrief") if isinstance(panorama, Mapping) else None
+        if not isinstance(brief, Mapping) or not brief.get("email_lines"):
+            brief = data.get("auction_quickbrief")
+        lines = brief.get("email_lines") if isinstance(brief, Mapping) else None
+        lines = [line for line in lines if isinstance(line, str)] if isinstance(lines, list) else []
+        ratio = next((m.group(1) for line in lines if (m := re.search(r"(\d+(?:\.\d+)?)%上涨", line))), None)
+        conclusion = next((re.sub(r"^结论\s*[:：]\s*", "", line).strip() for line in lines
+                           if re.match(r"^结论\s*[:：]", line)), "")
+        conclusion = conclusion.replace("题材接力意愿接力", "接力").replace("；", "，").replace(";", "，")
+        parts = ([f"{float(ratio):.0f}%上涨"] if ratio is not None else []) + ([conclusion[:28]] if conclusion else [])
+        viewpoint = " · ".join(parts) or fallback
+    elif "open" in stage:
+        label, fallback = f"【{time_label or '早盘'} 早盘大盘】", "开盘追踪"
+        compass = data.get("open_relay_compass")
+        env = compass.get("env") if isinstance(compass, Mapping) else None
+        env = env if isinstance(env, Mapping) else {}
+        regime = env.get("regime_label")
+        ratio = _subject_number(env.get("up_ratio_pct"))
+        if isinstance(regime, str) and regime.strip():
+            viewpoint = regime.strip() + (f" · {ratio:.0f}%上涨" if ratio is not None else "")
+        else:
+            conclusion = data.get("conclusion")
+            line = conclusion[0] if isinstance(conclusion, list) and conclusion and isinstance(conclusion[0], str) else ""
+            up_match = re.search(r"上涨家数占比\s*([\d.]+)%", line)
+            median_match = re.search(r"(?:开盘)?中位\s*([+-]?[\d.]+)%", line)
+            amount_match = re.search(r"累计成交额\s*([\d,]+(?:\.\d+)?)\s*元", line)
+            up = float(up_match.group(1)) if up_match else _subject_number(market.get("up_share_pct"))
+            median = float(median_match.group(1)) if median_match else _subject_number(market.get("opening_median_pct_change"))
+            amount = float(amount_match.group(1).replace(",", "")) if amount_match else _subject_number(market.get("amount_yuan"))
+            details = ([f"中位{median:g}%"] if median is not None else []) + ([f"成交{amount / 1e8:.0f}亿"] if amount is not None else [])
+            viewpoint = " · ".join(([f"{up:.0f}%上涨"] if up is not None else []) + (["，".join(details)] if details else [])) or fallback
+    elif "close" in stage:
+        label, fallback = "【收盘大盘】", "全天复盘"
+        regime = market.get("regime_label")
+        up, count = _subject_number(market.get("up_count")), _subject_number(market.get("n"))
+        lu, ld = _subject_number(market.get("close_limit_up_count")), _subject_number(market.get("close_limit_down_count"))
+        parts = [regime.strip()] if isinstance(regime, str) and regime.strip() else []
+        details = ([f"{up / count * 100:.0f}%上涨"] if up is not None and count is not None and count > 0 else [])
+        limits = ([f"涨停{lu:g}"] if lu is not None else []) + ([f"跌停{ld:g}"] if ld is not None else [])
+        if limits:
+            details.append("/".join(limits))
+        if details:
+            parts.append("，".join(details))
+        viewpoint = " · ".join(parts) or fallback
+    else:
+        label, viewpoint = ("【盘后大盘】", "盘后简报") if "night" in stage else ("【大盘简报】", "大盘简报")
+    suffix = " · 数据异常" if quality == "FAIL" else " · 数据降级" if quality in {"WARN", "DEGRADED"} or recovery_failed else ""
+    return (f"{prefix} " if prefix and prefix != "Core" else "") + label + viewpoint + suffix
+
+
 def build_report_message(subject_prefix: str, trade_date: str, stage: str,
                          report_html_path: str | Path, report_json_path: str | Path | None,
                          to_addrs: Sequence[str], from_addr: str, *,
@@ -232,7 +298,7 @@ def build_report_message(subject_prefix: str, trade_date: str, stage: str,
     report_asof = (manifest or {}).get("asof") or report_data.get("asof")
     time_label = (str(report_asof)[11:16] if isinstance(report_asof, str) and len(report_asof) >= 16
                   else str(report_asof)[:5] if isinstance(report_asof, str) and len(report_asof) >= 5 else None)
-    subject = f"{subject_prefix} [{quality_status}] [{trade_date}] {stage} {time_label or ''}报告".replace("  报告", " 报告")
+    subject = _report_subject(subject_prefix, stage, time_label, report_data, quality_status, panorama_recovery_failed)
     message = EmailMessage()
     message["Subject"] = subject
     message["Message-ID"] = make_msgid()
@@ -293,7 +359,10 @@ def build_alert_message(trade_date: str, stage: str, error: BaseException,
     missing = "检查阶段 manifest 与输入切片"
     summary = _sanitize_alert_summary(error)
     message = EmailMessage()
-    message["Subject"] = f"Core [ALERT] [{trade_date}] {stage} 阶段失败"
+    stage_lower = str(stage).lower()
+    stage_zh = next((label for key, label in (("auction", "竞价报告"), ("open", "早盘报告"),
+                     ("close", "收盘复盘"), ("guardian", "调度守护")) if key in stage_lower), str(stage))
+    message["Subject"] = f"【系统告警】{stage_zh}运行失败"
     message["Message-ID"] = make_msgid()
     message["From"] = from_addr
     message["To"] = to_addr

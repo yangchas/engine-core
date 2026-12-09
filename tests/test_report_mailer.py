@@ -1,10 +1,41 @@
 # DATA: spec (message mechanics: transport selection, recipient policy, idempotency) - report bodies are placeholders
 import json
+from pathlib import Path
 import pytest
 
 from engine_core import report_mailer
 from engine_core.runtime_state import StateStore
 from tests.memory_redis import MemoryRedis
+
+
+@pytest.mark.parametrize(("relative", "stage", "expected"), [
+    ("2026-12-09/auction_0926", "auction_0926", "【09:26 竞价大盘】15%上涨 · 接力偏强，高标有拟晋级迹象"),
+    ("2026-12-09/open_0935", "open_0935", "【09:35 早盘大盘】18%上涨 · 中位-0.74%，成交1532亿"),
+    ("2026-12-09/open_0945-001", "open_0945", "【09:45 早盘大盘】红灯·小票一致+缩量(铁血空仓) · 28%上涨"),
+    ("2026-12-08/close_review-001", "close_review", "【收盘大盘】修复/强势日 · 94%上涨，涨停111/跌停9"),
+])
+def test_subject_from_real_reports(relative, stage, expected):
+    directory = Path('/home/exedev/core-data/reports') / relative
+    if not (directory / 'report.json').exists():
+        pytest.skip('real report unavailable')
+    message = report_mailer.build_report_message('Core', relative[:10], stage,
+        directory / 'report.html', directory / 'report.json', ['me@example.test'], 'reports@example.test')
+    subject = str(message['Subject'])
+    assert subject.removesuffix(' · 数据降级') == expected
+    assert all(word not in subject for word in ('Core', '[PASS]', '2026-', '12-09'))
+
+
+def test_subject_quality_prefix_and_alert():
+    build = report_mailer._report_subject
+    assert build('[测试]', 'open', None, {}, 'PASS', False) == '[测试] 【早盘 早盘大盘】开盘追踪'
+    assert build('Core', 'close', None, {}, 'WARN', False) == '【收盘大盘】全天复盘 · 数据降级'
+    assert build('Core', 'close', None, {}, 'DEGRADED', False).endswith(' · 数据降级')
+    assert build('Core', 'close', None, {}, 'FAIL', True).endswith(' · 数据异常')
+    assert build('Core', 'auction', None, {}, 'PASS', True).endswith(' · 数据降级')
+    for stage, label in [('auction_0926', '竞价报告'), ('open_0935', '早盘报告'),
+                         ('close_recap', '收盘复盘'), ('guardian', '调度守护'), ('其他', '其他')]:
+        msg = report_mailer.build_alert_message('2026-12-09', stage, ValueError(), 'a@example.test', 'b@example.test')
+        assert msg['Subject'] == f'【系统告警】{label}运行失败'
 
 
 def _state(down=False):

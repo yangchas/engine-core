@@ -166,6 +166,10 @@ def test_router_chinese_mail_and_summary_from_recorded_ticks():
         marks[name] = mark
     messages = [build_intraday_shadow_email('2026-11-16', records, recipients=[RECIPIENT]),
                 build_eod_shadow_email('2026-11-16', marks, recipients=[RECIPIENT], intraday_decisions=records)]
+    subject = str(build_intraday_shadow_email('2026-12-09', records, recipients=[RECIPIENT],
+        evolution_summary={'latest': {'router_quadrant': 'QUAD_D_CASH'}})['Subject'])
+    assert subject == '【09:45 早盘策略】弱流抽血空仓 · 路由1只'
+    assert len(subject) < 50 and all(token not in subject for token in ('12-09', 'BEAR', 'BULL', 'NAV='))
     contents = [part.get_content() for msg in messages for part in msg.iter_parts()]
     contents.append(render_daily_summary_md('2026-11-16', records, marks))
     for content in contents:

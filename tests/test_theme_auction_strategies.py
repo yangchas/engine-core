@@ -54,6 +54,7 @@ def test_auction_subject_uses_chinese_name_for_real_tick_pick():
         message = build_auction_preopen_email('2026-11-12',
             {'strategies': [{'name': strategy, 'status': 'buy', 'picks': [pick]}]}, recipients=[RECIPIENT])
         assert chinese in str(message['Subject'])
+        assert str(message['Subject']) == f'【09:26 竞价策略】{chinese}买点1只({pick["symbol"]})'
 
 
 def test_missing_panorama_and_ladder_remain_unknown():
