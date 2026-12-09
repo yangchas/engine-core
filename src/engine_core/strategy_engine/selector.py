@@ -314,3 +314,37 @@ class ExpectationGapCapacitySelector:
                 'prev_streak': int(c.get('prev_streak') or 0), 'prev_broken': int(c.get('prev_broken') or 0),
                 **{k: c.get(k) for k in ('mode_tag', 'plate_net_45', 'profit_ratio_prev', 'pos20_prev', 'vwap_dev_45')}})
         return SelectionResult(themes, picks, counts, details, tuple(evidence))
+
+
+@dataclass(frozen=True)
+class TldAuctionLiftSelector:
+    min_pct_chg_t2: float = 6.5
+    min_amt_t2_yi: float = 1.0
+    max_pct_chg_t1: float = -5.0
+    min_dde_ratio_t1: float = -10.0
+    min_d_chg_20_24: float = 0.3
+    min_chg_24: float = 0.0
+    max_chg_24: float = 4.0
+    limit_tol: float = 0.03
+    max_picks: int = 3
+
+    def select(self, snapshot):
+        rows = snapshot.tld_auction_candidates
+        keys = ('px_24', 'close_t1', 'limit_pct', 'pct_chg_t2', 'amt_t2_yi',
+                'pct_chg_t1', 'dde_ratio_t1', 'd_chg_20_24', 'chg_24')
+        pool = [c for c in rows if c.get('symbol') and c.get('sig24_buyable') == 1
+                and all(_number(c.get(k)) for k in keys)
+                and c['px_24'] > 0 and c['close_t1'] > 0 and c['limit_pct'] > 0
+                and c['pct_chg_t2'] >= self.min_pct_chg_t2 and c['amt_t2_yi'] >= self.min_amt_t2_yi
+                and c['pct_chg_t1'] <= self.max_pct_chg_t1 and c['dde_ratio_t1'] >= self.min_dde_ratio_t1
+                and c['d_chg_20_24'] >= self.min_d_chg_20_24
+                and self.min_chg_24 < c['chg_24'] <= self.max_chg_24]
+        pool.sort(key=lambda c: (-c['d_chg_20_24'], c['symbol']))
+        chosen = pool[:self.max_picks]
+        evidence = []
+        for c in chosen:
+            item = {k: c.get(k) for k in ('symbol', 'name', 'pct_chg_t2', 'amt_t2_yi', 'pct_chg_t1', 'dde_ratio_t1', 'chg_20', 'chg_24', 'd_chg_20_24', 'px_24', 'close_t1', 'limit_pct')}
+            item['limit_order_px'] = round(min(c['close_t1'] * (1 + c['limit_pct'] / 100), c['px_24'] * (1 + self.limit_tol)), 4)
+            evidence.append(item)
+        picks = tuple((c['symbol'], c.get('name') or c['symbol'], e['limit_order_px'], float(c['d_chg_20_24'])) for c, e in zip(chosen, evidence))
+        return SelectionResult((), picks, {'input': len(rows), 'eligible': len(pool), 'selected': len(picks)}, evidence=tuple(evidence))

@@ -27,6 +27,10 @@ class MarketSnapshot:
     egc45_candidates: Any = ()
     egc45_meta: Mapping[str, Any] | None = None
 
+    tld_auction_candidates: Any = ()
+    quotes_0925_tld: Mapping[str, Any] | None = None
+    quotes_093005_tld: Mapping[str, Any] | None = None
+
     def __post_init__(self):
         if self.prior_trade_date >= self.trade_date or self.asof_ts[:10] != self.trade_date:
             raise ValueError('snapshot dates violate as-of ordering')

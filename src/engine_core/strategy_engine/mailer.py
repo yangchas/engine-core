@@ -19,6 +19,7 @@ _ROUTER_LABEL_ZH = {'ROUTER_ACTIVE': '路由已建仓', 'ROUTER_CASH_GATE': '弱
 _INERTIA_LABEL_ZH = {'ROTATION_INERTIA': '温和轮动', 'RETREAT_INERTIA': '防守退潮', 'MAIN_UP_INERTIA': '主升惯性'}
 
 STRATEGY_DISPLAY_NAMES = {
+    'tld_auction_lift': '屠龙刀水上竞价反核(09:24全仓切仓)',
     'router_v1_0_toolbox': '工具箱路由无惯性版',
     'router_v1_1_inertia': '工具箱惯性路由防守版',
     'egc45_expectation_gap': '题材预期差容量双模(09:45买)',
@@ -43,6 +44,7 @@ STRATEGY_DISPLAY_NAMES = {
 
 
 _SHORT_NAMES = {
+    'tld_auction_lift': '屠龙刀竞价',
     'router_v1_0_toolbox': '路由无惯性',
     'router_v1_1_inertia': '惯性路由',
     'egc45_expectation_gap': '预期差容量',
@@ -402,6 +404,34 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
     return _message(subject, lines, recipients, _compact_page(body))
 
 
+def build_tld_0924_email(trade_date, payload, *, recipients, subject_prefix=None):
+    picks = payload.get('picks') or []
+    conflict = bool(payload.get('conflict_switch'))
+    title = '【09:24 屠龙刀·冲突切仓】先09:25清旧仓→09:30开盘买 · ' if conflict else '【09:24 屠龙刀竞价】'
+    subject = _subject(title + _pick_view(picks), {}, subject_prefix)
+    weight = _num(payload.get('single_slot_weight_pct'), '%')
+    if conflict:
+        held = '、'.join(f"{p['symbol']} {p.get('name') or '未知'} 成本价 {_num(p.get('cost_basis'))}" for p in payload.get('held_positions', [])) or '未知'
+        instruction = (f'昨日持仓：{held}。① 09:24:20~09:25:00 竞价清仓旧票回款；'
+                       f'② 核对新票09:25开盘未超09:24价×1.03上限，09:30:05以09:25价×1.02限价买入新票，单票建议仓位 {weight}。')
+    else:
+        instruction = f'09:24:20~09:25:00 挂限价单集合竞价买入，上限为09:24价×1.03且不超涨停价；单票建议仓位 {weight}，次日无冲突默认09:45卖出。'
+    lines = [subject, instruction]
+    cards = []
+    for p in picks:
+        title = f"{p['symbol']} {p.get('name') or '未知'}"
+        detail = (f"09:24现价 {_num(p.get('px_24'))}；建议竞价上限价 {_num(p.get('limit_order_px'))}；"
+                  f"09:24涨幅 {_num(p.get('chg_24'), '%', True)}；09:20→09:24拉升 {_num(p.get('d_chg_20_24'), '%', True)}；"
+                  f"前日大涨 {_num(p.get('pct_chg_t2'), '%', True)} / 成交额 {_num(p.get('amt_t2_yi'), '亿元')}；"
+                  f"昨日回调 {_num(p.get('pct_chg_t1'), '%', True)} / 主力净流比 {_num(p.get('dde_ratio_t1'), '%', True)}")
+        lines.append(f'{title} | {detail}')
+        cards.append(_signal_card(title, '', _esc(detail), instruction))
+    color = '#DC2626' if conflict else '#047857'
+    notice = f'<div style="background:{"#FFF1F2" if conflict else "#ECFDF5"};color:{color};padding:10px;margin-bottom:8px;font-weight:700">{_esc(instruction)}</div>'
+    body = _compact_header('09:24', trade_date, len(picks), '屠龙刀竞价') + notice + (''.join(cards) or _empty_picks())
+    return _message(subject, lines, recipients, _compact_page(body))
+
+
 def build_v1_open_email(trade_date, payload, *, recipients, subject_prefix=None):
     picks = payload.get('picks') or []
     subject = _subject('【09:32 开盘策略】' + _pick_view(picks), payload, subject_prefix)
@@ -589,6 +619,9 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         candidate_evidence = next(([e for e in r['selection'].get('evidence', []) if required <= e.keys()] for name, r in records.items() if name != 'unified_ab50_dtcool0' and any(required <= e.keys() for e in r['selection'].get('evidence', []))), [])
     for e in candidate_evidence:
         bt = buy_by_sym.get(e['symbol'])
+        if main.get('strategy') == 'tld_auction_lift':
+            rows.append([_esc(e['symbol']), _esc(e.get('name') or ''), _esc(f"09:24涨幅 {_num(e.get('chg_24'), '%', True)}；拉升 {_num(e.get('d_chg_20_24'), '%', True)}")])
+            continue
         if main.get('strategy') == 'solo_vol3x_lift35':
             rows.append([_esc(e['rank']), _esc(e['symbol']), _esc(e.get('reason', ''))])
             continue
@@ -612,7 +645,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     trigger_line = f'<div style="margin-bottom:5px;color:#374151">{_esc(explain)}</div>'
     if regime['target_exposure'] == 0:
         trigger_line += '<div style="background:#fef2f2;color:#b91c1c;padding:4px 8px;border-radius:4px;margin-bottom:5px">未触发买点，今日空仓观望 · 今日候补观察（未买入）</div>'
-    evidence_labels = ['#', '标的', '选股原因'] if main.get('strategy') == 'solo_vol3x_lift35' else ['#', '标的', '板块/板', '09:25→09:45(加速)', '归一化分', '承接', '09:45成交额', '卖一价', '买入仓位/金额', '昨日基因']
+    evidence_labels = ['代码', '标的', '竞价情况'] if main.get('strategy') == 'tld_auction_lift' else ['#', '标的', '选股原因'] if main.get('strategy') == 'solo_vol3x_lift35' else ['#', '标的', '板块/板', '09:25→09:45(加速)', '归一化分', '承接', '09:45成交额', '卖一价', '买入仓位/金额', '昨日基因']
     evidence_table = ''.join(_compact_card('<br>'.join(f'{_esc(label)}：{cell}' for label, cell in zip(evidence_labels, row))) for row in rows) if rows else '<div style="color:#6b7280">暂无通过护栏的候选</div>'
     compare = []
     lines = [f'影子策略 {trade_date}', '大盘环境与因子 10：', f"temp45={temp} top100={top} gap={gap} pos20={raw.get('pos20_med')} regime={regime['label']} target_exposure={regime['target_exposure']}", explain, 'B1 Top3 主线板块：' + ', '.join(str(t['theme']) + ' ' + _num(t.get('p45'), '%', True) for t in details), '选股漏斗：' + funnel_text, '漏斗明细：' + ' → '.join(f'{key}={funnel.get(key, "未知")}' for key in keys)]
@@ -680,9 +713,9 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
                 sub_cards.append(_ledger(content))
             else:
                 origin = evidence.get('origin', strategy_name)
-                timing = {'egc45_evo_gated': '09:45:43 买入；次日 09:45:05 退出', 'egc45_expectation_gap': '09:45:43 买入；次日 09:45:05 退出', 'c6_300_ice_pos20_top5': '09:30:05 买入；次日 09:45 退出', 'dt_s3_seat_follow': '09:30:05 买入；次日 09:45 退出', 'b1_dual_green': '09:45 买入；退出时间以策略为准'}.get(origin, '买入与退出时间以策略为准')
+                timing = {'tld_auction_lift': '09:25 竞价买(冲突日09:25清旧仓→09:30开盘买)；次日 09:45 退出', 'egc45_evo_gated': '09:45:43 买入；次日 09:45:05 退出', 'egc45_expectation_gap': '09:45:43 买入；次日 09:45:05 退出', 'c6_300_ice_pos20_top5': '09:30:05 买入；次日 09:45 退出', 'dt_s3_seat_follow': '09:30:05 买入；次日 09:45 退出', 'b1_dual_green': '09:45 买入；退出时间以策略为准'}.get(origin, '买入与退出时间以策略为准')
                 buy_cards.append(_signal_card(f'{symbol} {name}', _badge(short, 'unified' if has_unified else 'buy'), metrics_html, timing + '；买入原因：' + reason, accent='#1D4ED8' if has_unified else '#DC2626'))
-    cand_cards = evidence_table if main.get('strategy') == 'solo_vol3x_lift35' else ''.join(_ledger(
+    cand_cards = evidence_table if main.get('strategy') in ('solo_vol3x_lift35', 'tld_auction_lift') else ''.join(_ledger(
         f"<strong>#{row[0]}</strong> {row[1]} {_badge(row[2])}<br>"
         f"09:25→09:45 {row[3]} ｜ 归一化分 {row[4]} ｜ 09:45成交额 {row[6]} ｜ 卖一 {row[7]} ｜ 昨日基因 {row[9]}"
     ) for row in rows) if rows else '<div style="color:#6b7280">暂无通过护栏的候选</div>'
