@@ -149,7 +149,7 @@ def test_eod_and_mail_chinese_name(tmp_path):
     marks = {UNIFIED_PORTFOLIO_NAME: mark}
     assert build_daily_summary_payload('2026-01-12', records, marks)['strategies'][0]['nav'] == pytest.approx(1.02)
     assert '三柱统一组合' in render_daily_summary_md('2026-01-12', records, marks)
-    assert '统一组合' in str(build_intraday_shadow_email('2026-01-12', records, recipients=[RECIPIENT]))
+    assert '统一1只' in str(build_intraday_shadow_email('2026-01-12', records, recipients=[RECIPIENT])['Subject'])
     assert '统一组合' in str(build_eod_shadow_email('2026-01-12', marks, recipients=[RECIPIENT], intraday_decisions=records))
     assert not cli._unified_portfolio_enabled(tmp_path)
 
@@ -269,7 +269,7 @@ def test_dispatch_unified_hierarchy_and_eod_priority():
     summary = build_daily_summary_payload('2026-01-12', records, marks)
     assert '竞价候选(0股)' in summary['strategies'][0]['derivation']
     message = build_eod_shadow_email('2026-01-12', marks, recipients=[RECIPIENT], intraday_decisions=records)
-    assert '统一组合 NAV=' in str(message['Subject'])
+    assert '统一组合净值' in str(message['Subject'])
     html = message.get_body(preferencelist=('html',)).get_content()
     assert html.index('统一组合') < html.index('龙虎榜')
     assert '<table' not in html and '<pre>' not in html
@@ -755,7 +755,7 @@ def test_unified_only_mail_filters_pillars(monkeypatch, tmp_path):
     _write_cli_config(tmp_path, set())
     args = SimpleNamespace(td_config=None, shadow_dir=tmp_path, stock_static=None, email_to=RECIPIENT, subject_prefix=None)
     assert cli._auction_preopen(args, '2026-01-12')['email_status'] == 'sent'
-    assert '统一组合早盘指令' in sent[0]['Subject']
+    assert '【09:26 竞价策略】统一组合 · ' in sent[0]['Subject']
     body = sent[0].get_body(preferencelist=('html',)).get_content()
     assert '统一组合仓控' in body and '统一组合·龙虎榜' in body and '双模绿灯' not in body
 

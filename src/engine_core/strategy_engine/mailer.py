@@ -72,14 +72,28 @@ def _warning_text(payload):
     return f"⚠️ 刹车片 · 偏离撞线 {count if count is not None else '未知'}家（本地测算）"
 
 
-def _subject(groups, empty, payload, prefix=None):
-    parts = [f"{_short_name(name)}: " + '/'.join((p.get('name') or p['symbol'])[:2] if p.get('name') else p['symbol'] for p in picks)
-             for name, picks in groups if picks]
-    subject = ' | '.join(parts) or empty
+def _pick_names_summary(picks, limit=2):
+    names = list(dict.fromkeys(p.get('name') or p['symbol'] for p in picks))
+    summary = '/'.join(names[:limit])
+    return f'{summary}等{len(names)}只' if len(names) > limit else summary
+
+
+def _unique_picks(picks):
+    result = {}
+    for pick in picks:
+        result.setdefault(pick['symbol'], pick)
+    return list(result.values())
+
+
+def _subject(subject, payload, prefix=None):
     count = payload.get('active_monitoring_count')
     if isinstance(count, (int, float)) and count > 0:
-        subject += f' | 监管{count}家'
+        subject += f' · 监管{int(count)}家'
     return f'{prefix} {subject}' if prefix else subject
+
+
+def _pick_view(picks):
+    return f'买点{len(picks)}只({_pick_names_summary(picks)})' if picks else '无买点观望'
 
 
 def _ice_gate(payload):
@@ -304,7 +318,7 @@ def _single_scan(name, picks):
 
 def build_c6_preopen_email(trade_date, payload, *, recipients, subject_prefix=None):
     picks = payload['candidates']
-    subject = _subject([('c6_300_ice_pos20_top5', picks)], '冰点无买点', payload, subject_prefix)
+    subject = _subject('【09:30 冰点策略】' + _pick_view(picks), payload, subject_prefix)
     instruction = '09:30:05 卖一挂单等权买入（50%资金袖），次日 09:45 卖一退出；若一字涨停买不到直接放弃、不替补'
     cards = []
     show_ice = payload.get('show_ice_gate', True)
@@ -326,10 +340,15 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
     temp = payload.get('prev_eod_temp')
     unified_only = bool(payload.get('unified_only_mail'))
     strategies = [s for s in payload.get('strategies') or [] if (s.get('unified_pillar') if unified_only else s.get('email_enabled', True))]
-    groups = [(('统一组合·' + _short_name(s['name'])) if unified_only else s['name'], s.get('picks') or []) for s in strategies]
-    subject = _subject(groups, '统一组合竞价无买点' if unified_only else '竞价无买点', payload, subject_prefix)
-    if unified_only and any(picks for _, picks in groups):
-        subject = '统一组合早盘指令 | ' + subject
+    groups = [(s['name'], s.get('picks') or []) for s in strategies]
+    active = [(name, picks) for name, picks in groups if picks]
+    all_picks = _unique_picks([p for _, picks in active for p in picks])
+    detail = _pick_view(all_picks)
+    if unified_only:
+        detail = '统一组合 · ' + detail
+    elif len(active) == 1:
+        detail = _short_name(active[0][0]) + _pick_view(_unique_picks(active[0][1]))
+    subject = _subject('【09:26 竞价策略】' + detail, payload, subject_prefix)
     warning = _warning_text(payload) if _alert(payload) else None
     show_ice = payload.get('show_ice_gate', True)
     lines = [subject] + ([_ice_gate(payload)] if show_ice else [])
@@ -385,7 +404,7 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
 
 def build_v1_open_email(trade_date, payload, *, recipients, subject_prefix=None):
     picks = payload.get('picks') or []
-    subject = _subject([('v1_h3_cont_2m', picks)], 'V1无买点', payload, subject_prefix)
+    subject = _subject('【09:32 开盘策略】' + _pick_view(picks), payload, subject_prefix)
     instruction = '高位竞价开盘2分续强：09:32:05 卖一挂单等权买入，次日 09:31:30 退出。'
     count = payload.get('sev_pos_trigger_count')
     warning = _warning_text(payload) + (' (缩容Top-1)' if payload.get('high_board_crowd_alert') is True else '') if _alert(payload) else ''
@@ -509,7 +528,28 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     sells = sum(t['side'] == 'SELL' for t in trades)
     groups = [(name, [{'symbol': t['symbol'], 'name': (record.get('stock_names') or {}).get(t['symbol'])} for t in record['execution']['trades'] if t['side'] == 'BUY']) for name, record in records.items()]
     market_history = raw.get('preopen_market_history') or {}
-    subject = _subject(groups, '早盘无买点', market_history, subject_prefix)
+    group_map = dict(groups)
+    latest = (evolution_summary or {}).get('latest') or {}
+    quadrant = {'QUAD_D_CASH': '弱流抽血空仓', 'QUAD_A_MAIN_FLOW': '增量主线',
+                'QUAD_B_ROTATION': '宽基轮动', 'QUAD_C_ICE': '极寒冰点'}.get(latest.get('router_quadrant'))
+    router_name = next((name for name in ('router_v1_1_inertia', 'router_v1_0_toolbox') if name in group_map), None)
+    router_label = records[router_name].get('regime', {}).get('label') if router_name else None
+    viewpoint = quadrant or _ROUTER_LABEL_ZH.get(router_label) or ('全策略空仓观望' if not any(p for _, p in groups) else '早盘信号触发')
+    unified_name = 'unified_ab50_dtcool0'
+    if router_name or unified_name in group_map:
+        core = ([f'路由{len(group_map[router_name])}只'] if router_name else []) + ([f'统一{len(group_map[unified_name])}只'] if unified_name in group_map else [])
+        core_count = sum(len(group_map[name]) for name in (router_name, unified_name) if name in group_map)
+        sub_picks = _unique_picks([p for name, picks in groups if name not in (*ROUTER_PORTFOLIO_NAMES, unified_name) for p in picks])
+        if not core_count and sub_picks:
+            core.append(f'子柱{len(sub_picks)}只')
+        pick_summary = '/'.join(core) if core_count or sub_picks else ''
+    elif len(groups) == 1:
+        name, picks = groups[0]
+        pick_summary = _short_name(name) + (_pick_view(picks) if picks else '无买点')
+    else:
+        picks = _unique_picks([p for _, ps in groups for p in ps])
+        pick_summary = _pick_view(picks) if picks else ''
+    subject = _subject('【09:45 早盘策略】' + viewpoint + (f' · {pick_summary}' if pick_summary else ''), market_history, subject_prefix)
     funnel = selection['funnel_counts']
     keys = ('theme_pool', 'after_universe', 'after_landmine', 'after_buyable', 'after_guardrails', 'selected', 'gem_count')
     labels = ('板块池', '主板/创业板非ST', '剔2板+/炸板', '可买', '护栏', '精选 Top5')
@@ -811,8 +851,9 @@ def render_daily_summary_md(trade_date, intraday_decisions=None, eod_marks=None,
 
 def _eod_subject(trade_date, first_name, nav, ret_pct, macro_record=None, prefix=None):
     short = _short_name(first_name)
-    macro_tag = f" | 明日宏观:{macro_record['macro_state']}" if macro_record and macro_record.get('macro_state') else ''
-    subject = f"盘后复盘 {trade_date[5:]}{macro_tag} | {short} NAV={_num(nav, digits=4)} ({_num(ret_pct, '%', True)})"
+    macro = (macro_record or {}).get('macro_state')
+    macro_tag = {'BULL': '明日牛市', 'BEAR': '明日熊市'}.get(macro, macro)
+    subject = f"【盘后策略】{macro_tag + ' · ' if macro_tag else ''}{short}净值{_num(nav, digits=4)}({_num(ret_pct, '%', True)})"
     return f'{prefix} {subject}' if prefix else subject
 
 

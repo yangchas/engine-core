@@ -475,7 +475,7 @@ def test_shadow_email_rendering():
                 'execution': {'cash': 900, 'trades': [{'side': 'BUY', 'symbol': '600001', 'qty': 10, 'price': 10, 'fee': 1}]},
                 'positions': [{'symbol': '600001', 'qty': 10, 'cost_basis': 10}], 'source_metadata': {'membership': 'as_of', 'kaipan': 'fallback', 'stock_names': 'static'}}
     msg = build_intraday_shadow_email('2026-01-12', {n: decision for n in names}, recipients=['412826313@qq.com'])
-    assert str(msg['Subject']).startswith('双模绿灯: 600001')
+    assert str(msg['Subject']).startswith('【09:45 早盘策略】早盘信号触发 · 买点1只(600001)')
     body = msg.get_body(preferencelist=('plain',)).get_content()
     assert all(x in body for x in ('temp45=53', 'pos20=40', '芯片', 'after_guardrails=6', '600001', '手续费=1.00', 'membership=as_of', *names))
     assert msg.get_body(preferencelist=('html',)) is not None
@@ -489,7 +489,7 @@ def test_shadow_email_rendering():
     assert all(x in rendered for x in ('今日候补观察（未买入）', '测试公司', '+3.50%', '09:25→09:45', '归一化分', '09:45成交额', '昨日基因', '板块池', '精选 Top5', '创业板 0只'))
     mark = {'nav': 1.02, 'max_drawdown': .03, 'cash': 900, 'equity': 1020, 'positions': decision['positions']}
     msg = build_eod_shadow_email('2026-01-12', {n: mark for n in names}, recipients=['412826313@qq.com'])
-    assert str(msg['Subject']) == '盘后复盘 01-12 | 双模绿灯 NAV=1.0200 (+2.00%)'
+    assert str(msg['Subject']) == '【盘后策略】双模绿灯净值1.0200(+2.00%)'
     body = msg.get_body(preferencelist=('plain',)).get_content()
     assert all(x in body for x in ('MDD%=3.00', '持仓市值=120.00', '600001', *names))
     mark['stock_names'] = {'600001': '测试公司'}
@@ -668,7 +668,8 @@ def test_eod_email_and_daily_summary_include_decision_trace_and_macro(tmp_path):
     md = render_daily_summary_md('2026-11-27', intraday, marks, macro)
     assert 'BEAR' in md and 'MACRO_BEAR' in md and '002460' not in md and '18.05%' in md
     msg = build_eod_shadow_email('2026-11-27', marks, recipients=['412826313@qq.com'], intraday_decisions=intraday, macro_record=macro)
-    assert '明日宏观:BEAR' in str(msg['Subject'])
+    assert '明日熊市' in str(msg['Subject'])
+    assert all(token not in str(msg['Subject']) for token in ('11-27', 'BEAR', 'BULL', 'NAV='))
     html_body = msg.get_body(preferencelist=('html',)).get_content()
     assert '多策略推导线与仓位' in html_body and 'MACRO_BEAR' in html_body and '002460' not in html_body
 
@@ -794,7 +795,7 @@ def test_c6_preopen_selection_and_mail(tmp_path, monkeypatch, capsys):
     result = json.loads(capsys.readouterr().out)
     assert result['email_status'] == 'sent' and result['email_receipt']['recipient_count'] == 1
     msg = sent[0]
-    assert str(msg['To']) == '412826313@qq.com' and str(msg['Subject']) == '冰点: 测试/测试/测试/测试/测试'
+    assert str(msg['To']) == '412826313@qq.com' and str(msg['Subject']) == '【09:30 冰点策略】买点5只(测试)'
     for kind in ('plain', 'html'):
         body = msg.get_body(preferencelist=(kind,)).get_content()
         assert '300000' in body and '09:30:05' in body and '不替补' in body
@@ -1136,7 +1137,7 @@ def test_preopen_and_open_email_brake_alert():
     payload = {'prev_eod_temp': 30, 'sev_pos_trigger_count': 4,
                'sev_pos_trigger_symbols': ['600001', '600002'], 'high_board_crowd_alert': True}
     msg = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT])
-    assert str(msg['Subject']) == '竞价无买点'
+    assert str(msg['Subject']) == '【09:26 竞价策略】无买点观望'
     for text in (msg.get_body(preferencelist=('plain',)).get_content(),
                  msg.get_body(preferencelist=('html',)).get_content()):
         assert '偏离撞线 4家（本地测算）' in text
@@ -1200,7 +1201,7 @@ def test_c1596_mobile_cards_and_named_regulatory_symbols():
                'price25': 10, 'p25': 2, 'amt25_yuan': 10000}]}]}
     msg = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT])
     body = msg.get_body(preferencelist=('html',)).get_content()
-    assert str(msg['Subject']) == '冰点: 慧博'
+    assert str(msg['Subject']) == '【09:26 竞价策略】冰点买点1只(慧博云通)'
     assert str(msg['Subject']) not in body
     assert '002771 真视通' in body
     assert '002771 真视通' in '\n'.join(_preopen_summary(payload, {}))
@@ -1218,7 +1219,7 @@ def test_c1596_c6_and_v1_cards():
         body = msg.get_body(preferencelist=('html',)).get_content()
         assert '301316 慧博云通' in body and 'font-size:15px' in body and '<table' not in body
         assert '买入' in body and '退出' in body
-    assert str(c6['Subject']) == '冰点: 慧博' and str(c6['Subject']) not in c6.get_body(preferencelist=('html',)).get_content()
+    assert str(c6['Subject']) == '【09:30 冰点策略】买点1只(慧博云通)' and str(c6['Subject']) not in c6.get_body(preferencelist=('html',)).get_content()
     assert '刹车片' in v1.get_body(preferencelist=('html',)).get_content()
 
 
@@ -1277,15 +1278,18 @@ def test_c1599_short_subjects_and_preopen_gate():
         build_c6_preopen_email, build_v1_open_email)
     picks = [{'symbol': '300001', 'name': '慧博云通'}, {'symbol': '300002', 'name': '拓斯达'}]
     msg = build_v1_open_email('2026-12-01', {'picks': picks}, recipients=[RECIPIENT])
-    assert str(msg['Subject']) == 'V1: 慧博/拓斯'
+    assert str(msg['Subject']) == '【09:32 开盘策略】买点2只(慧博云通/拓斯达)'
     payload = {'prev_eod_temp': 75.8, 'is_ice': False, 'strategies': [], 'total_picks': 0}
     msg = build_auction_preopen_email('2026-12-01', payload, recipients=[RECIPIENT])
-    assert str(msg['Subject']) == '竞价无买点'
+    assert str(msg['Subject']) == '【09:26 竞价策略】无买点观望'
     html = msg.get_body(preferencelist=('html',)).get_content()
     assert '冰点门控: 未触发 (非冰点)' in html and '昨收温度 ·' not in html and '监管状态' not in html
     msg = build_c6_preopen_email('2026-12-01', {'candidates': picks, 'is_ice': True, 'high_board_crowd_alert': True, 'sev_pos_trigger_count': 4}, recipients=[RECIPIENT])
-    assert str(msg['Subject']) == '冰点: 慧博/拓斯'
+    assert str(msg['Subject']) == '【09:30 冰点策略】买点2只(慧博云通/拓斯达)'
     assert '冰点门控: 已激活' in msg.get_body(preferencelist=('html',)).get_content()
+    msg = build_c6_preopen_email('2026-12-09', {'candidates': picks, 'active_monitoring_count': 3}, recipients=[RECIPIENT], subject_prefix='[preview]')
+    assert str(msg['Subject']) == '[preview] 【09:30 冰点策略】买点2只(慧博云通/拓斯达) · 监管3家'
+    assert '12-09' not in str(msg['Subject'])
 
 
 def test_c1601_near_severe_and_empty_render():
