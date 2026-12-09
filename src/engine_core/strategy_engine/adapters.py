@@ -1474,14 +1474,14 @@ def _build_tld_auction_inputs(reader, trade_date, bars, dates, names, *, include
         b = bars[d1].get(symbol)
         name = names.get(symbol) or ''
         meta = (stock_static_meta or {}).get(symbol, {})
-        if (not b or symbol.startswith(('8', '4', '92')) or meta.get('is_st') or not name
+        if (not b or not symbol.startswith(('00', '60', '300', '301')) or meta.get('is_st') or not name
                 or 'ST' in name.upper() or '退' in name or name.upper().startswith(('N', 'C'))
                 or sum(symbol in bars[d] and bars[d][symbol].get('close') is not None for d in dates) < 10):
             continue
         pct2, amt2, pct1, close1, amt1 = (a.get('pct_chg'), a.get('amount_yuan'), b.get('pct_chg'), b.get('close'), b.get('amount_yuan'))
         if any(v is None for v in (pct2, amt2, pct1, close1)) or pct2 < 6.5 or amt2 < 1e8 or pct1 > -5 or close1 <= 0:
             continue
-        limit_pct = 20 if symbol.startswith(('30', '68')) else 10
+        limit_pct = 20 if symbol.startswith(('300', '301')) else 10
         q20, q24, q25 = (auctions.get((symbol, tag), {}) for tag in ('0920', '0924', '0925'))
         def price(q):
             v = q.get('px_milli')
@@ -1495,7 +1495,9 @@ def _build_tld_auction_inputs(reader, trade_date, bars, dates, names, *, include
         fill = q25.get('limit_state') is not None and q25['limit_state'] != 1 and px25 is not None and px25 > 0 and ch25 is not None and ch25 < limit_pct - .3
         candidates.append(dict(symbol=symbol, name=name, limit_pct=limit_pct, pct_chg_t2=pct2, amt_t2_yi=amt2/1e8, pct_chg_t1=pct1, close_t1=close1,
             dde_ratio_t1=100*dd/amt1 if dd is not None and amt1 is not None and amt1 > 0 else None, chg_20=ch20, chg_24=ch24,
-            d_chg_20_24=ch24-ch20 if ch24 is not None and ch20 is not None else None, px_24=px24, px_25=px25, sig24_buyable=int(sig), buy25_fillable=int(fill)))
+            d_chg_20_24=ch24-ch20 if ch24 is not None and ch20 is not None else None, px_24=px24, px_25=px25,
+            match_amt_24_yuan=q24.get('match_amt_yuan'), match_amt_24_wan=q24['match_amt_yuan']/10000 if q24.get('match_amt_yuan') is not None else None,
+            sig24_buyable=int(sig), buy25_fillable=int(fill)))
     buy25, buy30 = {}, {}
     if include_post_0924:
         selected = TldAuctionLiftSelector().select(SimpleNamespace(tld_auction_candidates=candidates))

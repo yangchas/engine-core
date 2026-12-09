@@ -424,6 +424,11 @@ def build_tld_0924_email(trade_date, payload, *, recipients, subject_prefix=None
                   f"09:24涨幅 {_num(p.get('chg_24'), '%', True)}；09:20→09:24拉升 {_num(p.get('d_chg_20_24'), '%', True)}；"
                   f"前日大涨 {_num(p.get('pct_chg_t2'), '%', True)} / 成交额 {_num(p.get('amt_t2_yi'), '亿元')}；"
                   f"昨日回调 {_num(p.get('pct_chg_t1'), '%', True)} / 主力净流比 {_num(p.get('dde_ratio_t1'), '%', True)}")
+        amount = p.get('match_amt_24_wan')
+        if isinstance(amount, (int, float)) and not isinstance(amount, bool) and math.isfinite(amount):
+            detail += f'；09:24匹配额 {amount:.1f}万'
+            if amount < 100.0:
+                detail += '（竞价偏薄注意滑点）'
         lines.append(f'{title} | {detail}')
         cards.append(_signal_card(title, '', _esc(detail), instruction))
     color = '#DC2626' if conflict else '#047857'

@@ -45,7 +45,7 @@ def test_default_disabled_and_recorded_replay():
     by_symbol = {(r['trade_date'], r['symbol']): r for group in groups.values() for r in group}
     ledger = SingleAccountLedger(initial_cash=1, cost_bps=spec.cost_bps)
     engine = StrategyEngine(spec, ledger)
-    switches, sells = [], 0
+    switches, sells, trades = [], 0, []
     timeline = sorted(set(days) | {r['exit1_date'] for day in days for r in groups[day] if r['exit1_date']})
     for day in timeline:
         candidates = groups.get(day, []) if day in days else []
@@ -76,11 +76,13 @@ def test_default_disabled_and_recorded_replay():
         result = engine.run_intraday(snap)
         if result['conflict_switch']:
             switches.append(day)
+        trades.extend(result['execution']['trades'])
         sells += sum(t['side'] == 'SELL' for t in result['execution']['trades'])
         assert ledger.cash >= 0
     assert switches == ['2026-11-10', '2026-11-26', '2026-12-07']
-    assert sells == 17
-    assert abs((ledger.cash - 1)*100 - 80.856647) < .01
+    assert not any(str(t['symbol']).startswith('68') for t in trades)
+    assert sells == 11
+    assert abs((ledger.cash - 1)*100 - 59.37) < .05
 
 
 def test_tld_email_conflict_action_and_title():
@@ -251,3 +253,34 @@ def test_tld_eod_email_renders_chinese_strategy_name():
     marks = {'tld_auction_lift': {'nav': 1., 'max_drawdown': 0., 'cash': 100, 'equity': 100, 'positions': []}}
     msg = build_eod_shadow_email('2026-11-10', marks, recipients=['412826313@qq.com'])
     assert '屠龙刀' in msg.get_body(preferencelist=('html',)).get_content()
+
+
+def test_recorded_selector_account_permissions_and_amount():
+    rows = _recorded_tld_rows()
+    for row in rows:
+        if row.get('match_amt_24_yi'):
+            row['match_amt_24_yuan'] = float(row['match_amt_24_yi']) * 1e8
+    result = TldAuctionLiftSelector().select(SimpleNamespace(tld_auction_candidates=rows))
+    assert result.picks
+    assert all(str(p[0]).startswith(('00', '60', '300', '301')) for p in result.picks)
+    for item in result.evidence:
+        source = next(r for r in rows if r['symbol'] == item['symbol'])
+        if source.get('match_amt_24_yuan') is not None:
+            assert item['match_amt_24_wan'] == round(source['match_amt_24_yuan'] / 10000, 1)
+
+
+def test_recorded_auction_amount_email():
+    from engine_core.strategy_engine.mailer import build_tld_0924_email
+    with Path('/home/exedev/fw/evidence/C1839/auction_candidates_31d.csv').open(encoding='utf-8', newline='') as stream:
+        rows = list(csv.DictReader(stream))
+    for thin in (True, False):
+        row = next(r for r in rows if r['match_amt_24_yi'] and r['px_24']
+                   and (float(r['match_amt_24_yi']) * 10000 < 100) == thin)
+        amount = float(row['match_amt_24_yi']) * 10000
+        pick = {'symbol': row['symbol'], 'name': row['name'], 'px_24': float(row['px_24']),
+                'match_amt_24_wan': amount}
+        msg = build_tld_0924_email(row['trade_date'], {'picks': [pick]}, recipients=['412826313@qq.com'])
+        for part in ('plain', 'html'):
+            body = msg.get_body(preferencelist=(part,)).get_content()
+            assert f'09:24匹配额 {amount:.1f}万' in body
+            assert ('竞价偏薄注意滑点' in body) == thin
