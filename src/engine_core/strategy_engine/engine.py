@@ -287,3 +287,36 @@ def resolve_unified_config(cfg=None, enabled_names=None):
             raise ValueError(f'invalid unified parameter: {key}')
         values[key] = value
     return is_strategy_enabled(UNIFIED_PORTFOLIO_NAME, cfg), UnifiedPortfolioConfig(pillars=active, **values), active
+
+
+def resolve_router_configs(cfg=None, active_spec_names=None):
+    from .unified_portfolio import (ROUTER_V1_0_NAME, ROUTER_V1_1_NAME,
+                                    RouterPortfolioConfig)
+    cfg = {} if cfg is None else cfg
+    result = {}
+    valid_names = set(spec_by_name())
+    numeric = set(RouterPortfolioConfig.__dataclass_fields__) - {'portfolio_name', 'use_inertia', 'pillars'}
+    for name, inertia in ((ROUTER_V1_0_NAME, False), (ROUTER_V1_1_NAME, True)):
+        entry = cfg.get(name, {})
+        entry = entry if isinstance(entry, dict) else {}
+        pillars = entry.get('pillars', RouterPortfolioConfig().pillars)
+        if not isinstance(pillars, (tuple, list)):
+            raise ValueError('pillars must be a list of strategy names')
+        pillars = tuple(dict.fromkeys(p for p in pillars if isinstance(p, str) and p in valid_names and (active_spec_names is None or p in active_spec_names)))
+        params = entry.get('params', {})
+        if not isinstance(params, dict):
+            raise ValueError('params must be an object')
+        values = {}
+        for key, value in params.items():
+            if key == 'use_inertia':
+                if not isinstance(value, bool):
+                    raise ValueError('use_inertia must be boolean')
+            elif key in numeric:
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 or (key.endswith('_cap') and value > 1) or (key == 'cost_bps' and value >= 20000):
+                    raise ValueError(f'invalid router parameter: {key}')
+            else:
+                continue
+            values[key] = value
+        values.setdefault('use_inertia', inertia)
+        result[name] = (is_strategy_enabled(name, cfg), RouterPortfolioConfig(portfolio_name=name, pillars=pillars, **values), pillars)
+    return result
