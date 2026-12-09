@@ -28,6 +28,7 @@ class MarketSnapshot:
     egc45_meta: Mapping[str, Any] | None = None
 
     tld_auction_candidates: Any = ()
+    tld_meta: Mapping[str, Any] | None = None
     quotes_0925_tld: Mapping[str, Any] | None = None
     quotes_093005_tld: Mapping[str, Any] | None = None
 
@@ -45,7 +46,7 @@ class RegimeDecision:
     reasons: tuple
 
     def __post_init__(self):
-        if self.label not in ('WARM_SOLO', 'COLD_SOLO', 'CROWDED', 'RED', 'WARM', 'COLD', 'BULL', 'BULL_EMERGENCY_EXIT', 'BEAR_CASH', 'BEAR_GREEN', 'BASELINE_ON', 'BEAR_ICE', 'AUCTION_ON', 'EGC45_ON', 'EGC45_OFF'):
+        if self.label not in ('WARM_SOLO', 'COLD_SOLO', 'CROWDED', 'RED', 'WARM', 'COLD', 'BULL', 'BULL_EMERGENCY_EXIT', 'BEAR_CASH', 'BEAR_GREEN', 'BASELINE_ON', 'BEAR_ICE', 'AUCTION_ON', 'EGC45_ON', 'EGC45_OFF', 'TLD_ON', 'TLD_OFF'):
             raise ValueError('invalid regime label')
 
 

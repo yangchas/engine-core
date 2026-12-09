@@ -19,7 +19,7 @@ _ROUTER_LABEL_ZH = {'ROUTER_ACTIVE': '路由已建仓', 'ROUTER_CASH_GATE': '弱
 _INERTIA_LABEL_ZH = {'ROTATION_INERTIA': '温和轮动', 'RETREAT_INERTIA': '防守退潮', 'MAIN_UP_INERTIA': '主升惯性'}
 
 STRATEGY_DISPLAY_NAMES = {
-    'tld_auction_lift': '屠龙刀水上竞价反核(09:24全仓切仓)',
+    'tld_auction_lift': '屠龙刀水上竞价反核(池≤30+创伤记忆)',
     'router_v1_0_toolbox': '工具箱路由无惯性版',
     'router_v1_1_inertia': '工具箱惯性路由防守版',
     'egc45_expectation_gap': '题材预期差容量双模(09:45买)',
@@ -406,17 +406,12 @@ def build_auction_preopen_email(trade_date, payload, *, recipients, subject_pref
 
 def build_tld_0924_email(trade_date, payload, *, recipients, subject_prefix=None):
     picks = payload.get('picks') or []
-    conflict = bool(payload.get('conflict_switch'))
-    title = '【09:24 屠龙刀·冲突切仓】先09:25清旧仓→09:30开盘买 · ' if conflict else '【09:24 屠龙刀竞价】'
+    title = '【09:24 屠龙刀竞价】'
     subject = _subject(title + _pick_view(picks), {}, subject_prefix)
     weight = _num(payload.get('single_slot_weight_pct'), '%')
-    if conflict:
-        held = '、'.join(f"{p['symbol']} {p.get('name') or '未知'} 成本价 {_num(p.get('cost_basis'))}" for p in payload.get('held_positions', [])) or '未知'
-        instruction = (f'昨日持仓：{held}。① 09:24:20~09:25:00 竞价清仓旧票回款；'
-                       f'② 核对新票09:25开盘未超09:24价×1.03上限，09:30:05以09:25价×1.02限价买入新票，单票建议仓位 {weight}。')
-    else:
-        instruction = f'09:24:20~09:25:00 挂限价单集合竞价买入，上限为09:24价×1.03且不超涨停价；单票建议仓位 {weight}，次日无冲突默认09:45卖出。'
-    lines = [subject, instruction]
+    instruction = f'09:24:20~09:25:00 挂限价单集合竞价买入，上限为09:24价×1.03且不超涨停价；单票建议仓位 {weight}，次日09:45卖出。'
+    gate = f"今日候选池 {payload.get('pool_count', '未知')} 只(≤30稀缺区) · 创伤记忆正常开启"
+    lines = [subject, gate, instruction]
     cards = []
     for p in picks:
         title = f"{p['symbol']} {p.get('name') or '未知'}"
@@ -431,8 +426,7 @@ def build_tld_0924_email(trade_date, payload, *, recipients, subject_prefix=None
                 detail += '（竞价偏薄注意滑点）'
         lines.append(f'{title} | {detail}')
         cards.append(_signal_card(title, '', _esc(detail), instruction))
-    color = '#DC2626' if conflict else '#047857'
-    notice = f'<div style="background:{"#FFF1F2" if conflict else "#ECFDF5"};color:{color};padding:10px;margin-bottom:8px;font-weight:700">{_esc(instruction)}</div>'
+    notice = f'<div style="background:#ECFDF5;color:#047857;padding:10px;margin-bottom:8px;font-weight:700">{_esc(gate)}<br>{_esc(instruction)}</div>'
     body = _compact_header('09:24', trade_date, len(picks), '屠龙刀竞价') + notice + (''.join(cards) or _empty_picks())
     return _message(subject, lines, recipients, _compact_page(body))
 
@@ -718,7 +712,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
                 sub_cards.append(_ledger(content))
             else:
                 origin = evidence.get('origin', strategy_name)
-                timing = {'tld_auction_lift': '09:25 竞价买(冲突日09:25清旧仓→09:30开盘买)；次日 09:45 退出', 'egc45_evo_gated': '09:45:43 买入；次日 09:45:05 退出', 'egc45_expectation_gap': '09:45:43 买入；次日 09:45:05 退出', 'c6_300_ice_pos20_top5': '09:30:05 买入；次日 09:45 退出', 'dt_s3_seat_follow': '09:30:05 买入；次日 09:45 退出', 'b1_dual_green': '09:45 买入；退出时间以策略为准'}.get(origin, '买入与退出时间以策略为准')
+                timing = {'tld_auction_lift': '09:25 竞价买；次日 09:45 退出', 'egc45_evo_gated': '09:45:43 买入；次日 09:45:05 退出', 'egc45_expectation_gap': '09:45:43 买入；次日 09:45:05 退出', 'c6_300_ice_pos20_top5': '09:30:05 买入；次日 09:45 退出', 'dt_s3_seat_follow': '09:30:05 买入；次日 09:45 退出', 'b1_dual_green': '09:45 买入；退出时间以策略为准'}.get(origin, '买入与退出时间以策略为准')
                 buy_cards.append(_signal_card(f'{symbol} {name}', _badge(short, 'unified' if has_unified else 'buy'), metrics_html, timing + '；买入原因：' + reason, accent='#1D4ED8' if has_unified else '#DC2626'))
     cand_cards = evidence_table if main.get('strategy') in ('solo_vol3x_lift35', 'tld_auction_lift') else ''.join(_ledger(
         f"<strong>#{row[0]}</strong> {row[1]} {_badge(row[2])}<br>"
@@ -945,7 +939,8 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None
         if 'dt_s3_seat_follow' not in decision_records:
             recap_artifact['dt_seat_tags'] = {}
     recap = _preopen_summary(recap_artifact, decision_records)
-    if not intraday_decisions and not recap and not (set(_by_name(marks)) & set(ROUTER_PORTFOLIO_NAMES)):
+    watch = next((r.get('eod_tld_watch') for r in _by_name(marks).values() if r.get('eod_tld_watch')), None)
+    if not watch and not intraday_decisions and not recap and not (set(_by_name(marks)) & set(ROUTER_PORTFOLIO_NAMES)):
         return _legacy_eod_shadow_email(trade_date, marks, recipients=recipients, subject_prefix=subject_prefix, macro_record=macro_record)
     payload = build_daily_summary_payload(trade_date, intraday_decisions, marks, macro_record)
     lines = _summary_lines(payload)
@@ -954,6 +949,17 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None
     by_name_marks = _by_name(marks)
     deriv_by_name = {item['name']: item for item in payload['strategies']}
     cards = []
+    if watch:
+        count = watch['next_kline_pre_pool_count']
+        if watch['next_trauma_state'] == 'OFF':
+            event = watch.get('last_event') or {}
+            text = f"【明日屠龙刀休战】创伤熔断休眠中（上次大面 {event.get('exit_date', '未知')}），明早 09:24 静默观察不发信，待后台影子重新打出 ≥+5% 造神票自动重启；明日裸K预筛池 {count} 只"
+        elif count <= 30:
+            text = f'【明日关注屠龙刀】明日裸K预筛池 {count} 只（≤30稀缺区，凌晨02:00 DDE过滤后将更精简），创伤状态正常，明早 09:24 自动开启买点推送'
+        else:
+            text = f'【明日屠龙刀待定/偏挤】明日裸K预筛池 {count} 只（>30），凌晨02:00 DDE过滤后若仍 >30 将自动休战免打扰，若 ≤30 则自动开启 09:24 推送'
+        lines.extend(['明日屠龙刀预警', text])
+        cards.append(f'<div style="background:#FFF7ED;padding:14px;margin:8px 0"><strong>明日屠龙刀预警</strong><br>{_esc(text)}</div>')
     for name, mark in sorted(by_name_marks.items(), key=lambda pair: pair[0] != 'unified_ab50_dtcool0'):
         item = deriv_by_name.get(name, {})
         short = _short_name(name)

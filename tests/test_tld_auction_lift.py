@@ -6,6 +6,136 @@ from types import SimpleNamespace
 from engine_core.strategy_engine.selector import TldAuctionLiftSelector
 
 
+def test_tld_v5_spec_disables_conflict_switch():
+    from engine_core.strategy_engine.engine import spec_by_name
+
+    spec = spec_by_name()['tld_auction_lift']
+    assert spec.regime.__class__.__name__ == 'TldPoolTraumaRegime'
+    assert spec.conflict_switch_sell_quotes_attr is None
+    assert spec.conflict_switch_buy_quotes_attr is None
+    assert spec.buy_before_sell and not spec.enabled
+
+
+def test_real_v5_pool_trauma_133_day_replay():
+    from collections import defaultdict
+    from engine_core.strategy_engine.contracts import MarketSnapshot
+    from engine_core.strategy_engine.engine import StrategyEngine, spec_by_name
+    from engine_core.strategy_engine.ledger import SingleAccountLedger
+    from engine_core.strategy_engine.regime import evaluate_tld_trauma_state
+
+    root = Path('/home/exedev/fw/evidence')
+    with (root / 'C1855/tld_longspan_candidates.csv').open(encoding='utf-8', newline='') as stream:
+        raw = list(csv.DictReader(stream))
+    with (root / 'C1859/pure_t1_pool_counts.csv').open(encoding='utf-8', newline='') as stream:
+        pool = {r['date']: int(r['pure_t1_pool_count']) for r in csv.DictReader(stream)}
+    assert len(pool) == 133
+    groups, by_entry = defaultdict(list), {}
+    num = lambda r, k: float(r[k]) if r[k] else None
+    for r in raw:
+        if not all(r[k] for k in ('px_20', 'px_24', 'chg_24', 'd_chg_20_24', 'pct2', 'amount2', 'pct1', 'dde_ratio', 'close1', 'limit_pct')):
+            continue
+        c = {'symbol': r['symbol'], 'name': r['name'], 'px_24': num(r, 'px_24'), 'close_t1': num(r, 'close1'),
+             'limit_pct': num(r, 'limit_pct'), 'pct_chg_t2': num(r, 'pct2'), 'amt_t2_yi': num(r, 'amount2') / 1e8,
+             'pct_chg_t1': num(r, 'pct1'), 'dde_ratio_t1': num(r, 'dde_ratio'), 'd_chg_20_24': num(r, 'd_chg_20_24'),
+             'chg_24': num(r, 'chg_24'), 'sig24_buyable': int(num(r, 'px_24') > 0)}
+        groups[r['date']].append(c)
+        by_entry[(r['date'], r['symbol'])] = r
+    spec = spec_by_name()['tld_auction_lift']
+    shadow, live, events = SingleAccountLedger(1_000_000, 40), SingleAccountLedger(1_000_000, 40), []
+    timeline = sorted(set(pool) | {r['exit_date'] for r in raw if r['exit_date']})
+    sells = []
+    for day in timeline:
+        rows = groups.get(day, [])
+        q25, q45 = {}, {}
+        for c in rows:
+            r = by_entry[(day, c['symbol'])]
+            px = num(r, 'px_25')
+            limit = round(num(r, 'base_close') * (1 + c['limit_pct'] / 100) + 1e-9, 2)
+            if px and px < limit - .011 and px <= min(limit, round(c['px_24'] * 1.03, 4)) + 1e-10:
+                q25[c['symbol']] = {'ap1': px, 'av1': 1, 'px': px}
+        for pos in (*shadow.positions, *live.positions):
+            r = by_entry[(pos.buy_date, pos.symbol)]
+            if r['exit_date'] != day:
+                continue
+            close = num(r, 'exit_close')
+            base = num(r, 'exit_pre_close') or num(r, 'close')
+            floor = round(base * (1 - num(r, 'limit_pct') / 100) + 1e-9, 2)
+            px = num(r, 'exit_45')
+            if px is None or px <= floor + .011:
+                px = min(px, close) if px is not None and close is not None and close > 0 else close
+            if px:
+                q45[pos.symbol] = {'bp1': px, 'bv1': 1}
+        state, _ = evaluate_tld_trauma_state(events, day)
+        def snap(trauma):
+            return MarketSnapshot(day, '1900-01-01', day + 'T09:45:00', {}, (), (), {}, quotes_094500=q45,
+                                  quotes_0925_tld=q25, tld_auction_candidates=rows,
+                                  tld_meta={'pool_count': pool.get(day, 0), 'trauma_state': trauma})
+        positions = {p.batch_id: p for p in shadow.positions}
+        sh = StrategyEngine(spec, shadow).run_intraday(snap('ON'))
+        grouped = defaultdict(lambda: [0., 0.])
+        for t in sh['execution']['trades']:
+            if t['side'] == 'SELL':
+                p = positions[t['batch_id']]
+                grouped[p.buy_date][0] += p.qty * p.cost_basis * 1.002
+                grouped[p.buy_date][1] += t['qty'] * t['price'] - t['fee']
+        events.extend({'entry_date': entry, 'exit_date': day, 'day_ret_pct': 100 * (proceeds / cost - 1)}
+                      for entry, (cost, proceeds) in grouped.items())
+        result = StrategyEngine(spec, live).run_intraday(snap(state))
+        sells.extend(t for t in result['execution']['trades'] if t['side'] == 'SELL')
+        assert shadow.cash >= 0 and live.cash >= 0
+        assert all(t['symbol'].startswith(('00', '60', '300', '301')) for t in result['execution']['trades'])
+    assert len(sells) == 19
+    assert not live.positions
+    assert abs((live.cash / live.initial_cash - 1) * 100 - 83.05) < .5
+
+
+def test_recorded_pool_and_trauma_block_buys_but_sell_old_position():
+    from engine_core.strategy_engine.contracts import MarketSnapshot, Position
+    from engine_core.strategy_engine.engine import StrategyEngine, spec_by_name
+    from engine_core.strategy_engine.ledger import SingleAccountLedger
+    from engine_core.strategy_engine.regime import evaluate_tld_trauma_state
+    root = Path('/home/exedev/fw/evidence')
+    with (root / 'C1859/pure_t1_pool_counts.csv').open(encoding='utf-8', newline='') as stream:
+        overflow = next(int(r['pure_t1_pool_count']) for r in csv.DictReader(stream) if int(r['pure_t1_pool_count']) > 30)
+    with (root / 'C1855/tld_longspan_candidates.csv').open(encoding='utf-8', newline='') as stream:
+        loss = next(r for r in csv.DictReader(stream) if r['px_25'] and r['exit_45'] and r['exit_date'] and
+                    100 * (float(r['exit_45']) / float(r['px_25']) * .998 / 1.002 - 1) <= -5)
+    event = {'entry_date': loss['date'], 'exit_date': loss['exit_date'],
+             'day_ret_pct': 100 * (float(loss['exit_45']) / float(loss['px_25']) * .998 / 1.002 - 1)}
+    assert evaluate_tld_trauma_state([event], event['exit_date'])[0] == 'ON'
+    assert evaluate_tld_trauma_state([event], event['exit_date'], include_trade_date=True)[0] == 'OFF'
+    rows = _recorded_tld_rows()
+    held = next(r for r in rows if r['close_t1'])
+    for meta, reason in (({'pool_count': overflow, 'trauma_state': 'ON'}, 'POOL_OVERFLOW'),
+                         ({'pool_count': 1, 'trauma_state': 'OFF'}, 'TRAUMA_SLEEP')):
+        ledger = SingleAccountLedger(cost_bps=40)
+        ledger.cash = 0
+        ledger.positions = [Position(held['symbol'], 100, held['close_t1'], '2026-11-09', '1')]
+        snapshot = MarketSnapshot('2026-11-10', '2026-11-09', '2026-11-10T09:45:00', {}, (), (), {},
+                                  quotes_094500={held['symbol']: {'bp1': held['close_t1'], 'bv1': 1}},
+                                  tld_auction_candidates=rows, tld_meta=meta)
+        result = StrategyEngine(spec_by_name()['tld_auction_lift'], ledger).run_intraday(snapshot)
+        assert result['regime']['label'] == 'TLD_OFF' and result['regime']['reasons'][0].startswith(reason)
+        assert [t['side'] for t in result['execution']['trades']] == ['SELL']
+        assert not ledger.positions and ledger.cash > 0
+
+
+def test_eod_tld_watch_three_states():
+    from engine_core.strategy_engine.mailer import build_eod_shadow_email
+    root = Path('/home/exedev/fw/evidence')
+    with (root / 'C1859/pure_t1_pool_counts.csv').open(encoding='utf-8', newline='') as stream:
+        counts = [int(r['pure_t1_pool_count']) for r in csv.DictReader(stream)]
+    for state, count, expected in (('OFF', min(counts), '明日屠龙刀休战'),
+                                   ('ON', min(counts), '明日关注屠龙刀'),
+                                   ('ON', max(counts), '明日屠龙刀待定/偏挤')):
+        mark = {'nav': 1., 'max_drawdown': 0., 'cash': 100, 'equity': 100, 'positions': [],
+                'eod_tld_watch': {'next_trauma_state': state, 'next_kline_pre_pool_count': count}}
+        msg = build_eod_shadow_email('2026-11-10', {'tld_auction_lift': mark}, recipients=['412826313@qq.com'])
+        for part in ('plain', 'html'):
+            body = msg.get_body(preferencelist=(part,)).get_content()
+            assert '明日屠龙刀预警' in body and expected in body and str(count) in body
+
+
 def test_recorded_candidates_obey_water_rule_and_order():
     path = Path('/home/exedev/fw/evidence/C1839/auction_candidates_31d.csv')
     with path.open(encoding='utf-8', newline='') as stream:
@@ -23,13 +153,16 @@ def test_recorded_candidates_obey_water_rule_and_order():
 
 def test_default_disabled_and_recorded_replay():
     from collections import defaultdict
+    from dataclasses import replace
     from engine_core.strategy_engine.contracts import MarketSnapshot
     from engine_core.strategy_engine.engine import StrategyEngine, spec_by_name
     from engine_core.strategy_engine.ledger import SingleAccountLedger
+    from engine_core.strategy_engine.regime import AuctionAlwaysOnRegime
 
     spec = spec_by_name()['tld_auction_lift']
     assert not spec.enabled
     assert spec.data_needs == frozenset({'tld_auction', 't4500'})
+    spec = replace(spec, regime=AuctionAlwaysOnRegime(1.0, 1.0), conflict_switch_sell_quotes_attr='quotes_0925_tld', conflict_switch_buy_quotes_attr='quotes_093005_tld')
     root = Path('/home/exedev/fw/evidence')
     with (root / 'C1839/auction_candidates_31d.csv').open(encoding='utf-8', newline='') as stream:
         rows = list(csv.DictReader(stream))
@@ -96,8 +229,9 @@ def test_tld_email_conflict_action_and_title():
                'conflict_switch': True, 'single_slot_weight_pct': 100.0,
                'held_positions': [{'symbol': held['symbol'], 'name': held['name'], 'cost_basis': float(held['close_t1'])}]}
     message = build_tld_0924_email('2026-12-09', payload, recipients=['412826313@qq.com'])
-    assert '先09:25清旧仓→09:30开盘买' in message['Subject']
-    assert '301583' in message.get_body(preferencelist=('plain',)).get_content() and '09:30:05' in message.get_body(preferencelist=('plain',)).get_content()
+    assert '冲突切仓' not in message['Subject']
+    body = message.get_body(preferencelist=('plain',)).get_content()
+    assert '09:24:20~09:25:00' in body and '次日09:45卖出' in body and '09:30:05' not in body
 
 
 def test_0925_sell_missing_null_and_locked_never_uses_open_tick(monkeypatch):
@@ -124,7 +258,7 @@ def test_normal_email_and_cli_silent_zero(monkeypatch):
     with Path('/home/exedev/fw/evidence/C1839/auction_candidates_31d.csv').open(encoding='utf-8', newline='') as stream:
         row = next(r for r in csv.DictReader(stream) if r['trade_date'] == '2026-11-10' and r['px_24'])
     pick = {'symbol': row['symbol'], 'name': row['name'], 'px_24': float(row['px_24']), 'limit_order_px': float(row['px_24']) * 1.03}
-    payload = {'enabled': True, 'email_enabled': True, 'picks': [pick], 'single_slot_weight_pct': 100.0}
+    payload = {'enabled': True, 'email_enabled': True, 'gate_open': True, 'picks': [pick], 'single_slot_weight_pct': 100.0}
     msg = mailer.build_tld_0924_email('2026-11-10', payload, recipients=['412826313@qq.com'])
     assert '屠龙刀竞价' in msg['Subject'] and '冲突切仓' not in msg['Subject']
     assert '09:45' in msg.get_body(preferencelist=('plain',)).get_content()
@@ -166,9 +300,11 @@ def _recorded_tld_rows():
 
 
 def _switch_case(*, locked=False, drain=False):
+    from dataclasses import replace
     from engine_core.strategy_engine.contracts import MarketSnapshot, Position
     from engine_core.strategy_engine.engine import StrategyEngine, spec_by_name
     from engine_core.strategy_engine.ledger import SingleAccountLedger
+    from engine_core.strategy_engine.regime import AuctionAlwaysOnRegime
     rows = _recorded_tld_rows()
     picks = TldAuctionLiftSelector().select(SimpleNamespace(tld_auction_candidates=rows)).picks
     held = next(r for r in rows if r['symbol'] not in {p[0] for p in picks} and r['close_t1'])
@@ -180,7 +316,8 @@ def _switch_case(*, locked=False, drain=False):
         quotes_094500={held['symbol']: {'bp1': price, 'bv1': 1}}, tld_auction_candidates=rows,
         quotes_0925_tld={held['symbol']: {'bp1': price, 'bv1': 0 if locked else 1}},
         quotes_093005_tld={})
-    result = StrategyEngine(spec_by_name()['tld_auction_lift'], ledger).run_intraday(snapshot, drain_only=drain)
+    spec = replace(spec_by_name()['tld_auction_lift'], regime=AuctionAlwaysOnRegime(1.0, 1.0), conflict_switch_sell_quotes_attr='quotes_0925_tld', conflict_switch_buy_quotes_attr='quotes_093005_tld')
+    result = StrategyEngine(spec, ledger).run_intraday(snapshot, drain_only=drain)
     return ledger, result, held, price
 
 
@@ -227,17 +364,18 @@ def test_live_0924_disabled_empty_snapshot_and_conflict(monkeypatch, tmp_path):
     monkeypatch.setattr(engine, '_saved_state', lambda *a: {'ledger': {'cash': 0, 'positions': [
         {'symbol': held['symbol'], 'qty': 1, 'cost_basis': held['close_t1'], 'buy_date': '2026-11-09'}]}})
     result = adapters.load_live_tld_0924_inputs('2026-11-10', None, tmp_path)
-    assert result['picks'] and result['conflict_switch'] and result['held_positions']
+    assert result['picks'] and result['gate_open'] == (result['pool_count'] <= 30)
+    assert 'conflict_switch' not in result and 'held_positions' not in result
     monkeypatch.setattr(adapters, '_build_tld_auction_inputs', lambda *a, **kw: ([], {}, {}))
     result = adapters.load_live_tld_0924_inputs('2026-11-10', None, tmp_path)
-    assert not result['picks'] and not result['conflict_switch']
+    assert not result['picks'] and result['gate_open']
 
 
 def test_cli_0924_signal_returns_send_receipt(monkeypatch):
     from engine_core.strategy_engine import cli
     from engine_core.report_mailer import SendReceipt
     row = _recorded_tld_rows()[0]
-    payload = {'enabled': True, 'email_enabled': True, 'picks': [row]}
+    payload = {'enabled': True, 'email_enabled': True, 'gate_open': True, 'picks': [row]}
     args = SimpleNamespace(td_config=None, shadow_dir=None, stock_static=None, email_to='412826313@qq.com', subject_prefix=None, no_email=False)
     monkeypatch.setattr(cli, 'load_live_tld_0924_inputs', lambda *a: payload)
     sent = []
@@ -246,6 +384,21 @@ def test_cli_0924_signal_returns_send_receipt(monkeypatch):
     result = cli._tld_auction_0924(args, '2026-11-10')
     assert len(sent) == 1 and result['email_status'] == 'sent'
     assert result['email_receipt']['message_id'] == 'recorded-test'
+
+
+def test_cli_0924_blocked_gates_do_not_send(monkeypatch):
+    from engine_core.strategy_engine import cli
+    row = _recorded_tld_rows()[0]
+    args = SimpleNamespace(td_config=None, shadow_dir=None, stock_static=None, email_to='412826313@qq.com', subject_prefix=None, no_email=False)
+    monkeypatch.setattr(cli, 'send_shadow_email', lambda *a: (_ for _ in ()).throw(AssertionError('blocked email')))
+    with Path('/home/exedev/fw/evidence/C1859/pure_t1_pool_counts.csv').open(encoding='utf-8', newline='') as stream:
+        count = next(int(r['pure_t1_pool_count']) for r in csv.DictReader(stream) if int(r['pure_t1_pool_count']) > 30)
+    for reason in ('pool_overflow', 'trauma_sleep'):
+        payload = {'enabled': True, 'email_enabled': True, 'gate_open': False, 'picks': [row],
+                   'pool_count': count, 'pool_cap': 30, 'gate_block_reason': reason}
+        monkeypatch.setattr(cli, 'load_live_tld_0924_inputs', lambda *a: payload)
+        result = cli._tld_auction_0924(args, '2026-11-10')
+        assert result['email_status'] == 'skipped' and reason in result['detail']
 
 
 def test_tld_eod_email_renders_chinese_strategy_name():

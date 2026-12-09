@@ -206,6 +206,36 @@ class AuctionAlwaysOnRegime:
         return RegimeDecision('AUCTION_ON', self.target_exposure, self.max_single_weight, {}, ())
 
 
+def evaluate_tld_trauma_state(events, trade_date, *, killer_pct=-5.0, hero_pct=5.0, include_trade_date=False):
+    state, last_trigger = 'ON', None
+    for event in sorted(events, key=lambda e: (e['exit_date'], e['entry_date'])):
+        if event['exit_date'] > trade_date or (event['exit_date'] == trade_date and not include_trade_date):
+            break
+        if event['day_ret_pct'] <= killer_pct:
+            state, last_trigger = 'OFF', event
+        elif event['day_ret_pct'] >= hero_pct:
+            state, last_trigger = 'ON', event
+    return state, last_trigger
+
+
+@dataclass(frozen=True)
+class TldPoolTraumaRegime:
+    target_exposure: float = 1.0
+    max_single_weight: float = 1.0
+    max_pool_count: int = 30
+
+    def detect(self, snapshot, history=()):
+        meta = snapshot.tld_meta or {}
+        pool_count = meta.get('pool_count', len(snapshot.tld_auction_candidates))
+        trauma_state = meta.get('trauma_state', 'ON')
+        metrics = {'pool_count': pool_count, 'max_pool_count': self.max_pool_count, 'trauma_state': trauma_state}
+        if pool_count > self.max_pool_count:
+            return RegimeDecision('TLD_OFF', 0.0, 0.0, metrics, (f'POOL_OVERFLOW:{pool_count}>{self.max_pool_count}',))
+        if trauma_state != 'ON':
+            return RegimeDecision('TLD_OFF', 0.0, 0.0, metrics, ('TRAUMA_SLEEP',))
+        return RegimeDecision('TLD_ON', self.target_exposure, self.max_single_weight, metrics, ('TLD_ACTIVE',))
+
+
 class ExpectationGapCapacityRegime:
     def __init__(self, *, min_top5_net_yi=None, max_yhot_top3_45=None):
         self.min_top5_net_yi = min_top5_net_yi
