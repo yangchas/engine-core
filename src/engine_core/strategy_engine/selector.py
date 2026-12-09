@@ -332,7 +332,7 @@ class TldAuctionLiftSelector:
         rows = snapshot.tld_auction_candidates
         keys = ('px_24', 'close_t1', 'limit_pct', 'pct_chg_t2', 'amt_t2_yi',
                 'pct_chg_t1', 'dde_ratio_t1', 'd_chg_20_24', 'chg_24')
-        pool = [c for c in rows if c.get('symbol') and c.get('sig24_buyable') == 1
+        pool = [c for c in rows if str(c.get('symbol') or '').startswith(('00', '60', '300', '301')) and c.get('sig24_buyable') == 1
                 and all(_number(c.get(k)) for k in keys)
                 and c['px_24'] > 0 and c['close_t1'] > 0 and c['limit_pct'] > 0
                 and c['pct_chg_t2'] >= self.min_pct_chg_t2 and c['amt_t2_yi'] >= self.min_amt_t2_yi
@@ -344,6 +344,11 @@ class TldAuctionLiftSelector:
         evidence = []
         for c in chosen:
             item = {k: c.get(k) for k in ('symbol', 'name', 'pct_chg_t2', 'amt_t2_yi', 'pct_chg_t1', 'dde_ratio_t1', 'chg_20', 'chg_24', 'd_chg_20_24', 'px_24', 'close_t1', 'limit_pct')}
+            amount = c.get('match_amt_24_wan')
+            if not _number(amount) and _number(c.get('match_amt_24_yuan')):
+                amount = c['match_amt_24_yuan'] / 10000
+            if _number(amount):
+                item['match_amt_24_wan'] = round(amount, 1)
             item['limit_order_px'] = round(min(c['close_t1'] * (1 + c['limit_pct'] / 100), c['px_24'] * (1 + self.limit_tol)), 4)
             evidence.append(item)
         picks = tuple((c['symbol'], c.get('name') or c['symbol'], e['limit_order_px'], float(c['d_chg_20_24'])) for c, e in zip(chosen, evidence))
