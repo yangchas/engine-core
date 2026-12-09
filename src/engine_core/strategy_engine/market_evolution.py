@@ -43,15 +43,46 @@ def _scale(value, divisor):
     return value / divisor if value is not None else None
 
 
-def compute_evolution_scores(records):
+def compute_evolution_scores(records, *, macro_eod_temps=None):
     """Return scored copies in date order; every lag comes from a prior day."""
     rows = sorted((dict(row) for row in records), key=lambda row: row['trade_date'])
     if len({row['trade_date'] for row in rows}) != len(rows):
         raise ValueError('duplicate trade_date')
     streak = 0
+    inertia = 'ROTATION_INERTIA'
     for i, row in enumerate(rows):
         p1 = rows[i - 1] if i else {}
         p2 = rows[i - 2] if i > 1 else {}
+        hp, div, yh = (row.get(k) for k in ('hp_45_top5_net_yi', 'clean_div45', 'yhot_top3_45'))
+        gate = hp is not None and hp >= 25.0 and div is not None and div < 3.5
+        temp = (macro_eod_temps or {}).get(row.get('trade_date'))
+        prev_temp = (macro_eod_temps or {}).get(p1.get('trade_date'))
+        quadrant = ('QUAD_D_CASH' if (div is not None and div >= 3.5) or (hp is not None and hp < 25.0) else
+                    'QUAD_A_MAIN_FLOW' if gate and (yh is None or yh <= 5.0) else
+                    'QUAD_B_ROTATION' if gate else
+                    'QUAD_C_ICE' if prev_temp is not None and prev_temp <= 25.0 else 'QUAD_D_CASH')
+        row.update(regime_inertia_prev=inertia, router_gate45_pass=gate, router_quadrant=quadrant)
+        if row.get('is_complete_eod') is not True:
+            row.update(regime_inertia_next=None, regime_inertia_break='INTRADAY_PENDING')
+        else:
+            p1_ok = p1.get('is_complete_eod') is True
+            close = row.get('close_up')
+            prev_hp, prev_close, prev_div = (p1.get(k) for k in ('hp_45_top5_net_yi', 'close_up', 'clean_div45'))
+            if (row.get('eod_was_bull_trap') == 1 or (div is not None and div >= 3.5) or
+                (p1_ok and hp is not None and hp < 25.0 and close is not None and close < 35.0 and
+                 prev_hp is not None and prev_hp < 25.0 and prev_close is not None and prev_close < 35.0)):
+                inertia, reason = 'RETREAT_INERTIA', 'DOWN_BREAK'
+            elif inertia == 'RETREAT_INERTIA' and ((temp is not None and temp <= 25.0) or
+                 (close is not None and close >= 70.0 and row.get('y_intraday_45_c') is not None and row['y_intraday_45_c'] >= 2.0)):
+                inertia, reason = 'ROTATION_INERTIA', 'UP_ICEBREAK'
+            elif (inertia == 'ROTATION_INERTIA' and p1_ok and hp is not None and hp >= 25.0 and
+                  div is not None and div < 3.5 and row.get('eod_was_bull_trap') == 0 and
+                  prev_hp is not None and prev_hp >= 25.0 and prev_div is not None and prev_div < 3.5 and
+                  p1.get('eod_was_bull_trap') == 0):
+                inertia, reason = 'MAIN_UP_INERTIA', 'UP_MAIN'
+            else:
+                reason = 'HOLD'
+            row.update(regime_inertia_next=inertia, regime_inertia_break=reason)
         def eod(previous, key):
             return previous.get(key) if previous.get('is_complete_eod') is True else None
         w1, w2 = p1.get('ylu_withdraw_rate'), p2.get('ylu_withdraw_rate')
@@ -229,6 +260,12 @@ def update_market_evolution_history(td_config, out_path, trade_date=None, *, int
     day = trade_date or date.today().isoformat()
     date.fromisoformat(day)
     if not sync_all and not force and by_date.get(day, {}).get('is_complete_eod'):
+        if 'regime_inertia_prev' not in by_date[day]:
+            macro_path = Path(out_path).parent / 'macro_regime_history.jsonl'
+            macro_temps = {row['trade_date']: row.get('eod_temp') for row in load_evolution_history(macro_path)}
+            scored = compute_evolution_scores(list(by_date.values()), macro_eod_temps=macro_temps)
+            save_evolution_history(out_path, scored)
+            return next(row for row in scored if row['trade_date'] == day)
         return by_date[day]
     reader = TDReader(config=str(td_config))
     conn = taos.connect(**reader.connect_options)
@@ -444,6 +481,8 @@ def update_market_evolution_history(td_config, out_path, trade_date=None, *, int
             cur.close()
     finally:
         conn.close()
-    scored = compute_evolution_scores(list(by_date.values()))
+    macro_path = Path(out_path).parent / 'macro_regime_history.jsonl'
+    macro_temps = {row['trade_date']: row.get('eod_temp') for row in load_evolution_history(macro_path)}
+    scored = compute_evolution_scores(list(by_date.values()), macro_eod_temps=macro_temps)
     save_evolution_history(out_path, scored)
     return next((row for row in scored if row['trade_date'] == (max(by_date) if sync_all else day)), None)

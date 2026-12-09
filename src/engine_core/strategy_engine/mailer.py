@@ -476,6 +476,14 @@ def _render_evolution_banner(evolution_summary, *, trade_date=None):
             f" ｜ 旧2B+/昨热45 {value('y2bp_45', '.2f')} / {value('yhot_top3_45', '.2f')} ｜ Top5板块净流 {value('hp_45_top5_net_yi', '.1f')}亿"
             f" ｜ 净Div45 {value('clean_div45', '.2f')} ｜ 出清分 {value('clearing_score', '.2f')} ｜ 次日偏向 {bias}")
     html = f'<div style="background:{background};color:{color};padding:6px 8px;margin:4px 0;font-size:13px">{_esc(line)}</div>'
+    inertia = {'ROTATION_INERTIA': '温和轮动', 'RETREAT_INERTIA': '防守退潮', 'MAIN_UP_INERTIA': '主升惯性'}.get(row.get('regime_inertia_prev'))
+    quadrant = {'QUAD_A_MAIN_FLOW': '增量主线（主攻）', 'QUAD_B_ROTATION': '宽基轮动',
+                'QUAD_C_ICE': '极寒冰点', 'QUAD_D_CASH': '弱流抽血（空仓避险）'}.get(row.get('router_quadrant'))
+    details = ([f'情绪惯性：{inertia}'] if inertia else []) + ([f'开盘象限：{quadrant}'] if quadrant else [])
+    if details:
+        detail = ' ｜ '.join(details)
+        html += f'<div style="color:#475569;padding:2px 8px;font-size:13px">{_esc(detail)}</div>'
+        line += '\n' + detail
     radar_html, radar_line = _render_extreme_radar(row)
     return html + radar_html, line + ('\n' + radar_line if radar_line else '')
 
