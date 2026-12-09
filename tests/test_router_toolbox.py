@@ -124,3 +124,52 @@ def test_custom_config_and_evo_fallback():
     s = list(recorded_quotes())
     d, _, _ = run({EGC45_EVO: signal(s[:3])}, config=config)
     assert sum(amounts(d, EGC45_EVO)) == pytest.approx(40000)
+
+
+def test_router_runtime_and_chinese_labels(tmp_path):
+    from engine_core.strategy_engine import cli, mailer
+    from engine_core.strategy_engine.unified_portfolio import ROUTER_V1_0_NAME
+    (tmp_path / 'strategies.json').write_text(json.dumps({ROUTER_V1_0_NAME: {'enabled': True}, B1: {'enabled': True}}))
+    assert ROUTER_V1_0_NAME in cli._shadow_names(tmp_path)
+    assert mailer._ROUTER_LABEL_ZH['ROUTER_CASH_GATE'] == '弱流抽血空仓'
+
+
+@pytest.mark.parametrize('mode', ['on', 'drain', 'off'])
+@pytest.mark.parametrize('email', [True, False])
+def test_router_switch_matrix(tmp_path, mode, email):
+    from engine_core.strategy_engine import cli
+    from engine_core.strategy_engine.unified_portfolio import ROUTER_PORTFOLIO_NAMES
+    cfg = {B1: {'enabled': True}}
+    for name in ROUTER_PORTFOLIO_NAMES:
+        cfg[name] = {'enabled': mode == 'on', 'mode': mode, 'email': email}
+        if mode == 'drain':
+            (tmp_path / (name + '.json')).write_text(json.dumps({'last_trade_date': '2026-11-16', 'ledger': {'positions': [{}]}}))
+    (tmp_path / 'strategies.json').write_text(json.dumps(cfg))
+    for name in ROUTER_PORTFOLIO_NAMES:
+        assert (name in cli._shadow_names(tmp_path)) == (mode != 'off')
+        assert (name in cli._email_shadow_names(tmp_path)) == (mode != 'off' and email)
+
+
+def test_router_chinese_mail_and_summary_from_recorded_ticks():
+    from engine_core.strategy_engine.mailer import (RECIPIENT, build_intraday_shadow_email,
+        build_eod_shadow_email, render_daily_summary_md)
+    from engine_core.strategy_engine.unified_portfolio import ROUTER_V1_0_NAME
+    symbols = list(recorded_quotes())
+    active, _, ledger = run({EGC45: signal(symbols[:1])}, config=RouterPortfolioConfig(portfolio_name=ROUTER_V1_1_NAME, use_inertia=True), latest={'regime_inertia_prev': 'RETREAT_INERTIA'})
+    cash, _, empty_ledger = run({}, latest={'hp_45_top5_net_yi': 16.8})
+    records = {ROUTER_V1_1_NAME: active, ROUTER_V1_0_NAME: cash}
+    prices = {p.symbol: p.cost_basis for p in ledger.positions}
+    marks = {}
+    for name, account in ((ROUTER_V1_1_NAME, ledger), (ROUTER_V1_0_NAME, empty_ledger)):
+        mark = account.mark_eod('2026-11-16', prices)
+        mark.update(strategy=name, positions=account.to_dict()['positions'], stock_names={})
+        marks[name] = mark
+    messages = [build_intraday_shadow_email('2026-11-16', records, recipients=[RECIPIENT]),
+                build_eod_shadow_email('2026-11-16', marks, recipients=[RECIPIENT], intraday_decisions=records)]
+    contents = [part.get_content() for msg in messages for part in msg.iter_parts()]
+    contents.append(render_daily_summary_md('2026-11-16', records, marks))
+    for content in contents:
+        assert '<table' not in content and '未知' not in content
+        for raw in ('ROUTER_', 'QUAD_', 'RETREAT_INERTIA', 'router_v1_', 'BUY ', 'SELL '):
+            assert raw not in content
+        assert '弱流抽血空仓' in content and '防守退潮' in content

@@ -11,10 +11,16 @@ from pathlib import Path
 
 from engine_core import report_mailer
 from .engine import spec_by_name
+from .unified_portfolio import ROUTER_PORTFOLIO_NAMES
 
 RECIPIENT = '412826313@qq.com'
 NAMES = ('main_a_p2', 'main_a_p2_lu_hold', 'baseline_pos20')
+_ROUTER_LABEL_ZH = {'ROUTER_ACTIVE': '路由已建仓', 'ROUTER_CASH_GATE': '弱流抽血空仓', 'ROUTER_IDLE': '无信号观望', 'ROUTER_DRAIN': '只卖不买清仓'}
+_INERTIA_LABEL_ZH = {'ROTATION_INERTIA': '温和轮动', 'RETREAT_INERTIA': '防守退潮', 'MAIN_UP_INERTIA': '主升惯性'}
+
 STRATEGY_DISPLAY_NAMES = {
+    'router_v1_0_toolbox': '工具箱路由无惯性版',
+    'router_v1_1_inertia': '工具箱惯性路由防守版',
     'egc45_expectation_gap': '题材预期差容量双模(09:45买)',
     'egc45_evo_gated': '题材预期差演化门控对照(09:45买)',
     'unified_ab50_dtcool0': '三柱统一组合(双轨50%+dt冷却)',
@@ -37,6 +43,8 @@ STRATEGY_DISPLAY_NAMES = {
 
 
 _SHORT_NAMES = {
+    'router_v1_0_toolbox': '路由无惯性',
+    'router_v1_1_inertia': '惯性路由',
     'egc45_expectation_gap': '预期差容量',
     'egc45_evo_gated': '预期差演化门控',
     'unified_ab50_dtcool0': '统一组合',
@@ -83,7 +91,7 @@ def _ice_gate(payload):
 def _display_name(name):
     spec = spec_by_name().get(name)
     cn = (spec.display_name if spec else None) or STRATEGY_DISPLAY_NAMES.get(name)
-    return f'{cn} [{name}]' if cn else name
+    return cn if name in ROUTER_PORTFOLIO_NAMES else f'{cn} [{name}]' if cn else name
 
 
 def _short_name(name):
@@ -535,7 +543,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     equity_ref = main['execution'].get('equity_before_buys') or main['execution'].get('cash') or 1_000_000.0
     buy_by_sym = {t['symbol']: t for t in trades if t['side'] == 'BUY'}
     rows = []
-    candidate_evidence = selection.get('evidence', [])
+    candidate_evidence = [] if main.get('strategy') in ROUTER_PORTFOLIO_NAMES else selection.get('evidence', [])
     if main.get('strategy') == 'unified_ab50_dtcool0':
         required = {'rank', 'symbol', 'name', 'theme', 'board', 'ret_25', 'ret_45', 'path_25_45', 'norm_accel', 'intraday_pos_45', 'amt_45_yi', 'ask1', 'prev_streak', 'prev_broken'}
         candidate_evidence = next(([e for e in r['selection'].get('evidence', []) if required <= e.keys()] for name, r in records.items() if name != 'unified_ab50_dtcool0' and any(required <= e.keys() for e in r['selection'].get('evidence', []))), [])
@@ -572,7 +580,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         lines = [f'影子策略 {trade_date}']
     if show_sector and regime['target_exposure'] == 0:
         lines.append('今日环境未满足出手条件，坚决空仓观望；今日候补观察（未买入）')
-    for e in selection.get('evidence', []):
+    for e in ([] if main.get('strategy') in ROUTER_PORTFOLIO_NAMES else selection.get('evidence', [])):
         lines.append('买入证据：' + ' | '.join(f'{k}={v}' for k, v in e.items()))
     for name in records:
         record, execution = records[name], records[name]['execution']
@@ -580,12 +588,17 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         positions = _positions(record.get('positions', []), names)
         trade_lines = [f"{t['symbol']} {names.get(t['symbol'], '名称未知')} {t['side']} 价格={t['price']:.2f} 数量={t['qty']:.2f} 金额={_wan(t['qty']*t['price'])} 手续费={t['fee']:.2f}" for t in execution['trades']]
         compact_trades = [f"{t['side']} {t['symbol']}{names.get(t['symbol'], '')} @{t['price']:.2f} ({_wan(t['qty']*t['price'])})" for t in execution['trades']]
-        lines.append(f"\n{name}：现金={execution['cash']:.2f} 持仓={positions}")
+        if name in ROUTER_PORTFOLIO_NAMES:
+            trade_lines = [line.replace(' BUY ', ' 买入 ').replace(' SELL ', ' 卖出 ') for line in trade_lines]
+            compact_trades = [line.replace('BUY ', '买入 ').replace('SELL ', '卖出 ') for line in compact_trades]
+        lines.append(f"\n{_short_name(name) if name in ROUTER_PORTFOLIO_NAMES else name}：现金={execution['cash']:.2f} 持仓={positions}")
+        if name in ROUTER_PORTFOLIO_NAMES:
+            lines.append(_router_status(record))
         lines.extend(trade_lines or ['无买卖'])
         cooled = name == 'unified_ab50_dtcool0' and record['regime'].get('metrics', {}).get('dt_cooled')
         if cooled:
             lines.append('dt连日冷却跳过')
-        compare.append([f"<strong>{_esc(name)}</strong>", _esc(record['regime']['label'] + (' · dt连日冷却跳过' if cooled else '')), '<br>'.join(_esc(t) for t in compact_trades) or '无', _esc(_wan(execution['cash'])), _esc(positions)])
+        compare.append([f"<strong>{_esc(_short_name(name) if name in ROUTER_PORTFOLIO_NAMES else name)}</strong>", _esc((_router_status(record) if name in ROUTER_PORTFOLIO_NAMES else record['regime']['label']) + (' · dt连日冷却跳过' if cooled else '')), '<br>'.join(_esc(t) for t in compact_trades) or '无', _esc(_wan(execution['cash'])), _esc(positions)])
     preopen_artifact = raw.get('preopen_market_history')
     if isinstance(preopen_artifact, dict) and 'dt_s3_seat_follow' not in records:
         preopen_artifact = {**preopen_artifact, 'dt_seat_tags': {}}
@@ -595,7 +608,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     sources = main.get('source_metadata') or {}
     provenance = '；'.join(f'{k}={sources.get(k, "未知")}' for k in ('membership', 'kaipan', 'stock_names'))
     lines.append('\n数据来源：' + provenance + '；只读影子策略，不构成交易指令。')
-    header = _compact_header('09:46', trade_date, next((len(picks) for name, picks in groups if name == 'unified_ab50_dtcool0'), sum(len(picks) for _, picks in groups)), f"{regime['label']} {badge[0]}")
+    header = _compact_header('09:46', trade_date, next((len(picks) for name, picks in groups if name == 'unified_ab50_dtcool0'), sum(len(picks) for _, picks in groups)), (_router_status(main) if main.get('strategy') in ROUTER_PORTFOLIO_NAMES else f"{regime['label']} {badge[0]}"))
     buy_cards = []
     sub_cards = []
     has_unified = 'unified_ab50_dtcool0' in records
@@ -611,17 +624,17 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
             evidence = next((e for e in record['selection'].get('evidence', []) if e.get('batch_id') == trade.get('batch_id') and e.get('symbol') == symbol), {})
             if not evidence:
                 evidence = next((e for e in record['selection'].get('evidence', []) if e.get('symbol') == symbol), {})
-            if strategy_name == 'unified_ab50_dtcool0':
+            if strategy_name in (*ROUTER_PORTFOLIO_NAMES, 'unified_ab50_dtcool0'):
                 detail = f"价格 {_num(trade.get('price'))} / 来源 {evidence.get('origin_short', '未知')} / 仓位 {_num(evidence.get('weight_pct'), '%')} ({_wan(evidence.get('amount_yuan'))})"
                 metrics_html = f'价格 {_mono(_num(trade.get("price")))} / 来源 {_esc(evidence.get("origin_short", "未知"))} / 仓位 {_mono(_num(evidence.get("weight_pct"), "%"))} ({_mono(_wan(evidence.get("amount_yuan")))})'
                 lines.append(f'{symbol} {name} | {detail}')
             else:
                 detail = f"价格 {_num(trade.get('price'))} / 涨幅 {_num(evidence.get('ret_45'), '%', True)} / 竞价额 {_wan(evidence.get('amt25_yuan'))}"
                 metrics_html = f'价格 {_mono(_num(trade.get("price")))} / 涨幅 {_mono(_num(evidence.get("ret_45"), "%", True), f"color:{_color(evidence.get('ret_45'))}")} / 竞价额 {_mono(_wan(evidence.get("amt25_yuan")))}'
-            if strategy_name != 'unified_ab50_dtcool0' and evidence.get('amt25_yuan') is None and evidence.get('amt_45_yi') is not None:
+            if strategy_name not in (*ROUTER_PORTFOLIO_NAMES, 'unified_ab50_dtcool0') and evidence.get('amt25_yuan') is None and evidence.get('amt_45_yi') is not None:
                 detail = f"价格 {_num(trade.get('price'))} / 涨幅 {_num(evidence.get('ret_45'), '%', True)} / 09:45额 {_num(evidence.get('amt_45_yi'), '亿')}"
                 metrics_html = f"价格 {_mono(_num(trade.get('price')))} / 涨幅 {_mono(_num(evidence.get('ret_45'), '%', True))} / 09:45额 {_mono(_num(evidence.get('amt_45_yi'), '亿'))}"
-            reason = '、'.join(record['regime'].get('reasons') or []) or '策略条件满足'
+            reason = _router_status(record) if strategy_name in ROUTER_PORTFOLIO_NAMES else '、'.join(record['regime'].get('reasons') or []) or '策略条件满足'
             content = f'<strong style="font-size:16px">{_esc(symbol)} {_esc(name)}</strong> {_badge(short, 'buy')}<br>{_esc(detail)}<br>买入原因：{_esc(reason)}'
             if has_unified and strategy_name != 'unified_ab50_dtcool0':
                 sub_cards.append(_ledger(content))
@@ -657,11 +670,37 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     if {'egc45_expectation_gap', 'egc45_evo_gated'} & records.keys():
         lines = [line.replace('未知', '未提供') for line in lines]
         markup = markup.replace('未知', '未提供')
+    if set(records) & set(ROUTER_PORTFOLIO_NAMES):
+        lines = [line.replace('未知', '未提供') for line in lines]
+        markup = markup.replace('未知', '未提供')
     return _message(subject, lines, recipients, markup)
+
+
+def _router_status(record):
+    regime = record.get('regime') or {}
+    status = _ROUTER_LABEL_ZH.get(regime.get('label'), '暂无路由判定')
+    metrics = regime.get('metrics') or {}
+    inertia = _INERTIA_LABEL_ZH.get(metrics.get('prev_inertia')) if metrics.get('use_inertia') else None
+    return f'{inertia} · {status}' if inertia else status
+
+
+def _router_chain(record):
+    regime = record.get('regime') or {}
+    metrics = regime.get('metrics') or {}
+    inertia = _INERTIA_LABEL_ZH.get(metrics.get('prev_inertia'), '温和轮动') if metrics.get('use_inertia') else '无惯性路由'
+    selection = record.get('selection') or {}
+    if regime.get('label') == 'ROUTER_ACTIVE':
+        themes = '、'.join(selection.get('themes') or []) or '路由策略'
+        return f'{inertia} → {themes}({len(selection.get("picks") or [])}股)'
+    return f'{inertia} → {_ROUTER_LABEL_ZH.get(regime.get("label"), "暂无路由判定")}'
 
 
 def _trace_summary(record):
     regime = record.get('regime', {})
+    if record.get('strategy') in ROUTER_PORTFOLIO_NAMES:
+        status = _router_status(record)
+        exp = regime.get('target_exposure', 0.0) * 100.0
+        return {'label': status, 'exp': f'{exp:.0f}%', 'chain': _router_chain(record), 'themes': '、'.join(record.get('selection', {}).get('themes') or ()) or '无', 'trades': '见持仓'}
     metrics = regime.get('metrics', {})
     reasons = ', '.join(regime.get('reasons') or ()) or '条件满足'
     exp = regime.get('target_exposure', 0.0) * 100.0
@@ -692,7 +731,9 @@ def build_daily_summary_payload(trade_date, intraday_decisions=None, eod_marks=N
         pct = round(exposure * 100) if isinstance(exposure, (int, float)) else None
         label = regime.get('label', '未知')
         reasons = regime.get('reasons') or []
-        if label == 'UNIFIED_DRAIN':
+        if name in ROUTER_PORTFOLIO_NAMES:
+            chain = _router_chain(rec)
+        elif label == 'UNIFIED_DRAIN':
             chain = '统一组合(清仓退出) → 只卖不买'
         elif label == 'DRAIN_EXIT':
             chain = '清仓退出(DRAIN) → 只卖不买'
@@ -758,13 +799,14 @@ def _summary_lines(payload):
         exposure = f"{item['exposure_pct']}%" if item['exposure_pct'] is not None else '未知'
         nav = _num(item['nav'], digits=4)
         ret = _num(item['ret_pct'], '%', True)
-        lines.append(f"{branch} {STRATEGY_DISPLAY_NAMES[item['name']] if item['name'] == 'unified_ab50_dtcool0' else item['name']} ｜ 仓位 {exposure} ｜ 推导：{item['derivation']} ｜ NAV {nav} ({ret})")
+        lines.append(f"{branch} {STRATEGY_DISPLAY_NAMES[item['name']] if item['name'] in (*ROUTER_PORTFOLIO_NAMES, 'unified_ab50_dtcool0') else item['name']} ｜ 仓位 {exposure} ｜ 推导：{item['derivation']} ｜ NAV {nav} ({ret})")
     return lines
 
 
 def render_daily_summary_md(trade_date, intraday_decisions=None, eod_marks=None, macro_record=None):
     payload = build_daily_summary_payload(trade_date, intraday_decisions, eod_marks, macro_record)
-    return '\n'.join([f'# {trade_date} 多策略推导线与仓位', '', *_summary_lines(payload), ''])
+    result = '\n'.join([f'# {trade_date} 多策略推导线与仓位', '', *_summary_lines(payload), ''])
+    return result.replace('未知', '未提供') if any(item['name'] in ROUTER_PORTFOLIO_NAMES for item in payload['strategies']) else result
 
 
 def _eod_subject(trade_date, first_name, nav, ret_pct, macro_record=None, prefix=None):
@@ -824,7 +866,7 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None
         if 'dt_s3_seat_follow' not in decision_records:
             recap_artifact['dt_seat_tags'] = {}
     recap = _preopen_summary(recap_artifact, decision_records)
-    if not intraday_decisions and not recap:
+    if not intraday_decisions and not recap and not (set(_by_name(marks)) & set(ROUTER_PORTFOLIO_NAMES)):
         return _legacy_eod_shadow_email(trade_date, marks, recipients=recipients, subject_prefix=subject_prefix, macro_record=macro_record)
     payload = build_daily_summary_payload(trade_date, intraday_decisions, marks, macro_record)
     lines = _summary_lines(payload)
@@ -845,7 +887,11 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None
     recap_html = _compact_warning(recap_artifact) if recap_artifact else ''
     header = _compact_header('18:10', trade_date, len(by_name_marks), '多策略推导线与仓位', count_label=f'{len(by_name_marks)}策略')
     footer = _footer('只读影子验证，不构成交易指令')
-    return _message(subject, lines, recipients, _compact_page(header + _eod_macro_card(macro_record) + ''.join(cards) + recap_html + footer))
+    markup = _compact_page(header + _eod_macro_card(macro_record) + ''.join(cards) + recap_html + footer)
+    if set(by_name_marks) & set(ROUTER_PORTFOLIO_NAMES):
+        lines = [line.replace('未知', '未提供') for line in lines]
+        markup = markup.replace('未知', '未提供')
+    return _message(subject, lines, recipients, markup)
 
 
 class _LocalMailState:

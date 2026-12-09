@@ -20,8 +20,8 @@ def duration_seconds(value):
 
 def check_live():
     from engine_core.strategy_engine.engine import (all_strategy_specs, is_strategy_email_enabled,
-        load_strategies_config, resolve_strategy_specs, resolve_unified_config, strategy_run_mode)
-    from engine_core.strategy_engine.unified_portfolio import UNIFIED_PORTFOLIO_NAME
+        load_strategies_config, resolve_strategy_specs, resolve_unified_config, resolve_router_configs, strategy_run_mode)
+    from engine_core.strategy_engine.unified_portfolio import UNIFIED_PORTFOLIO_NAME, ROUTER_PORTFOLIO_NAMES
     root = Path('/home/exedev/core-data')
     path = root / 'guardian-native/config.json'
     result = subprocess.run([str(root / 'guardian-native/guardiand'), 'validate', str(path)],
@@ -73,7 +73,8 @@ def check_live():
     strategies = load_strategies_config(config)
     enabled = resolve_strategy_specs(config)
     resolve_unified_config(strategies, {s.name for s in enabled})
-    names = [s.name for s in all_strategy_specs()] + [UNIFIED_PORTFOLIO_NAME]
+    resolve_router_configs(strategies, {s.name for s in enabled})
+    names = [s.name for s in all_strategy_specs()] + [UNIFIED_PORTFOLIO_NAME, *ROUTER_PORTFOLIO_NAMES]
     for mode in ('on', 'drain'):
         print(f'live {mode}: ' + ', '.join(n for n in names if strategy_run_mode(n, strategies) == mode), flush=True)
     print('live email: ' + ', '.join(n for n in names if is_strategy_email_enabled(n, strategies, allow_drain=True)), flush=True)
@@ -90,7 +91,7 @@ def main():
     env.pop('PYTEST_PLUGINS', None)
     env['PYTHONPATH'] = os.pathsep.join([str(ROOT / 'src'), str(ROOT / 'examples'), env.get('PYTHONPATH', '')])
     tests = ['tests/test_egc45_strategy.py', 'tests/test_redteam_gate.py', 'tests/test_unified_portfolio.py',
-             'tests/test_strategy_engine.py', 'tests/test_static_data.py', 'tests/test_market_evolution.py']
+             'tests/test_strategy_engine.py', 'tests/test_static_data.py', 'tests/test_market_evolution.py', 'tests/test_router_toolbox.py']
     result = subprocess.run([sys.executable, '-m', 'pytest', '-q', *tests], cwd=ROOT, env=env, check=False)
     passed = result.returncode == 0
     for i, title in enumerate(('overnight and drain', 'close recap fan-out', 'switch matrix',
