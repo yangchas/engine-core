@@ -353,3 +353,55 @@ class TldAuctionLiftSelector:
             evidence.append(item)
         picks = tuple((c['symbol'], c.get('name') or c['symbol'], e['limit_order_px'], float(c['d_chg_20_24'])) for c, e in zip(chosen, evidence))
         return SelectionResult((), picks, {'input': len(rows), 'eligible': len(pool), 'selected': len(picks)}, evidence=tuple(evidence))
+
+
+def _lkl_pool(snapshot, rows, streak_key, maximum_key):
+    from .lkl import is_lkl_permitted, limit_pct_for_symbol
+
+    maximum = (snapshot.lkl_meta or {}).get(maximum_key)
+    pool = []
+    for c in rows:
+        symbol = c.get('symbol')
+        keys = (streak_key, 'amt_t1_yi', 'px_24', 'chg_24', 'limit_pct', 'limit_up_t')
+        if (not is_lkl_permitted(symbol, c.get('name')) or c.get('in_key_monitoring') is True
+                or not all(_number(c.get(k)) for k in keys) or not _number(maximum)
+                or c['limit_pct'] != limit_pct_for_symbol(symbol)
+                or c[streak_key] < 3 or c[streak_key] < maximum - 1
+                or c.get('limit_state_24') is None or c.get('limit_state_24') == 1 or c['px_24'] <= 0 or c['limit_up_t'] <= 0
+                or c['chg_24'] >= c['limit_pct'] - .3):
+            continue
+        pool.append(c)
+    return pool
+
+
+def _lkl_result(rows, pool, top_k, score_key):
+    evidence = tuple({**c, 'rank': i, 'limit_order_px': min(round(c['px_24'] * 1.03, 2), c['limit_up_t'])}
+                     for i, c in enumerate(pool[:2], 1))
+    picks = tuple((c['symbol'], c['name'], min(round(c['px_24'] * 1.03, 2), c['limit_up_t']),
+                   float(c[score_key])) for c in pool[:top_k])
+    return SelectionResult((), picks, {'input': len(rows), 'eligible': len(pool), 'selected': len(picks)}, evidence=evidence)
+
+
+@dataclass(frozen=True)
+class LklSpaceDragonSelector:
+    top_k: int = 1
+    min_amt_yi: float = 5.0
+
+    def select(self, snapshot):
+        rows = snapshot.lkl_space_candidates or ()
+        pool = [c for c in _lkl_pool(snapshot, rows, 'lb_t1', 'mkt_max_lb_t1')
+                if c['amt_t1_yi'] > self.min_amt_yi and _number(c.get('d_chg_20_24'))]
+        pool.sort(key=lambda c: (-int(bool(c.get('is_sole_top_t1'))), -c['lb_t1'],
+                                 -c['d_chg_20_24'], -c['amt_t1_yi'], c['symbol']))
+        return _lkl_result(rows, pool, self.top_k, 'd_chg_20_24')
+
+
+@dataclass(frozen=True)
+class LklFirstBreakSelector:
+    top_k: int = 1
+
+    def select(self, snapshot):
+        rows = snapshot.lkl_break_candidates or ()
+        pool = [c for c in _lkl_pool(snapshot, rows, 'lb_t2', 'mkt_max_lb_t2') if c.get('lb_t1') == 0]
+        pool.sort(key=lambda c: (-c['lb_t2'], -c['amt_t1_yi'], c['symbol']))
+        return _lkl_result(rows, pool, self.top_k, 'lb_t2')

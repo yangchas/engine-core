@@ -23,3 +23,17 @@ class SyncSwitchPortfolioPolicy:
             weight = min(regime.target_exposure / len(selection.picks), regime.max_single_weight)
             intents.extend(OrderIntent('BUY', sym, weight, ask, regime.label) for sym, _, ask, _ in selection.picks)
         return tuple(intents)
+
+
+@dataclass(frozen=True)
+class EodLuHoldPortfolioPolicy:
+    def plan(self, snapshot, regime, selection, positions):
+        held = (snapshot.lkl_meta or {}).get('held_prev_close_lu') or {}
+        intents = [OrderIntent('SELL', pos.symbol, reason='LUHOLD_BREAK_EXIT')
+                   for pos in positions
+                   if pos.buy_date < snapshot.trade_date and held.get(pos.symbol) is not True]
+        if regime.target_exposure > 0 and selection.picks:
+            weight = min(regime.target_exposure / len(selection.picks), regime.max_single_weight)
+            intents.extend(OrderIntent('BUY', sym, weight, ask, regime.label)
+                           for sym, _, ask, _ in selection.picks)
+        return tuple(intents)

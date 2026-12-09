@@ -5,7 +5,9 @@ import math
 from pathlib import Path
 from .regime import ExpectationGapCapacityRegime, WeatherSoloRegime, PrevWeatherSoloRegime, MacroB1Regime, AlwaysOnBaselineRegime, BearIceRegime, AuctionAlwaysOnRegime, TldPoolTraumaRegime
 from .selector import TldAuctionLiftSelector, ExpectationGapCapacitySelector, MainThemeNormalizedAccelSelector, LowPos20SectorSelector, ChiNextIceBigDropSelector, HighPosAuctionContSelector, DragonTigerSeatSelector, ExtremeIceLowVol45Selector, SoloVol3xLift35Selector, ThemePeerRelay0925Selector, ThemeFunnel1B2B0925Selector
-from .portfolio import SyncSwitchPortfolioPolicy
+from .portfolio import SyncSwitchPortfolioPolicy, EodLuHoldPortfolioPolicy
+from .regime import LklSpaceDragonRegime, LklFirstBreakRegime
+from .selector import LklSpaceDragonSelector, LklFirstBreakSelector
 from .resonance import SymbioticResonanceSelector, ThemeSuccessionResonanceSelector, SoloUpperShadowBreakoutSelector
 
 
@@ -112,7 +114,7 @@ class StrategyEngine:
         if self.history_store:
             self.history_store.append({**snapshot.regime_raw, 'trade_date': snapshot.trade_date, 'time': '09:45'}, overwrite=True)
         names = {}
-        for candidate in (*snapshot.candidates, *snapshot.auction_candidates, *snapshot.solo_vol3x_candidates, *snapshot.egc45_candidates, *snapshot.tld_auction_candidates):
+        for candidate in (*snapshot.candidates, *snapshot.auction_candidates, *snapshot.solo_vol3x_candidates, *snapshot.egc45_candidates, *snapshot.tld_auction_candidates, *snapshot.lkl_space_candidates, *snapshot.lkl_break_candidates):
             symbol = candidate.get('symbol') if isinstance(candidate, dict) else candidate.symbol
             name = candidate.get('name') if isinstance(candidate, dict) else candidate.name
             if symbol and name:
@@ -128,7 +130,9 @@ class StrategyEngine:
 
 def all_strategy_specs():
     old = MainThemeNormalizedAccelSelector()
-    specs = (StrategySpec('tld_auction_lift', TldPoolTraumaRegime(1.0, 1.0, 30), TldAuctionLiftSelector(), SyncSwitchPortfolioPolicy(False), cost_bps=40.0, category='auction', slots=('0924', '0945', '1810'), enabled=False, buy_quotes_attr='quotes_0925_tld', sell_quotes_attr='quotes_094500', buy_before_sell=True),
+    specs = (StrategySpec('lkl_space_dragon', LklSpaceDragonRegime(1.0, 1.0), LklSpaceDragonSelector(1, 5.0), EodLuHoldPortfolioPolicy(), cost_bps=40.0, category='auction', slots=('0924', '0945', '1810'), enabled=False, buy_quotes_attr='quotes_0925_lkl', sell_quotes_attr='quotes_094500', buy_before_sell=True),
+            StrategySpec('lkl_first_break_rebound', LklFirstBreakRegime(1.0, 1.0, 2), LklFirstBreakSelector(1), SyncSwitchPortfolioPolicy(False), cost_bps=40.0, category='auction', slots=('0924', '0945', '1810'), enabled=False, buy_quotes_attr='quotes_0925_lkl', sell_quotes_attr='quotes_094500', buy_before_sell=True),
+            StrategySpec('tld_auction_lift', TldPoolTraumaRegime(1.0, 1.0, 30), TldAuctionLiftSelector(), SyncSwitchPortfolioPolicy(False), cost_bps=40.0, category='auction', slots=('0924', '0945', '1810'), enabled=False, buy_quotes_attr='quotes_0925_tld', sell_quotes_attr='quotes_094500', buy_before_sell=True),
             StrategySpec('egc45_expectation_gap', ExpectationGapCapacityRegime(), ExpectationGapCapacitySelector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_094545', sell_quotes_attr='quotes_094500', buy_before_sell=False, enabled=False),
             StrategySpec('egc45_evo_gated', ExpectationGapCapacityRegime(min_top5_net_yi=25.0, max_yhot_top3_45=5.0), ExpectationGapCapacitySelector(), SyncSwitchPortfolioPolicy(), category='intraday', buy_quotes_attr='quotes_094545', sell_quotes_attr='quotes_094500', buy_before_sell=False, enabled=False),
             StrategySpec('b1_low_pos20', MacroB1Regime(), LowPos20SectorSelector(), SyncSwitchPortfolioPolicy(), category='macro', enabled=False),
@@ -162,7 +166,10 @@ def resolve_strategy_specs(config_path=None):
                  if is_strategy_enabled(spec.name, cfg, False if has_config else spec.enabled))
 
 # Describes the existing adapter and mail paths for later integration.
+_LKL = {'lkl_space_dragon', 'lkl_first_break_rebound'}
 _NAMES = {
+    'lkl_space_dragon': ('龙空龙·换代真龙(09:25买)', '换代真龙'),
+    'lkl_first_break_rebound': ('龙空龙·高标首断反核(09:25买)', '首断反核'),
     'tld_auction_lift': ('屠龙刀水上竞价反核(池≤30+创伤记忆)', '屠龙刀竞价'),
     'egc45_expectation_gap': ('题材预期差容量双模(09:45买)', '预期差容量'),
     'egc45_evo_gated': ('题材预期差演化门控对照(09:45买)', '预期差演化门控'),
@@ -193,6 +200,7 @@ _PREOPEN = _THEME | _RESONANCE | {'c6_300_ice_pos20_top5', 'dt_s3_seat_follow'}
 
 def _metadata(name):
     needs = set()
+    if name in _LKL: needs.update(('lkl_auction', 't4500'))
     if name == 'tld_auction_lift': needs.update(('tld_auction', 't4500'))
     if name in {'egc45_expectation_gap', 'egc45_evo_gated'}: needs.update(('plate_members', 't4500', 'egc45', 't4545'))
     if name in _SECTOR: needs.add('plate_members')
@@ -207,13 +215,13 @@ def _metadata(name):
     if name in _THEME | {'dt_s3_seat_follow', 'sym_vol_clean_res', 'c6_ice_low_vol_45'}: needs.add('t4500')
     display, short = _NAMES[name]
     return dict(display_name=display, short_name=short,
-                portfolio_sleeve='morning' if name == 'tld_auction_lift' or name in _PREOPEN or name in {'v1_h3_cont_2m', 'solo_vol3x_lift35'} else 'intraday',
+                portfolio_sleeve='morning' if name == 'tld_auction_lift' or name in _LKL or name in _PREOPEN or name in {'v1_h3_cont_2m', 'solo_vol3x_lift35'} else 'intraday',
                 supports_dt_cooldown=name == 'dt_s3_seat_follow',
-                mail_slots=(('0924', '0946', '1810') if name == 'tld_auction_lift' else ('0926', '0946', '1810') if name in _PREOPEN else ('0932', '0946', '1810') if name == 'v1_h3_cont_2m' else ('0946', '1810')),
+                mail_slots=(('0924', '0946', '1810') if name == 'tld_auction_lift' or name in _LKL else ('0926', '0946', '1810') if name in _PREOPEN else ('0932', '0946', '1810') if name == 'v1_h3_cont_2m' else ('0946', '1810')),
                 sell_time_label='09:31:30' if name in {'v1_h3_cont_2m', 'sym_3b_res_auc_pos', 'sym_succ_auc_pos', 'solo_shd_break_pos'} else '09:45',
                 data_needs=frozenset(needs), uses_ice_gate=name in _ICE, uses_sector_funnel=name in _SECTOR,
-                strict_buy_quotes=name in {'c6_ice_low_vol_45', 'solo_vol3x_lift35', 'tld_auction_lift'},
-                strict_execution_fallback=name in {'solo_vol3x_lift35', 'tld_auction_lift'})
+                strict_buy_quotes=name in _LKL | {'c6_ice_low_vol_45', 'solo_vol3x_lift35', 'tld_auction_lift'},
+                strict_execution_fallback=name in _LKL | {'solo_vol3x_lift35', 'tld_auction_lift'})
 
 
 def spec_by_name():
