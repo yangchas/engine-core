@@ -25,6 +25,35 @@ class WencaiThrottled(RuntimeError):
     pass
 
 
+def read_kpl_zt_live_snapshot(trade_date: str, *, redis_url: str | None = None, client: Any = None) -> dict[str, Any]:
+    try:
+        day = date.fromisoformat(trade_date).isoformat()
+    except (TypeError, ValueError):
+        raise SourceUnavailable('kpl_zt_date_invalid') from None
+    owned = client is None
+    try:
+        if owned:
+            import redis
+            url = redis_url or os.environ.get('CORE_REDIS_URL') or os.environ.get('REDIS_URL') or 'redis://127.0.0.1:6379/0'
+            client = redis.Redis.from_url(url, socket_timeout=1.5, socket_connect_timeout=1.5)
+        snapshot = json.loads(client.get(f'core:kpl:zt_live:{day}'))
+        if not isinstance(snapshot, dict):
+            raise ValueError('snapshot must be an object')
+        raw_day = str(snapshot.get('trade_date') or snapshot.get('today') or '')
+        parsed_day = datetime.strptime(raw_day, '%Y%m%d').date().isoformat() if len(raw_day) == 8 else date.fromisoformat(raw_day).isoformat()
+        if parsed_day == day and int(snapshot.get('conns_2120_ok') or 0) >= max(5, int(snapshot.get('conns_2120_total') or 5)):
+            return snapshot
+    except Exception:  # Source failures must not leak Redis credentials.
+        pass
+    finally:
+        if owned and client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+    raise SourceUnavailable('kpl_zt_snapshot_unavailable')
+
+
 def read_q2_snapshot(trade_date: str, *, redis_url: str | None = None, client: Any = None) -> dict[str, Any]:
     """Read exactly one active set and its Q2 hashes; this function has no Redis write/scan path."""
     day = date.fromisoformat(trade_date).strftime("%Y%m%d")

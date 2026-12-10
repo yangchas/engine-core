@@ -6,6 +6,49 @@ from pathlib import Path
 from engine_core.guardian import limit_up_today as runner
 
 
+def test_kpl_snapshot_is_read_from_redis():
+    from tests.memory_redis import MemoryRedis
+    from engine_core.data_pipeline.providers.limit_up_today_sources import read_kpl_zt_live_snapshot
+    raw = (Path(__file__).parent / 'fixtures/real/kpl_zt_live_2026-12-10_close.json').read_text()
+    redis = MemoryRedis()
+    redis.set('core:kpl:zt_live:2026-12-10', raw, ex=604800)
+    assert read_kpl_zt_live_snapshot('2026-12-10', client=redis) == json.loads(raw)
+
+
+def test_kpl_live_snapshot_builds_point_in_time_pool():
+    import pytest
+    from engine_core.data_pipeline import limit_up_today as core
+    from engine_core.data_pipeline.providers.limit_up_today_sources import read_kpl_zt_live_snapshot
+
+    path = Path(__file__).parent / 'fixtures/real/kpl_zt_live_2026-12-10_close.json'
+    raw = json.loads(path.read_text())
+    day = raw['trade_date']
+    from tests.memory_redis import MemoryRedis
+    redis = MemoryRedis()
+    redis.set(f'core:kpl:zt_live:{day}', path.read_text(), ex=604800)
+    snapshot = read_kpl_zt_live_snapshot(day, client=redis)
+    built = core.build_kpl_live_pool(day, snapshot['updated_at'], snapshot)
+    assert built['rows']
+    assert all(row['source'] == 'kpl_2120_live' for row in built['rows'])
+    assert built['ladder_sentiment'] == snapshot['ladder_sentiment']
+
+
+def test_kpl_rejects_invalid_point_in_time_and_connections():
+    import pytest
+    from datetime import timedelta
+    from engine_core.data_pipeline import limit_up_today as core
+    path = Path(__file__).parent / 'fixtures/real/kpl_zt_live_2026-12-10_close.json'
+    snapshot = json.loads(path.read_text())
+    day = snapshot['trade_date']
+    updated = datetime.fromisoformat(snapshot['updated_at'])
+    with pytest.raises(ValueError, match='kpl_zt_'):
+        core.build_kpl_live_pool(day, updated - timedelta(seconds=1), snapshot)
+    with pytest.raises(ValueError, match='kpl_zt_'):
+        core.build_kpl_live_pool(day, updated, {**snapshot, 'conns_2120_ok': 4})
+    with pytest.raises(ValueError, match='kpl_zt_'):
+        core.build_kpl_live_pool(day, updated, {**snapshot, 'trade_date': '2000-01-01'})
+
+
 def test_suspended_stale_only_does_not_degrade(tmp_path, monkeypatch):
     fixture = Path(__file__).parent / 'fixtures/real/q2_limit_up_pool_today_2026-10-28_0702.json'
     raw = json.loads(fixture.read_text())
@@ -218,3 +261,26 @@ def test_degrade_requested_falls_back_to_recorded_wencai(tmp_path):
     code, reply = runner.run({**request, 'degrade_requested': True}, tmp_path, deps=deps)
     assert code in (0, 10) and reply['detail']['row_count'] > 0
     assert fetch.call_count == 1
+
+
+def test_kpl_zero_limit_price_falls_back_to_real_previous_close():
+    from decimal import Decimal, ROUND_HALF_UP
+    from engine_core.data_pipeline import limit_up_today as core
+    snapshot = json.loads((Path(__file__).parent / 'fixtures/real/kpl_zt_live_2026-12-10_close.json').read_text())
+    original = next(row for row in snapshot['sealed_rows'] if row.get('pre_close') and float(row['pre_close']) > 0 and str(row['symbol'])[:3] in ('000', '001', '002', '003', '300', '301', '600', '601', '603', '605', '688', '689'))
+    snapshot['sealed_rows'] = [{**original, 'limit_up': 0}]
+    row = core.build_kpl_live_pool(snapshot['trade_date'], snapshot['updated_at'], snapshot)['rows'][0]
+    expected = (Decimal(str(original['pre_close'])) * (1 + Decimal(core.board_limit_percent(row['symbol'])) / 100)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
+    assert row['limit_price'] == float(expected)
+
+
+def test_kpl_snapshot_reader_rejects_missing_and_wrong_date():
+    import pytest
+    from tests.memory_redis import MemoryRedis
+    from engine_core.data_pipeline.providers.limit_up_today_sources import read_kpl_zt_live_snapshot, SourceUnavailable
+    fixture = Path(__file__).parent / 'fixtures/real/kpl_zt_live_2026-12-10_close.json'
+    redis = MemoryRedis()
+    redis.set('core:kpl:zt_live:2026-12-09', fixture.read_text(), ex=604800)
+    for day in ('2026-12-10', '2026-12-09'):
+        with pytest.raises(SourceUnavailable, match='kpl_zt_snapshot_unavailable'):
+            read_kpl_zt_live_snapshot(day, client=redis)

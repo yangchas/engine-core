@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from ..data_pipeline import limit_up_today as core
 from ..data_pipeline.providers.limit_up_today_sources import (
     SourceUnavailable, WencaiThrottled, authorize_wencai_request, fetch_wencai_today,
-    read_q2_snapshot, publish_hot_snapshot,
+    read_q2_snapshot, publish_hot_snapshot, read_kpl_zt_live_snapshot,
 )
 from ..data_pipeline.storage import ArtifactCatalog
 
@@ -29,6 +29,7 @@ class TodayDeps:
     publish_hot: Callable[[Mapping[str, Any], list[dict[str, Any]]], Mapping[str, Any]] | None = None
     publish_td: Callable[[Mapping[str, Any], list[dict[str, Any]]], Mapping[str, Any]] | None = None
     state: Any = None  # StateStore holding the wencai daily budget; Redis from the environment when None
+    kpl_zt_snapshot: Callable[[str], Mapping[str, Any]] = read_kpl_zt_live_snapshot
 
 
 class _VerifiedRedis:
@@ -187,7 +188,7 @@ def _manifest(day: str, sample_time: datetime, rows: list[dict[str, Any]], *, pr
         "as_of": sample_time.isoformat(timespec="seconds"),
         "captured_at": sample_time.isoformat(timespec="seconds"),
         "business_status": status,
-        "degraded": status == "DEGRADED" or provider != "redis_q2",
+        "degraded": status == "DEGRADED" or provider != "kpl_2120_live",
         "quality": {"coverage": quality.get("coverage"), "expected_basis": quality.get("expected_basis"),
                     "expected_count": quality.get("expected_count"), "missing": quality.get("missing"),
                     "field_completeness": quality.get("field_completeness", {}),
@@ -237,8 +238,38 @@ def _publish_td(deps: TodayDeps, manifest: Mapping[str, Any], rows: list[dict[st
         return {"status": "failed", "error": type(exc).__name__}
 
 
+def _kpl_sample(day: str, root: Path, deps: TodayDeps, sample_time: datetime,
+                built: Mapping[str, Any], *, wencai_error: str | None = None) -> tuple[int, dict[str, Any]]:
+    rows = built['rows']
+    status = 'FORMAL' if built['kpl_terminal'] else 'PROVISIONAL'
+    attempts = [{'provider': 'kpl_2120_live', 'result': 'ACCEPTED', 'elapsed_ms': 0,
+                 'reason': 'kpl_snapshot', 'row_count': len(rows)}]
+    if wencai_error:
+        attempts.append({'provider': 'wencai', 'result': 'ERROR', 'elapsed_ms': 0,
+                         'reason': wencai_error, 'row_count': 0})
+    quality = {'coverage': None, 'expected_basis': 'not_applicable', 'expected_count': len(rows),
+               'missing': 0, 'field_completeness': {}, 'partial': False}
+    details = {'ladder_sentiment': built['ladder_sentiment'], 'broken_count': len(built['broken_rows']),
+               'failed_promote_count': len(built['failed_promote_rows']),
+               'broken_rows': built['broken_rows'][:20], 'kpl_terminal': built['kpl_terminal'],
+               'wencai_error': wencai_error}
+    manifest = _manifest(day, sample_time, rows, provider='kpl_2120_live',
+                         provider_chain=['kpl_2120_live', 'redis_q2', 'wencai'], status=status,
+                         attempts=attempts, quality=quality, details=details)
+    committed = _commit(root, day, rows, manifest, provider='kpl_2120_live', clock=deps.clock)
+    hot = _publish_hot(deps, committed, rows)
+    if hot.get('status') == 'failed':
+        return 75, {'contract': 1, 'status': 'failed', 'error_code': 'HOT_PUBLISH_FAILED',
+                    'retryable': True, 'artifacts': [], 'detail': hot}
+    cold = _publish_td(deps, committed, rows) if wencai_error else {'status': 'not_applicable'}
+    return 0, {'contract': 1, 'status': 'ok', 'error_code': '', 'retryable': False, 'artifacts': [],
+               'detail': {'version': committed['version'], 'as_of': committed['as_of'],
+                          'row_count': len(rows), 'business_status': status, 'hot_publish': hot,
+                          'td_publish': cold}}
+
+
 def _redis_sample(day: str, root: Path, deps: TodayDeps, *, as_of: Any = None,
-                  fallback_policy: str = "none") -> tuple[int, dict[str, Any]]:
+                  fallback_policy: str = "none", prior_attempts: list[dict[str, Any]] | None = None) -> tuple[int, dict[str, Any]]:
     try:
         snapshot = deps.redis_snapshot(day)
     except SourceUnavailable as exc:
@@ -273,7 +304,7 @@ def _redis_sample(day: str, root: Path, deps: TodayDeps, *, as_of: Any = None,
     st_unavailable = int(quality["st_unavailable"]) > 0
     status = "FORMAL" if built["redis_terminal"] and names is not None and not st_unavailable else (
         "DEGRADED" if st_unavailable or missing else "PROVISIONAL")
-    attempts = [{"provider": "redis_q2", "result": "ACCEPTED", "elapsed_ms": 0, "reason": "q2_active_hashes",
+    attempts = (prior_attempts or []) + [{"provider": "redis_q2", "result": "ACCEPTED", "elapsed_ms": 0, "reason": "q2_active_hashes",
                  "row_count": len(built["rows"])}]
     manifest_quality = {"coverage": coverage, "expected_basis": "not_applicable",
                         "expected_count": active, "missing": missing,
@@ -281,7 +312,7 @@ def _redis_sample(day: str, root: Path, deps: TodayDeps, *, as_of: Any = None,
                                                "pc": "PARTIAL" if missing else "COMPLETE",
                                                "seal_amount": "MISSING"},
                         "partial": bool(missing or st_unavailable)}
-    manifest = _manifest(day, sample_time, built["rows"], provider="redis_q2", provider_chain=["redis_q2"],
+    manifest = _manifest(day, sample_time, built["rows"], provider="redis_q2", provider_chain=["kpl_2120_live", "redis_q2", "wencai"],
                          status=status, attempts=attempts, quality=manifest_quality,
                          details={"redis_terminal": built["redis_terminal"], "st_filter": "UNAVAILABLE" if st_unavailable else
                                   "AVAILABLE" if names is not None else "UNAVAILABLE",
@@ -301,17 +332,26 @@ def _redis_sample(day: str, root: Path, deps: TodayDeps, *, as_of: Any = None,
 
 
 def _close_confirmation(day: str, root: Path, deps: TodayDeps, args: Mapping[str, Any], *,
-                        as_of: Any = None, intraday_fallback: bool = False) -> tuple[int, dict[str, Any]]:
+                        as_of: Any = None, intraday_fallback: bool = False,
+                        prior_attempts: list[dict[str, Any]] | None = None) -> tuple[int, dict[str, Any]]:
     redis_snapshot = None
     redis_built = None
     redis_error = None
+    kpl_built = None
+    kpl_error = None
     if intraday_fallback:
         redis_error = "SourceUnavailable"
     else:
         try:
-            redis_snapshot = deps.redis_snapshot(day)
-        except Exception as exc:  # noqa: BLE001 - WenCai remains the configured close fallback
-            redis_error = type(exc).__name__
+            cutoff = _local_datetime(as_of, deps.clock())
+            kpl_built = core.build_kpl_live_pool(day, cutoff, deps.kpl_zt_snapshot(day))
+        except (SourceUnavailable, ValueError) as exc:
+            kpl_error = str(exc)[:160]
+        if kpl_built is None:
+            try:
+                redis_snapshot = deps.redis_snapshot(day)
+            except Exception as exc:  # noqa: BLE001 - WenCai remains the configured close fallback
+                redis_error = type(exc).__name__
     request_clock = deps.clock()
     request_time = _local_datetime(None, request_clock)
     if not intraday_fallback and not "15:20:00" <= request_time.strftime("%H:%M:%S") <= "16:00:00":
@@ -331,6 +371,8 @@ def _close_confirmation(day: str, root: Path, deps: TodayDeps, args: Mapping[str
                                             max_requests_per_day=max_per_day)
         fetched = deps.wencai_snapshot(day)
     except Exception as exc:  # noqa: BLE001
+        if kpl_built is not None and kpl_built['kpl_terminal']:
+            return _kpl_sample(day, root, deps, pre_request_time, kpl_built, wencai_error=type(exc).__name__)
         if redis_snapshot is not None:
             names = _same_date_universe_names(root, day, pre_request_time)
             try:
@@ -380,7 +422,10 @@ def _close_confirmation(day: str, root: Path, deps: TodayDeps, args: Mapping[str
     completion_time = _local_datetime(None, deps.clock())
     sample_time = max(_local_datetime(as_of, request_clock), completion_time)
     wencai = core.parse_wencai_pool(fetched.get("records", []), day)
-    if redis_snapshot is not None:
+    if kpl_built is not None:
+        names = {}
+        redis_rows = kpl_built['rows']
+    elif redis_snapshot is not None:
         names = _same_date_universe_names(root, day, sample_time)
         try:
             redis_built = _build_pool(day, sample_time, redis_snapshot, names)
@@ -400,8 +445,9 @@ def _close_confirmation(day: str, root: Path, deps: TodayDeps, args: Mapping[str
     wencai_complete = bool(fetched.get("complete", False) and not fetched.get("truncated", False) and
                            wencai["date_suffix_verified"] and
                            int(fetched.get("reported_total") or 0) == len(wencai["rows"]))
-    redis_terminal = bool(redis_built and redis_built["redis_terminal"] and names is not None and not st_unavailable)
-    if redis_built is None:
+    redis_terminal = bool((kpl_built and kpl_built['kpl_terminal']) or
+                          (redis_built and redis_built["redis_terminal"] and names is not None and not st_unavailable))
+    if redis_built is None and kpl_built is None:
         formal = wencai_complete
     elif redis_terminal:
         formal = not wencai_complete or merged["confirmed"]
@@ -410,14 +456,16 @@ def _close_confirmation(day: str, root: Path, deps: TodayDeps, args: Mapping[str
     if intraday_fallback:
         formal = False
     published_rows = (redis_rows if redis_terminal and not wencai_complete else merged["rows"])
-    status = "DEGRADED" if intraday_fallback else ("FORMAL" if formal else ("PROVISIONAL" if redis_built is None else "DEGRADED"))
-    provider = "redis_q2" if redis_built is not None else "wencai"
-    chain = ["redis_q2", "wencai"]
-    attempts = []
+    status = "DEGRADED" if intraday_fallback else ("FORMAL" if formal else ("PROVISIONAL" if (redis_built is None and kpl_built is None) else "DEGRADED"))
+    provider = "kpl_2120_live" if kpl_built is not None else "redis_q2" if redis_built is not None else "wencai"
+    chain = ["kpl_2120_live", "redis_q2", "wencai"]
+    attempts = prior_attempts or [{"provider": "kpl_2120_live", "result": "ACCEPTED" if kpl_built else "ERROR",
+                 "elapsed_ms": 0, "reason": "close_snapshot" if kpl_built else kpl_error or "unavailable",
+                 "row_count": len(kpl_built['rows']) if kpl_built else 0}]
     if redis_built is not None:
         attempts.append({"provider": "redis_q2", "result": "ACCEPTED", "elapsed_ms": 0,
                          "reason": "close_terminal_snapshot", "row_count": len(redis_rows or [])})
-    else:
+    elif kpl_built is None:
         attempts.append({"provider": "redis_q2", "result": "ERROR", "elapsed_ms": 0,
                          "reason": redis_error or "unavailable", "row_count": 0})
     attempts.append({"provider": "wencai", "result": "ACCEPTED", "elapsed_ms": 0,
@@ -432,6 +480,7 @@ def _close_confirmation(day: str, root: Path, deps: TodayDeps, args: Mapping[str
     manifest = _manifest(day, sample_time, published_rows, provider=provider, provider_chain=chain,
                          status=status, attempts=attempts, quality=quality,
                          details={"redis_terminal": bool(redis_built and redis_built["redis_terminal"]),
+                                  "ladder_sentiment": kpl_built['ladder_sentiment'] if kpl_built else {},
                                   "limit_pool": redis_built["quality"] if redis_built else {},
                                   "st_filter": "UNAVAILABLE" if names is None or st_unavailable else "AVAILABLE",
                                   "wencai_date_suffixes": wencai["date_suffixes"],
@@ -480,11 +529,25 @@ def run(request: Mapping[str, Any], root: str | Path, *, dry_run: bool = False,
         fallback = str(args.get("failure_fallback") or "none")
         if request.get("degrade_requested") is True and fallback == "none":
             fallback = "wencai"
+        observed = _local_datetime(None, deps.clock())
+        requested = _local_datetime(request.get('as_of'), observed)
+        elapsed = (observed - requested).total_seconds()
+        sample = observed if request.get('as_of') not in (None, '') and observed.date() == requested.date() and 0 < elapsed <= 240 else requested
+        if sample.strftime('%H:%M:%S') < '09:30:00':
+            attempt = {'provider': 'kpl_2120_live', 'result': 'SKIPPED', 'elapsed_ms': 0,
+                       'reason': 'preopen_auction_uses_redis_q2', 'row_count': 0}
+        else:
+            try:
+                built = core.build_kpl_live_pool(day, sample, deps.kpl_zt_snapshot(day))
+                return _kpl_sample(day, root_path, deps, sample, built)
+            except (SourceUnavailable, ValueError) as exc:
+                attempt = {'provider': 'kpl_2120_live', 'result': 'ERROR', 'elapsed_ms': 0,
+                           'reason': str(exc)[:160], 'row_count': 0}
         result = _redis_sample(day, root_path, deps, as_of=request.get("as_of"),
-                               fallback_policy=fallback)
-        if fallback == "wencai" and result[1].get("error_code") == "Q2_UNAVAILABLE":
+                               fallback_policy=fallback, prior_attempts=[attempt])
+        if fallback == "wencai" and result[1].get("error_code") in ("Q2_UNAVAILABLE", "Q2_READ_FAILED", "Q2_SNAPSHOT_INVALID", "Q2_POOL_EMPTY_INCOMPLETE"):
             return _close_confirmation(day, root_path, deps, args, as_of=request.get("as_of"),
-                                       intraday_fallback=True)
+                                       intraday_fallback=True, prior_attempts=[attempt])
         return result
     if tier == "close_confirm":
         return _close_confirmation(day, root_path, deps, args, as_of=request.get("as_of"))

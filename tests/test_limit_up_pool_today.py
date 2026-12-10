@@ -26,6 +26,62 @@ DAY = "2026-10-28"
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
+def test_real_kpl_snapshot_runner_and_contract(tmp_path):
+    from tests.memory_redis import MemoryRedis
+    from engine_core.data_pipeline.providers.limit_up_today_sources import read_kpl_zt_live_snapshot
+    path = Path(__file__).parent / 'fixtures/real/kpl_zt_live_2026-12-10_close.json'
+    raw = json.loads(path.read_text())
+    day = raw['trade_date']
+    redis = MemoryRedis()
+    redis.set(f'core:kpl:zt_live:{day}', path.read_text(), ex=604800)
+    snapshot = read_kpl_zt_live_snapshot(day, client=redis)
+    stamp = snapshot['updated_at']
+    published = []
+    deps = runner.TodayDeps(kpl_zt_snapshot=lambda _: snapshot, clock=lambda: datetime.fromisoformat(stamp),
+                            publish_hot=lambda manifest, rows: published.append((manifest, rows)) or {'status': 'offline_replay'})
+    code, response = runner.run({'data_date': day, 'as_of': stamp, 'args': {'tier': 'redis'}}, tmp_path, deps=deps)
+    assert code == 0, response
+    manifest, rows = published[0]
+    assert manifest['provider'] == 'kpl_2120_live'
+    assert manifest['quality_details']['ladder_sentiment'] == snapshot['ladder_sentiment']
+    raw_by_symbol = {r['symbol'].split('.')[0]: r for r in snapshot['sealed_rows']}
+    row = next(r for r in rows if r['first_limit_time'] and r['max_seal_amount'] and r['lb_days'] and r['zt_reason'])
+    source = raw_by_symbol[row['symbol']]
+    assert row['first_limit_time'] == datetime.fromtimestamp(float(source['zt_time']), SHANGHAI).strftime('%H:%M:%S')
+    assert row['max_seal_amount'] == float(source['zt_max_seal_yuan'])
+    assert row['seal_retention_ratio'] == round(float(source['zt_seal_yuan']) / float(source['zt_max_seal_yuan']), 4)
+    assert row['lb_days'] == int(source['lb_days']) and row['zt_reason'] == source['zt_reason']
+    spec = load_spec('limit_up_pool_today')
+    report = dataset_contract.Report('limit_up_pool_today', day, tmp_path)
+    payload = b'\n'.join(canonical_json(row) for row in rows) + b'\n'
+    dataset_contract._check_manifest(report, 'limit_up_pool_today', day, manifest, manifest, rows, payload, spec)
+    dataset_contract._check_rows(report, day, manifest, rows, spec)
+    dataset_contract._check_coverage(report, None, day, manifest, rows, spec)
+    dataset_contract._check_idempotency(report, manifest, rows, payload, spec)
+    assert report.passed, report.summary()
+
+
+def test_real_kpl_terminal_survives_wencai_failure(tmp_path):
+    from engine_core.runtime_state import StateStore
+    from tests.memory_redis import MemoryRedis
+    path = Path(__file__).parent / 'fixtures/real/kpl_zt_live_2026-12-10_close.json'
+    snapshot = json.loads(path.read_text())
+    stamp = datetime.fromisoformat(snapshot['updated_at'])
+    def unavailable(_):
+        raise SourceUnavailable('offline')
+    published = []
+    deps = runner.TodayDeps(kpl_zt_snapshot=lambda _: snapshot, redis_snapshot=unavailable,
+                            wencai_snapshot=unavailable, clock=lambda: stamp,
+                            state=StateStore(MemoryRedis()),
+                            publish_hot=lambda manifest, rows: published.append((manifest, rows)) or {'status': 'offline_replay'})
+    code, response = runner.run({'data_date': snapshot['trade_date'], 'as_of': stamp.isoformat(),
+                                 'args': {'tier': 'close_confirm', 'wencai_confirmation': True}}, tmp_path, deps=deps)
+    assert code == 0, response
+    assert published[0][0]['provider'] == 'kpl_2120_live'
+    assert published[0][0]['business_status'] == 'FORMAL'
+    assert published[0][0]['provider_attempts'][-1]['provider'] == 'wencai'
+
+
 def _raw(name: str):
     return json.loads((REAL / name).read_text(encoding="utf-8"))
 
@@ -62,7 +118,7 @@ def test_registry_and_contract_spec_register_pit_dataset():
     spec = get_dataset("limit_up_pool_today")
     contract = load_spec("limit_up_pool_today")
     assert spec.key_fields == ("symbol", "date", "as_of")
-    assert spec.source_preference == ("redis_q2", "wencai")
+    assert spec.source_preference == ("kpl_2120_live", "redis_q2", "wencai")
     assert spec.redis_ttl_trade_days == 5 and spec.redis_ttl_seconds is None
     assert contract["primary_key"] == ["symbol", "date", "as_of"]
     assert contract["columns"]["seal_amount"]["all_null_ok"] is True
@@ -250,3 +306,111 @@ def test_schedule_has_redis_steps_aligned_and_one_close_wencai_event():
     assert len(close) == 1 and close[0]["at"] == "15:20:00"
     assert close[0]["max_attempts"] == 1 and close[0]["args"]["wencai_min_interval_seconds"] >= 1800
     assert close[0]["args"]["wencai_max_requests_per_day"] == 1
+
+
+@pytest.mark.parametrize('failure', ['missing', 'wrong_date', 'stale', 'connections'])
+def test_kpl_failure_falls_back_to_recorded_q2(tmp_path, failure):
+    from copy import deepcopy
+    snapshot = _raw('kpl_zt_live_2026-12-10_close.json')
+    q2 = _raw('q2_limit_up_pool_today_2026-10-28_0702.json')
+    now = datetime.fromisoformat('2026-10-28T15:00:01+08:00')
+    bad = deepcopy(snapshot)
+    bad['trade_date'] = DAY
+    bad['updated_at'] = '2026-10-28T14:59:00+08:00'
+    if failure == 'wrong_date':
+        bad['trade_date'] = snapshot['trade_date']
+    if failure == 'connections':
+        bad['updated_at'] = now.isoformat()
+        bad['conns_2120_ok'] = 4
+    def get_kpl(_):
+        if failure == 'missing':
+            raise SourceUnavailable('offline')
+        return bad
+    published = []
+    deps = runner.TodayDeps(kpl_zt_snapshot=get_kpl, redis_snapshot=lambda _: q2,
+                            clock=lambda: now,
+                            publish_hot=lambda m, r: published.append(m) or {'status': 'readonly_probe'})
+    code, result = runner.run({'data_date': DAY, 'as_of': now.isoformat(), 'args': {'tier': 'redis'}}, tmp_path, deps=deps)
+    assert code in (0, 10), result
+    assert [(a['provider'], a['result']) for a in published[0]['provider_attempts']] == [
+        ('kpl_2120_live', 'ERROR'), ('redis_q2', 'ACCEPTED')]
+
+
+def test_double_failure_falls_back_to_recorded_wencai(tmp_path):
+    from engine_core.runtime_state import StateStore
+    from tests.memory_redis import MemoryRedis
+    now = datetime.fromisoformat('2026-10-28T15:20:01+08:00')
+    def unavailable(_):
+        raise SourceUnavailable('offline')
+    published = []
+    deps = runner.TodayDeps(kpl_zt_snapshot=unavailable, redis_snapshot=unavailable,
+                            wencai_snapshot=lambda _: _wencai_response(), clock=lambda: now,
+                            state=StateStore(MemoryRedis()),
+                            publish_hot=lambda m, r: published.append(m) or {'status': 'readonly_probe'})
+    code, result = runner.run({'data_date': DAY, 'as_of': now.isoformat(),
+                               'args': {'tier': 'redis', 'failure_fallback': 'wencai'}}, tmp_path, deps=deps)
+    assert code == 10, result
+    assert published[0]['provider'] == 'wencai'
+    assert published[0]['provider_attempts'][0]['result'] == 'ERROR'
+    assert published[0]['provider_attempts'][-1]['result'] == 'ACCEPTED'
+
+
+def test_kpl_reader_rejects_incomplete_connections():
+    from tests.memory_redis import MemoryRedis
+    from engine_core.data_pipeline.providers.limit_up_today_sources import read_kpl_zt_live_snapshot
+    snapshot = _raw('kpl_zt_live_2026-12-10_close.json')
+    snapshot['conns_2120_ok'] = 4
+    redis = MemoryRedis()
+    redis.set('core:kpl:zt_live:2026-12-10', json.dumps(snapshot))
+    with pytest.raises(SourceUnavailable):
+        read_kpl_zt_live_snapshot('2026-12-10', client=redis)
+
+
+def test_auction_skips_kpl_and_publishes_q2(tmp_path):
+    q2 = _raw('q2_limit_up_pool_today_2026-10-28_0702.json')
+    now = datetime.fromisoformat('2026-10-28T09:21:00+08:00')
+    # Replay a captured limit-up quote with its timestamp aligned to the auction cutoff.
+    quote = dict(q2['hashes']['000554'])
+    quote['ts'] = int(now.timestamp() * 1000)
+    q2 = {'active_symbols': ['000554'], 'hashes': {'000554': quote}}
+    published = []
+    deps = runner.TodayDeps(kpl_zt_snapshot=lambda _: pytest.fail('KPL used during auction'),
+                            redis_snapshot=lambda _: q2, clock=lambda: now,
+                            publish_hot=lambda m, r: published.append(m) or {'status': 'readonly_probe'})
+    code, result = runner.run({'data_date': DAY, 'as_of': now.isoformat(), 'args': {'tier': 'redis'}}, tmp_path, deps=deps)
+    assert code in (0, 10), result
+    assert [(a['provider'], a['result']) for a in published[0]['provider_attempts']][:2] == [
+        ('kpl_2120_live', 'SKIPPED'), ('redis_q2', 'ACCEPTED')]
+
+
+def test_kpl_wencai_close_merge(tmp_path):
+    from engine_core.runtime_state import StateStore
+    from tests.memory_redis import MemoryRedis
+    snapshot = _raw('kpl_zt_live_2026-12-10_close.json')
+    # Align the recorded post-close snapshot to exercise the 15:20 branch deterministically.
+    snapshot['updated_at'] = '2026-12-10T15:20:00+08:00'
+    now = datetime.fromisoformat(snapshot['updated_at'])
+    records = [{key.replace('[20261028]', '[20261210]'): value for key, value in row.items()}
+               for row in _raw('wencai_limit_up_pool_today_2026-10-28_0702.json')]
+    wencai = core.parse_wencai_pool(records, '2026-12-10')
+    kpl = core.build_kpl_live_pool('2026-12-10', now, snapshot)['rows']
+    expected = core.merge_confirmations(kpl, wencai['rows'], '2026-12-10', now)
+    overlap = set(r['symbol'] for r in kpl) & set(r['symbol'] for r in wencai['rows'])
+    assert overlap
+    symbol = next(s for s in sorted(overlap) if next(r for r in wencai['rows'] if r['symbol'] == s)['final_limit_time'] is not None)
+    source = next(r for r in kpl if r['symbol'] == symbol)
+    wc = next(r for r in wencai['rows'] if r['symbol'] == symbol)
+    merged = next(r for r in expected['rows'] if r['symbol'] == symbol)
+    assert merged['wencai_confirmed'] is True
+    assert merged['open_count'] == wc['open_count'] and merged['final_limit_time'] == wc['final_limit_time']
+    assert merged['zt_reason'] == source['zt_reason'] and merged['max_seal_amount'] == source['max_seal_amount']
+    response = {'records': records, 'reported_total': len(records), 'request_count': 1, 'complete': True, 'truncated': False}
+    published = []
+    deps = runner.TodayDeps(kpl_zt_snapshot=lambda _: snapshot, wencai_snapshot=lambda _: response,
+                            clock=lambda: now, state=StateStore(MemoryRedis()),
+                            publish_hot=lambda m, r: published.append((m, r)) or {'status': 'readonly_probe'})
+    code, result = runner.run({'data_date': '2026-12-10', 'as_of': now.isoformat(),
+                               'args': {'tier': 'close_confirm', 'wencai_confirmation': True}}, tmp_path, deps=deps)
+    assert code in (0, 10), result
+    assert published[0][0]['provider'] == 'kpl_2120_live'
+    assert next(r for r in published[0][1] if r['symbol'] == symbol) == merged
