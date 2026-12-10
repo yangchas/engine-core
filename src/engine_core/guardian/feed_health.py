@@ -15,6 +15,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ..tickd_source_meta import get_trade_date_source, normalize_trade_date, record_source_provenance
+from .. import market_feed_switch
 
 _TZ = ZoneInfo('Asia/Shanghai')
 
@@ -111,10 +112,8 @@ def probe_market_feed(trade_date: str, *, now: datetime | None = None, redis_cli
             client.close()
 
 
-def detect_active_tickd_profile(source_env_path: str | Path | None = None) -> str:
-    path = Path(source_env_path or os.environ.get('TICKD_SOURCE_ENV') or Path.home() / 'tickdwork/source.env')
-    name = path.resolve().name
-    return {'source.kpl.env': 'kpl', 'source.rabbitmq.env': 'rabbitmq'}.get(name, 'unknown')
+def detect_active_tickd_profile(source_env_path: str | Path | None = None, *, config_path: str | Path | None = None) -> str:
+    return market_feed_switch.resolve_active_source(config_path=config_path, source_env_path=source_env_path)
 
 
 def _contract(status: str, detail: dict[str, Any], error_code: str = '', retryable: bool = False) -> dict[str, Any]:
@@ -157,12 +156,7 @@ def reload_kpl_feeder(trade_date: str, *, source_env_path=None, feeder_status_pa
                 and conns is not None and conns >= min_kpl_conns and universe is not None and universe >= min_universe):
             clock = now_fn()
             clock = clock.replace(tzinfo=_TZ) if clock.tzinfo is None else clock.astimezone(_TZ)
-            meta = {'trade_date': ymd, 'active_source': 'kpl_unix', 'switched_at': clock.isoformat(timespec='seconds'),
-                    'midday_switched': False, 'capabilities': {
-                        'vol_mode': 'cumulative_lots', 'vol_provenance': 'focus_2005_raw_else_vwap_accum',
-                        'amt_mode': 'cumulative_yuan', 'flow_mode': 'tickd_derived_delta',
-                        'orderbook_coverage': 'focus_72_plus_zt_b1a_else_zero',
-                        'auction_rest_coverage': 'focus_72_only_else_zero', 'st_and_ipo_flags': 'stock_static_exact'}}
+            meta = market_feed_switch.build_source_metadata('kpl', trade_date=ymd, now=clock)
             record_source_provenance(meta, registry_path=registry_path)
             client = redis_client
             try:
@@ -171,7 +165,7 @@ def reload_kpl_feeder(trade_date: str, *, source_env_path=None, feeder_status_pa
                     client = redis.Redis.from_url(os.environ.get('REDIS_URL') or 'redis://127.0.0.1:6379', decode_responses=True, socket_timeout=2, socket_connect_timeout=2)
                 payload = json.dumps(meta, ensure_ascii=False, separators=(',', ':'))
                 for key in (f'core:meta:tickd_source:{ymd}', 'core:meta:tickd_source:latest'):
-                    client.setex(key, 7 * 86400, payload)
+                    client.set(key, payload, ex=7 * 86400)
             except Exception:
                 logging.getLogger(__name__).warning('Failed to write tickd source metadata to Redis', exc_info=True)
             finally:

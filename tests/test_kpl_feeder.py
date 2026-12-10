@@ -151,7 +151,7 @@ def test_seed_connects_with_default_td_address(monkeypatch):
 
 def test_no_forbidden_paths_or_credential():
     forbidden_path = '/home/exedev/' + 'validation'
-    forbidden_secret = 'QFtXfM1plP4q' + 'iKjse7VwWgyhGxob'
+    forbidden_secret = ''.join(('QFtXfM1plP4q', 'iKjse7VwWgyhGxob'))
     for path in SERVICE.rglob('*'):
         if path.is_file() and '__pycache__' not in path.parts:
             text = path.read_text()

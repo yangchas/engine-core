@@ -77,7 +77,9 @@ def test_startup_integration(tmp_path, monkeypatch):
     assert 'market_feed' not in startup._health_probes(Path('.'))
 
 
-def test_reload_paths(tmp_path):
+@pytest.mark.filterwarnings("error::DeprecationWarning")
+def test_reload_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("CORE_DATA_ROOT", str(tmp_path))
     import signal
     link = tmp_path / 'source.env'
     link.symlink_to('source.rabbitmq.env')
@@ -90,7 +92,7 @@ def test_reload_paths(tmp_path):
     status.write_text(json.dumps({'pid': 123, 'status': 'running'}))
     writes = {}
     class RedisWrite:
-        def setex(self, key, ttl, value): writes[key] = (ttl, json.loads(value))
+        def set(self, key, value, *, ex): writes[key] = (ex, json.loads(value))
     def kill(pid, sig):
         assert (pid, sig) == (123, signal.SIGHUP)
         status.write_text(json.dumps({'pid': 124, 'status': 'running', 'today': '20261210', 'live_conns': '24/24', 'universe_total_sh_sz': 5100, 'rss_mb': 80}))
@@ -128,3 +130,15 @@ def test_guardian_degraded(monkeypatch, capsys, live, rc, status, retryable):
     assert feed_health.main(['guardian-run', '--mode', 'health-check', '--date', '2026-12-10']) == rc
     result = json.loads(capsys.readouterr().out)
     assert (result['status'], result['error_code'], result['retryable']) == (status, 'MARKET_FEED_DEGRADED', retryable)
+
+
+def test_detect_profile_prefers_config(tmp_path):
+    from engine_core import market_feed_switch
+    link = tmp_path / 'source.env'
+    link.symlink_to('source.rabbitmq.env')
+    config = tmp_path / 'market_feed.json'
+    market_feed_switch.save_market_feed_config('kpl', config_path=config)
+    assert feed_health.detect_active_tickd_profile(link, config_path=config) == 'kpl'
+    config.write_text('{')
+    with pytest.raises(ValueError):
+        feed_health.detect_active_tickd_profile(link, config_path=config)
