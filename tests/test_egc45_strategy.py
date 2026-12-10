@@ -80,9 +80,10 @@ def test_default_whitelist_and_switch_matrix():
         assert is_strategy_email_enabled(NAME, cfg, allow_drain=True) is email
 
 
-@pytest.mark.parametrize(('count', 'weight'), [(1, 1/3), (2, 1/3), (3, 1/3), (5, 1/5)])
+@pytest.mark.parametrize(('count', 'weight'), [(1, 1/3), (2, 1/3), (3, 1/3), (5, 1/3)])
 def test_position_caps(count, weight):
     result = StrategyEngine(spec(), SingleAccountLedger(cost_bps=0)).run_intraday(make_snapshot(count))
+    count = min(count, 3)
     assert result['regime']['target_exposure'] == 1
     assert len(result['intents']) == count
     assert all(i['target_weight'] == pytest.approx(weight) for i in result['intents'])
@@ -155,7 +156,7 @@ def test_selector_limit_order_and_half_summary():
     rows[1] = dict(rows[1], amt_45_wan=9999)
     rows.append(dict(rows[0], amt_45_wan=1))
     selected = spec().selector.select(replace(snap, egc45_candidates=rows))
-    assert [p[0] for p in selected.picks] == ['300000', '300001', '300002', '300003', '300004', '300005']
+    assert [p[0] for p in selected.picks] == ['300000', '300001', '300002']
     result = StrategyEngine(spec(), SingleAccountLedger(cost_bps=0)).run_intraday(replace(snap, egc45_candidates=rows))
     result['selection']['themes'] = ()
     payload = build_daily_summary_payload(snap.trade_date, {NAME: result})

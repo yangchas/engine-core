@@ -40,7 +40,9 @@ def test_real_v5_pool_trauma_133_day_replay():
              'chg_24': num(r, 'chg_24'), 'sig24_buyable': int(num(r, 'px_24') > 0)}
         groups[r['date']].append(c)
         by_entry[(r['date'], r['symbol'])] = r
-    spec = spec_by_name()['tld_auction_lift']
+    # Preserve the historical three-pick replay contract independently of today's default.
+    from dataclasses import replace
+    spec = replace(spec_by_name()['tld_auction_lift'], selector=TldAuctionLiftSelector(max_picks=3))
     shadow, live, events = SingleAccountLedger(1_000_000, 40), SingleAccountLedger(1_000_000, 40), []
     timeline = sorted(set(pool) | {r['exit_date'] for r in raw if r['exit_date']})
     sells = []
@@ -146,7 +148,7 @@ def test_recorded_candidates_obey_water_rule_and_order():
                   for r in rows if r['trade_date'] == '2026-11-10']
     result = TldAuctionLiftSelector().select(SimpleNamespace(tld_auction_candidates=candidates))
     assert result.picks
-    assert len(result.picks) <= 3
+    assert TldAuctionLiftSelector().max_picks == 1 and len(result.picks) <= 1
     assert list(result.picks) == sorted(result.picks, key=lambda p: (-p[3], p[0]))
     assert all(0 < row['chg_24'] <= 4 for row in result.evidence)
 
@@ -162,7 +164,7 @@ def test_default_disabled_and_recorded_replay():
     spec = spec_by_name()['tld_auction_lift']
     assert not spec.enabled
     assert spec.data_needs == frozenset({'tld_auction', 't4500'})
-    spec = replace(spec, regime=AuctionAlwaysOnRegime(1.0, 1.0), conflict_switch_sell_quotes_attr='quotes_0925_tld', conflict_switch_buy_quotes_attr='quotes_093005_tld')
+    spec = replace(spec, selector=TldAuctionLiftSelector(max_picks=3), regime=AuctionAlwaysOnRegime(1.0, 1.0), conflict_switch_sell_quotes_attr='quotes_0925_tld', conflict_switch_buy_quotes_attr='quotes_093005_tld')
     root = Path('/home/exedev/fw/evidence')
     with (root / 'C1839/auction_candidates_31d.csv').open(encoding='utf-8', newline='') as stream:
         rows = list(csv.DictReader(stream))

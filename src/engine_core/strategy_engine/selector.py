@@ -295,7 +295,7 @@ class ExpectationGapCapacitySelector:
                 continue
             seen.add(symbol)
             chosen.append(c)
-            if len(chosen) == 6:
+            if len(chosen) == 3:
                 break
         themes = tuple(dict.fromkeys(str(c.get('theme') or '') for c in chosen if c.get('theme')))
         picks = tuple((str(c['symbol']), float(c['amt_45_wan']), c.get('ref_px_45'), str(c.get('theme') or '')) for c in chosen)
@@ -326,7 +326,7 @@ class TldAuctionLiftSelector:
     min_chg_24: float = 0.0
     max_chg_24: float = 4.0
     limit_tol: float = 0.03
-    max_picks: int = 3
+    max_picks: int = 1
 
     def select(self, snapshot):
         rows = snapshot.tld_auction_candidates
