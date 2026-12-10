@@ -30,6 +30,14 @@ Options:
 USAGE
             exit 0
             ;;
+        --gen-py)
+            proto_dir="$ROOT_DIR/../../services/kpl_feeder/proto"
+            mkdir -p "$proto_dir"
+            touch "$proto_dir/__init__.py"
+            protoc -I "$ROOT_DIR" --python_out="$proto_dir" "$ROOT_DIR/schema.proto"
+            sha256sum "$ROOT_DIR/schema.proto" | cut -d' ' -f1 > "$proto_dir/SCHEMA_SHA256"
+            exit 0
+            ;;
         --dev-minimal|--minimal)
             WITH_ZLIB=0
             WITH_PROTOBUF=0
