@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import gc
 import json
 import os
@@ -94,6 +94,33 @@ def get_host_mem_available_mb() -> float:
 
 def shanghai_hms(dt: datetime) -> int:
     return dt.hour * 10000 + dt.minute * 100 + dt.second
+
+
+def load_trade_dates(core_data_root: str | Path | None = None) -> set[str]:
+    root = Path(core_data_root or os.environ.get("CORE_DATA_ROOT") or Path.home() / "core-data")
+    path = root / "trade_dates.json"
+    try:
+        if path.exists():
+            values = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            data = json.loads((root / "trade_calendar/calendar.json").read_text(encoding="utf-8"))
+            values = [row["d"] for row in data["days"] if row.get("t") == 1]
+        return {date.fromisoformat(value).isoformat() for value in values}
+    except (OSError, ValueError, TypeError, KeyError):
+        return set()
+
+
+def is_trading_day(day_iso: str, trade_dates: set[str] | None = None) -> bool:
+    if trade_dates and min(trade_dates) <= day_iso <= max(trade_dates):
+        return day_iso in trade_dates
+    return date.fromisoformat(day_iso).weekday() < 5
+
+
+def is_active_connect_window(now_dt: datetime, trade_dates: set[str] | None = None, *, force_awake: bool = False) -> bool:
+    if force_awake:
+        return True
+    local = now_dt.replace(tzinfo=SHANGHAI) if now_dt.tzinfo is None else now_dt.astimezone(SHANGHAI)
+    return is_trading_day(local.date().isoformat(), trade_dates) and 90400 <= shanghai_hms(local) <= 151000
 
 
 def in_cobra_io_quiet_window(now_dt: datetime) -> bool:
@@ -1052,6 +1079,10 @@ class KaipanlaTickdFeeder:
         self.status_path = self.runtime_dir / "status.json"
 
         now_dt = datetime.now(SHANGHAI)
+        self._trade_dates = load_trade_dates()
+        self.sleeping = not is_active_connect_window(now_dt, self._trade_dates, force_awake=args.no_offhours_sleep)
+        self._calendar_day = now_dt.date()
+        self._had_2120_today = False
         self.today_iso = now_dt.strftime("%Y-%m-%d")
         self.today_yyyymmdd = now_dt.strftime("%Y%m%d")
         self.harness = kpl_auth.create_auth_harness(verbose=False)
@@ -1182,6 +1213,7 @@ class KaipanlaTickdFeeder:
         cur_day = now_dt.strftime("%Y%m%d")
         if cur_day == self.today_yyyymmdd:
             return
+        self._had_2120_today = False
         self.today_yyyymmdd = cur_day
         self.today_iso = now_dt.strftime("%Y-%m-%d")
         self.live_today_packets = 0
@@ -1281,6 +1313,8 @@ class KaipanlaTickdFeeder:
         c.last_rx_mono = now_m
         c.next_hb_mono = now_m + 6.0
         self.sel.register(s, selectors.EVENT_READ, ("conn", c))
+        if c.role == "2120":
+            self._had_2120_today = True
 
     def connect_all_initial(self) -> None:
         with ThreadPoolExecutor(max_workers=min(15, len(self.conns))) as pool:
@@ -1975,7 +2009,7 @@ class KaipanlaTickdFeeder:
         zt_sealed = sum(1 for s in self.market.values() if s.zt_seal_yuan > 0)
         auc_sealed = sum(1 for s in self.market.values() if s.auc_seal_yuan > 0)
         return {
-            "status": "stopped" if self._stop else "running",
+            "status": "stopped" if self._stop else "sleeping" if self.sleeping else "running",
             "stop_reason": self.stop_reason,
             "pid": os.getpid(),
             "today": self.today_yyyymmdd,
@@ -2054,13 +2088,33 @@ class KaipanlaTickdFeeder:
 
     def _flush_disk_artifacts(self, *, force: bool = False) -> None:
         now_dt = datetime.now(SHANGHAI)
-        if not force and in_cobra_io_quiet_window(now_dt):
+        if not force and not self.sleeping and in_cobra_io_quiet_window(now_dt):
             return
-        self._publish_zt_live(now_dt)
+        if not self.sleeping:
+            self._publish_zt_live(now_dt)
         st = self.build_status()
         tmp_st = self.status_path.with_suffix(".tmp")
         tmp_st.write_text(json.dumps(st, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         tmp_st.replace(self.status_path)
+
+    def _enter_sleep(self, now_dt: datetime | None = None) -> None:
+        now_dt = now_dt or datetime.now(SHANGHAI)
+        if self._had_2120_today:
+            self._publish_zt_live(now_dt)
+        for c in self.conns:
+            self._drop_conn(c, "off_hours_sleep")
+        self.pk_code_to_conn.clear()
+        self.sleeping = True
+        gc.collect()
+        self._flush_disk_artifacts(force=True)
+
+    def _wake_from_sleep(self, now_dt: datetime) -> None:
+        self._trade_dates = load_trade_dates()
+        self._refresh_day_rollover_if_needed(now_dt)
+        self.sleeping = False
+        self.connect_all_initial()
+        self._flush_disk_artifacts(force=True)
+
     def run(self) -> int:
         try:
             os.nice(15)
@@ -2077,7 +2131,10 @@ class KaipanlaTickdFeeder:
 
         self._setup_query_socket()
         t0 = time.perf_counter()
-        self.connect_all_initial()
+        if self.sleeping:
+            self._flush_disk_artifacts(force=True)
+        else:
+            self.connect_all_initial()
         print(
             f"[{datetime.now(SHANGHAI).strftime('%H:%M:%S')}] kpl_feeder started (pid={os.getpid()}, "
             f"conns={len(self.conns)}, boot={time.perf_counter()-t0:.2f}s, rss={get_self_rss_mb():.1f}MB)",
@@ -2097,6 +2154,15 @@ class KaipanlaTickdFeeder:
                     self._stop = True
                     break
 
+                now_dt = datetime.now(SHANGHAI)
+                if now_dt.date() != self._calendar_day:
+                    self._trade_dates = load_trade_dates()
+                    self._calendar_day = now_dt.date()
+                active = is_active_connect_window(now_dt, self._trade_dates, force_awake=self.args.no_offhours_sleep)
+                if self.sleeping and active:
+                    self._wake_from_sleep(now_dt)
+                elif not self.sleeping and not active:
+                    self._enter_sleep(now_dt)
                 for c in self.conns:
                     if c.sock is not None:
                         try:
@@ -2105,7 +2171,7 @@ class KaipanlaTickdFeeder:
                         except OSError:
                             pass
 
-                events = self.sel.select(timeout=0.25)
+                events = self.sel.select(timeout=1.0 if self.sleeping else 0.25)
                 for key, _ in events:
                     tag, obj = key.data
                     if tag == "conn":
@@ -2120,9 +2186,10 @@ class KaipanlaTickdFeeder:
                 now_m = time.monotonic()
                 now_dt = datetime.now(SHANGHAI)
                 hm_s = shanghai_hms(now_dt)
-                self.tickd_sink.flush_pending()
+                if not self.sleeping:
+                    self.tickd_sink.flush_pending()
 
-                if now_m >= next_emit:
+                if not self.sleeping and now_m >= next_emit:
                     next_emit = now_m + self.args.emit_interval
                     self._refresh_day_rollover_if_needed(now_dt)
                     self._emit_tickd_batch(now_dt, now_m)
@@ -2142,6 +2209,11 @@ class KaipanlaTickdFeeder:
                         self._stop = True
                         break
 
+                    if self.sleeping:
+                        if now_m >= next_disk:
+                            next_disk = now_m + self.args.flush_interval
+                            self._flush_disk_artifacts(force=False)
+                        continue
                     reconn_budget = 3
                     for c in self.conns:
                         if c.sock is not None:
@@ -2232,6 +2304,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--pk-sockets", type=int, default=12, help="Number of command 2005 5-level orderbook sockets")
     p.add_argument("--pk-per-socket", type=int, default=12, help="Max stocks multiplexed per command 2005 socket (<=12 avoids server EOF)")
     p.add_argument("--factor-snapshot-dir", default=str(Path(os.environ.get("CORE_DATA_ROOT") or Path.home() / "core-data") / "kpl_factors"), help=argparse.SUPPRESS)
+    p.add_argument("--no-offhours-sleep", action="store_true", default=False)
     p.add_argument("--duration", type=float, default=0.0, help="Run seconds (0 = until stopped)")
     p.add_argument("--flush-interval", type=float, default=15.0, help="Seconds between status flushes")
     p.add_argument("--write-snapshot", action="store_true", default=False, help=argparse.SUPPRESS)
