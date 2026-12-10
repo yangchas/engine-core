@@ -155,3 +155,23 @@ def test_detect_profile_prefers_config(tmp_path):
     config.write_text('{')
     with pytest.raises(ValueError):
         feed_health.detect_active_tickd_profile(link, config_path=config)
+
+@pytest.mark.parametrize('now', [NOW.replace(hour=20, minute=55), NOW.replace(hour=8, minute=35), NOW.replace(day=12)])
+def test_sleeping_outside_window(probe, now):
+    result = probe[0](now=now, feeder={'status': 'sleeping', 'live_conns': '0/35'})
+    assert result['status'] == 'ok'
+
+@pytest.mark.parametrize('hour', [9, 12])
+def test_sleeping_inside_window(probe, hour):
+    result = probe[0](now=NOW.replace(hour=hour, minute=10), feeder={'status': 'sleeping', 'live_conns': '0/35'})
+    assert result['status'] == 'degraded'
+    assert {'feeder_not_running', 'kpl_conns_low'} <= set(result['reasons'])
+
+@pytest.mark.parametrize(('field', 'value', 'reason'), [
+    ('unicorn_heap_delta_bytes', 1, 'unicorn_heap_leak'),
+    ('rss_mb', 156, 'feeder_rss_high'),
+    ('updated_at', (NOW.replace(hour=20) - timedelta(seconds=61)).isoformat(), 'feeder_status_stale'),
+])
+def test_sleeping_still_checks_health(probe, field, value, reason):
+    result = probe[0](now=NOW.replace(hour=20), feeder={'status': 'sleeping', 'live_conns': '0/35', field: value})
+    assert result['status'] == 'degraded' and reason in result['reasons']

@@ -20,6 +20,7 @@ spec.loader.exec_module(k)
 
 def feeder():
     f = k.KaipanlaTickdFeeder.__new__(k.KaipanlaTickdFeeder)
+    f.sleeping = False
     f.today_yyyymmdd = '20261210'
     f.stale_day_drops = f.live_today_packets = f.pc_recalibrations = 0
     f.urgent_pk_codes = set()
@@ -401,3 +402,56 @@ def test_flush_only_status(tmp_path):
     f._flush_disk_artifacts(force=True)
     assert [p.name for p in tmp_path.iterdir()] == ['status.json']
     assert json.loads(f.status_path.read_text()) == {'status': 'running'}
+
+@pytest.mark.parametrize(('stamp', 'expected'), [
+    ('2026-12-10T09:03:59', False), ('2026-12-10T09:04:00', True),
+    ('2026-12-10T12:00:00', True), ('2026-12-10T15:10:00', True),
+    ('2026-12-10T15:10:01', False), ('2026-12-12T10:00:00', False),
+])
+def test_connect_window(stamp, expected):
+    assert k.is_active_connect_window(datetime.fromisoformat(stamp), set()) is expected
+    assert k.is_active_connect_window(datetime.fromisoformat(stamp), set(), force_awake=True)
+
+
+def test_sleep_closes_connections_and_preserves_last_publish(tmp_path, monkeypatch):
+    monkeypatch.setattr(k, 'kpl_auth', SimpleNamespace(create_auth_harness=lambda **kw: SimpleNamespace(alloc_cursor=0, _arena_mark=0)))
+    monkeypatch.setattr(k, 'kgc', SimpleNamespace(load_mtls_context=lambda: (None, None)))
+    monkeypatch.setattr(k.KaipanlaTickdFeeder, '_seed_universe_and_checkpoint', lambda self: None)
+    args = k.build_arg_parser().parse_args(['--runtime-dir', str(tmp_path), '--tickd-sock', ''])
+    f = k.KaipanlaTickdFeeder(args)
+    class Sock:
+        closed = False
+        def close(self): self.closed = True
+    sockets = [Sock() for _ in f.conns]
+    for c, sock in zip(f.conns, sockets): c.sock = sock
+    class Redis:
+        def __init__(self): self.writes = []
+        def set(self, key, value, ex): self.writes.append((key, value))
+    redis = Redis(); f._redis_client = redis; f.sleeping = False; f._had_2120_today = True
+    now = datetime(2026, 12, 10, 15, 10, 1, tzinfo=k.SHANGHAI)
+    f._enter_sleep(now)
+    assert all(sock.closed for sock in sockets)
+    assert all(c.sock is None for c in f.conns)
+    assert len(redis.writes) == 1
+    before = redis.writes[:]
+    f._flush_disk_artifacts(force=True)
+    assert redis.writes == before
+    status = json.loads(f.status_path.read_text())
+    assert status['status'] == 'sleeping' and status['live_conns'] == '0/35'
+    calls = []
+    monkeypatch.setattr(f, 'connect_all_initial', lambda: calls.append('connected'))
+    f._wake_from_sleep(now)
+    assert calls == ['connected'] and not f.sleeping
+    assert json.loads(f.status_path.read_text())['status'] == 'running'
+    f.sel.close()
+
+
+def test_calendar_loading_and_fallback(tmp_path):
+    (tmp_path / 'trade_dates.json').write_text(json.dumps(['2026-12-10', '2026-12-14']))
+    dates = k.load_trade_dates(tmp_path)
+    assert not k.is_trading_day('2026-12-11', dates)
+    assert k.is_trading_day('2027-01-04', dates)
+    (tmp_path / 'trade_dates.json').unlink()
+    (tmp_path / 'trade_calendar').mkdir()
+    (tmp_path / 'trade_calendar/calendar.json').write_text(json.dumps({'days': [{'d': '2026-12-10', 't': 1}, {'d': '2026-12-11', 't': 0}]}))
+    assert k.load_trade_dates(tmp_path) == {'2026-12-10'}

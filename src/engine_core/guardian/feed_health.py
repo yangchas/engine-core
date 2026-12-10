@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, time
+from datetime import date, datetime, time
 import json
 import math
 import logging
@@ -43,6 +43,21 @@ def _timestamp(value: Any) -> datetime | None:
     return None
 
 
+def _is_trading_day(day_iso: str) -> bool:
+    root = Path(os.environ.get('CORE_DATA_ROOT') or Path.home() / 'core-data')
+    try:
+        path = root / 'trade_dates.json'
+        if path.exists():
+            values = json.loads(path.read_text(encoding='utf-8'))
+        else:
+            calendar = json.loads((root / 'trade_calendar/calendar.json').read_text(encoding='utf-8'))
+            values = [row['d'] for row in calendar['days'] if row.get('t') == 1]
+        dates = {date.fromisoformat(value).isoformat() for value in values}
+    except (OSError, ValueError, TypeError, KeyError):
+        dates = set()
+    return day_iso in dates if dates and min(dates) <= day_iso <= max(dates) else date.fromisoformat(day_iso).weekday() < 5
+
+
 def probe_market_feed(trade_date: str, *, now: datetime | None = None, redis_client: Any = None,
                       registry_path: str | Path | None = None, feeder_status_path: str | Path | None = None,
                       max_lag_seconds: float = 30.0, min_active_symbols: int = 5000,
@@ -52,6 +67,7 @@ def probe_market_feed(trade_date: str, *, now: datetime | None = None, redis_cli
     clock = now or datetime.now(_TZ)
     clock = clock.replace(tzinfo=_TZ) if clock.tzinfo is None else clock.astimezone(_TZ)
     hms = clock.time().replace(tzinfo=None)
+    in_connect_window = clock.strftime('%Y%m%d') == ymd and _is_trading_day(clock.date().isoformat()) and time(9, 4) <= hms.replace(microsecond=0) <= time(15, 10)
     live = clock.strftime('%Y%m%d') == ymd and (time(9, 16) <= hms <= time(11, 30) or time(13, 1) <= hms <= time(15))
     result: dict[str, Any] = {'status': 'ok', 'trade_date': ymd, 'active_source': None,
         'orderbook_coverage': None, 'in_live_window': live, 'q2_active_count': None,
@@ -95,8 +111,9 @@ def probe_market_feed(trade_date: str, *, now: datetime | None = None, redis_cli
                 result['feeder'] = {'status': data.get('status'), 'live_conns': int(conns) if conns is not None else None,
                     'expected_conns': int(expected_conns) if expected_conns is not None else None,
                     'rss_mb': rss, 'unicorn_heap_delta_bytes': heap, 'updated_at': updated_raw, 'status_age_seconds': age}
-                if data.get('status') != 'running': reasons.append('feeder_not_running')
-                if conns is None or conns < min_kpl_conns or (expected_conns is not None and expected_conns > 0 and conns < expected_conns): reasons.append('kpl_conns_low')
+                legitimate_sleep = not in_connect_window and data.get('status') == 'sleeping'
+                if data.get('status') != 'running' and not legitimate_sleep: reasons.append('feeder_not_running')
+                if not legitimate_sleep and (conns is None or conns < min_kpl_conns or (expected_conns is not None and expected_conns > 0 and conns < expected_conns)): reasons.append('kpl_conns_low')
                 if heap is None or heap > 0: reasons.append('unicorn_heap_leak')
                 if rss is None or rss > max_kpl_rss_mb: reasons.append('feeder_rss_high')
                 if age is None or age > max_feeder_status_age_seconds: reasons.append('feeder_status_stale')
