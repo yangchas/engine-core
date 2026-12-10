@@ -84,15 +84,18 @@ def probe_market_feed(trade_date: str, *, now: datetime | None = None, redis_cli
                 data = json.loads(path.read_text(encoding='utf-8'))
                 if not isinstance(data, dict):
                     raise ValueError('invalid status')
-                conns = _number(str(data.get('live_conns', '')).split('/')[0])
+                conn_parts = str(data.get('live_conns', '')).split('/')
+                conns = _number(conn_parts[0])
+                expected_conns = _number(conn_parts[1]) if len(conn_parts) == 2 else None
                 rss = _number(data.get('rss_mb'))
                 heap = _number(data.get('unicorn_heap_delta_bytes'))
                 updated = _timestamp(data.get('updated_at')) if data.get('updated_at') is not None else datetime.fromtimestamp(path.stat().st_mtime, _TZ)
                 age = (clock - updated).total_seconds() if updated is not None else None
                 result['feeder'] = {'status': data.get('status'), 'live_conns': int(conns) if conns is not None else None,
+                    'expected_conns': int(expected_conns) if expected_conns is not None else None,
                     'rss_mb': rss, 'unicorn_heap_delta_bytes': heap, 'updated_at': data.get('updated_at'), 'status_age_seconds': age}
                 if data.get('status') != 'running': reasons.append('feeder_not_running')
-                if conns is None or conns < min_kpl_conns: reasons.append('kpl_conns_low')
+                if conns is None or conns < min_kpl_conns or (expected_conns is not None and expected_conns > 0 and conns < expected_conns): reasons.append('kpl_conns_low')
                 if heap is None or heap > 0: reasons.append('unicorn_heap_leak')
                 if rss is None or rss > max_kpl_rss_mb: reasons.append('feeder_rss_high')
                 if age is None or age > max_feeder_status_age_seconds: reasons.append('feeder_status_stale')

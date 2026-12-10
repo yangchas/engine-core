@@ -1,4 +1,6 @@
 import gzip
+import json
+from datetime import datetime, timedelta
 import ast
 import importlib.util
 import struct
@@ -227,7 +229,9 @@ def test_schema_roundtrip_all_fields():
     from proto import schema_pb2
     s = k.StockSlot('002685')
     s.pc = 10; s.px = 11; s.open_px = 9; s.high_px = 12; s.low_px = 8
-    s.amt_yuan = 5000; s.vol_lots = 100; s.main_net = 1000
+    s.amt_yuan = 5000; s.vol_lots = 100; s.main_net = -1234567
+    s.main_buy = 2000000; s.main_sell = 3234567; s.turn_real = 12.34; s.real_mcap = 8800000000
+    s.auc_vr = 3.45; s.speed_pct = -1.85; s.vol_ratio = 2.50; s.zt_board = 3
     s.last_emitted_amt = 1000; s.last_emitted_vol = 10; s.last_emitted_mnet = 100
     s.pk_active = True; s.pk_ap = (11., 12., 13., 14., 15.); s.pk_bp = (9., 8., 7., 6., 5.)
     s.pk_av = (1, 2, 3, 4, 5); s.pk_bv = (6, 7, 8, 9, 10)
@@ -240,11 +244,11 @@ def test_schema_roundtrip_all_fields():
     batch = schema_pb2.DataBatch.FromString(gzip.decompress(request.compressed_data))
     expected = {'tss': 123456, 'lp': 11, 'o': 9, 'h': 12, 'l': 8, 'lc': 10, 'a': 5000, 'v': 100, 'p': 0,
                 'symbol': '002685', 'exchange': s.exchange, 'market': s.market, 'inst_vol': 90, 'inst_amt': 4000,
-                'large_net': 900, 'limit_up': 12, 'limit_down': 8, 'limit_band_bp': 0, 'no_price_limit': True, 'is_st': True}
+                'large_net': -1234667, 'limit_up': 12, 'limit_down': 8, 'limit_band_bp': 0, 'no_price_limit': True, 'is_st': True}
     for i in range(5):
         for prefix, values in [('ap', s.pk_ap), ('bp', s.pk_bp), ('av', s.pk_av), ('bv', s.pk_bv)]:
             expected[f'{prefix}{i + 1}'] = values[i]
-    expected.update(dict.fromkeys(('main_buy', 'main_sell', 'main_net', 'turn_real_bp', 'real_mcap_yuan', 'auc_vr_bp', 'speed_bp', 'vol_ratio_bp', 'zt_board', 'kpl_ext_flags'), 0))
+    expected.update(main_buy=2000000, main_sell=3234567, main_net=-1234567, turn_real_bp=1234, real_mcap_yuan=8800000000, auc_vr_bp=345, speed_bp=-185, vol_ratio_bp=250, zt_board=3, kpl_ext_flags=63)
     assert len(expected) == 50
     assert {field.name: getattr(batch.records[0], field.name) for field in batch.records[0].DESCRIPTOR.fields} == expected
     assert batch.batch_id == 'kpl-7' and batch.sent_at == 123456
@@ -260,3 +264,28 @@ def test_guardian_reload_wiring():
     assert not (SERVICE / 'deploy/kpl-feeder-reload.timer').exists()
     assert not (SERVICE / 'deploy/kpl-feeder-reload.service').exists()
     assert 'kpl-feeder-reload' not in (SERVICE / 'tickd-switch.sh').read_text()
+
+
+def test_factor_snapshots_restart_and_windows(tmp_path, monkeypatch):
+    evicted = []
+    monkeypatch.setattr(k, '_fadvise_dontneed_path', evicted.append)
+    live = k.StockSlot('002685'); live.px = 11; live.main_net = -1234567
+    suspended = k.StockSlot('600000'); suspended.seeded_only = True
+    market = {s.code: s for s in (live, suspended)}
+    now = datetime(2026, 12, 10, 9, 20, tzinfo=k.SHANGHAI)
+    archive = k.KplFactorSnapshotArchiver(tmp_path)
+    archive.capture(now - timedelta(seconds=1), market)
+    archive.capture(now, market)
+    archive.capture(now + timedelta(seconds=90), market)
+    restarted = k.KplFactorSnapshotArchiver(tmp_path)
+    restarted.capture(now + timedelta(seconds=30), market)
+    restarted.capture(now.replace(minute=24), market)
+    path = tmp_path / '2026-12-10.jsonl.gz'
+    with gzip.open(path, 'rt', encoding='utf-8') as stream:
+        records = [json.loads(line) for line in stream]
+    assert [r['slice'] for r in records] == ['09:20:00', '09:24:00']
+    assert records[0]['columns'] == list(k.KplFactorSnapshotArchiver.COLUMNS)
+    assert records[0]['rows'] == [['002685', 11, 0, 0, 0, -1234567, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, '', '']]
+    assert evicted == [path, path]
+    assert k.build_arg_parser().parse_args([]).pk_sockets == 12
+    assert k.build_arg_parser().parse_args(['--factor-snapshot-dir', '']).factor_snapshot_dir == ''

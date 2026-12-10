@@ -106,3 +106,11 @@ def test_wrapper_is_thin():
     script = (Path(__file__).resolve().parents[1] / 'services/kpl_feeder/tickd-switch.sh').read_text()
     assert len(script.splitlines()) <= 15
     assert '-m engine_core.market_feed_switch' in script and '<<' not in script
+
+
+def test_native_factor_capabilities():
+    kpl = switch.SOURCE_SPECS['kpl']['capabilities']
+    assert kpl['orderbook_coverage'] == 'focus_144_plus_zt_b1a_else_zero'
+    assert kpl['auction_rest_coverage'] == 'focus_144_only_else_zero'
+    assert kpl['kpl_native_factors'] is True
+    assert switch.SOURCE_SPECS['rabbitmq']['capabilities']['kpl_native_factors'] is False

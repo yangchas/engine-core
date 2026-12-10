@@ -55,6 +55,12 @@ except ImportError:
 
 SHANGHAI = timezone(timedelta(hours=8))
 WANTED_QUOTA_MAX = 56
+KPL_FLAG_L2_FLOW = 1 << 0
+KPL_FLAG_CHIP_MCAP = 1 << 1
+KPL_FLAG_MOMENTUM = 1 << 2
+KPL_FLAG_AUC_VR = 1 << 3
+KPL_FLAG_ZT_BOARD = 1 << 4
+KPL_FLAG_EXACT_5LEVEL = 1 << 5
 
 _PACK_CORE6 = struct.Struct("<BfBfBfBfBfBf").pack
 _PACK_F = struct.Struct("<f").pack
@@ -609,6 +615,19 @@ _AV_TAGS = (b"\xa0\x01", b"\xa8\x01", b"\xb0\x01", b"\xb8\x01", b"\xc0\x01")
 _BV_TAGS = (b"\xc8\x01", b"\xd0\x01", b"\xd8\x01", b"\xe0\x01", b"\xe8\x01")
 
 
+def kpl_ext_flags(slot: StockSlot) -> int:
+    if slot.seeded_only:
+        return 0
+    flags = KPL_FLAG_L2_FLOW | KPL_FLAG_CHIP_MCAP | KPL_FLAG_MOMENTUM
+    if slot.auc_vr > 0:
+        flags |= KPL_FLAG_AUC_VR
+    if slot.zt_board > 0:
+        flags |= KPL_FLAG_ZT_BOARD
+    if slot.pk_active:
+        flags |= KPL_FLAG_EXACT_5LEVEL
+    return flags
+
+
 def encode_tickd_record(
     slot: StockSlot,
     ts_varint: bytes,
@@ -778,6 +797,13 @@ def encode_tickd_record(
     slot.last_emitted_vol = vol
     slot.last_emitted_mnet = slot.main_net
 
+    factors = (int(slot.main_buy), int(slot.main_sell), int(slot.main_net),
+               int(round(slot.turn_real * 100)), int(slot.real_mcap),
+               int(round(slot.auc_vr * 100)), int(round(slot.speed_pct * 100)),
+               int(round(slot.vol_ratio * 100)), int(slot.zt_board), kpl_ext_flags(slot))
+    for field, value in enumerate(factors, 41):
+        if value:
+            parts.extend((_uvarint(field << 3), _uvarint(value)))
     parts.append(slot.proto_static_tail)
     return b"".join(parts)
 
@@ -995,6 +1021,50 @@ class StreamingGzipWAL:
                 pass
 
 
+class KplFactorSnapshotArchiver:
+    SLICES = (("09:20:00", 92000), ("09:24:00", 92400), ("09:25:05", 92505),
+              ("09:30:30", 93030), ("09:32:00", 93200), ("09:35:00", 93500),
+              ("09:40:00", 94000), ("09:45:00", 94500), ("15:00:05", 150005))
+    COLUMNS = ("code", "px", "amt", "mbuy", "msell", "mnet", "tr_bp", "rmc", "avr_bp",
+               "kspd_bp", "vr_bp", "ztb", "kflg", "auc_amt", "auc_seal", "zt_seal", "plate", "lt_tag")
+
+    def __init__(self, directory: str | Path) -> None:
+        self.directory = Path(directory) if directory else None
+        self.day = ""
+        self.written: set[str] = set()
+
+    def capture(self, now: datetime, market: dict[str, StockSlot]) -> None:
+        now = now.replace(tzinfo=SHANGHAI) if now.tzinfo is None else now.astimezone(SHANGHAI)
+        day = now.date().isoformat()
+        if day != self.day:
+            self.day, self.written = day, set()
+            if self.directory:
+                path = self.directory / f"{day}.jsonl.gz"
+                if path.exists():
+                    with gzip.open(path, "rt", encoding="utf-8") as stream:
+                        for line in stream:
+                            self.written.add(json.loads(line)["slice"])
+        if not self.directory:
+            return
+        for label, _ in self.SLICES:
+            target = datetime.fromisoformat(f"{day}T{label}").replace(tzinfo=SHANGHAI)
+            if label in self.written or not 0 <= (now - target).total_seconds() <= 90:
+                continue
+            rows = [[s.code, s.px, s.amt_yuan, s.main_buy, s.main_sell, s.main_net,
+                     int(round(s.turn_real * 100)), s.real_mcap, int(round(s.auc_vr * 100)),
+                     int(round(s.speed_pct * 100)), int(round(s.vol_ratio * 100)), s.zt_board,
+                     kpl_ext_flags(s), s.auc_amt, s.auc_seal_yuan, s.zt_seal_yuan, s.plate, s.lt_tag]
+                    for s in market.values() if not s.seeded_only]
+            record = {"schema_version": 1, "trade_date": day, "slice": label,
+                      "captured_at": now.isoformat(timespec="seconds"), "columns": self.COLUMNS, "rows": rows}
+            self.directory.mkdir(parents=True, exist_ok=True)
+            path = self.directory / f"{day}.jsonl.gz"
+            with gzip.open(path, "at", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+            self.written.add(label)
+            _fadvise_dontneed_path(path)
+
+
 class KaipanlaTickdFeeder:
     def __init__(self, args: argparse.Namespace) -> None:
         if kpl_auth is None or kgc is None:
@@ -1041,6 +1111,7 @@ class KaipanlaTickdFeeder:
             self.conns.append(c)
             self.pk_conns.append(c)
 
+        self.factor_archiver = KplFactorSnapshotArchiver(args.factor_snapshot_dir)
         self.market: dict[str, StockSlot] = {}
         self.slot_map_3004: dict[int, dict[int, str]] = {i: {} for i in range(args.shards)}
         self.slot_map_2103: dict[int, str] = {}
@@ -1210,6 +1281,9 @@ class KaipanlaTickdFeeder:
             slot.zt_seal_yuan = 0
             slot.zt_board = 0
             slot.pk_active = False
+            slot.seeded_only = True
+            slot.turn_real = slot.speed_pct = slot.auc_vr = slot.vol_ratio = 0.0
+            slot.real_mcap = 0
             slot.refresh_limit_rules()
 
     def _open_one_tls(self) -> tuple[ssl.SSLSocket, int, str]:
@@ -1279,7 +1353,7 @@ class KaipanlaTickdFeeder:
         self.sel.register(s, selectors.EVENT_READ, ("conn", c))
 
     def connect_all_initial(self) -> None:
-        with ThreadPoolExecutor(max_workers=min(12, len(self.conns))) as pool:
+        with ThreadPoolExecutor(max_workers=min(15, len(self.conns))) as pool:
             futs = [(c, pool.submit(self._open_one_tls)) for c in self.conns]
             for c, fut in futs:
                 try:
@@ -1688,6 +1762,7 @@ class KaipanlaTickdFeeder:
                 if len(self.market) >= 4000:
                     slot.no_price_limit = True
                 self.market[code] = slot
+            slot.seeded_only = False
             seal_raw = str(item.get("limit_bid_amount_raw") or "").strip()
             auc_amt_raw = str(item.get("auction_turnover_raw") or "").strip()
             try:
@@ -1741,6 +1816,7 @@ class KaipanlaTickdFeeder:
                 if len(self.market) >= 4000:
                     slot.no_price_limit = True
                 self.market[code] = slot
+            slot.seeded_only = False
             slot.zt_board = pid
             slot.zt_seal_yuan = max(0, int(item.get("zt_turnover") or 0))
             px = float(item.get("price") or 0.0)
@@ -1929,6 +2005,7 @@ class KaipanlaTickdFeeder:
             "host_mem_available_mb": round(avail, 1),
             "unicorn_heap_delta_bytes": self.harness.alloc_cursor - self.harness._arena_mark,
             "live_conns": f"{live_conns}/{len(self.conns)}",
+            "factor_slices_written": sorted(self.factor_archiver.written),
             "universe_total_sh_sz": len(self.market),
             "live_updated_stocks": live_stocks,
             "server_total_3004": self.server_total_3004,
@@ -2132,6 +2209,7 @@ class KaipanlaTickdFeeder:
                                 print(f"[RECONN_ERR] {c.name}: {exc}", flush=True)
 
                     self._rebalance_pk_focus_pool(now_m, hm_s)
+                    self.factor_archiver.capture(now_dt, self.market)
 
                 if now_m >= next_disk:
                     next_disk = now_m + self.args.flush_interval
@@ -2190,8 +2268,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--stride", type=int, default=465, help="3004 shard start step (35-row overlap across 500-row shards)")
     p.add_argument("--quota-type", type=int, default=25, help="3004 sort metric (25=total market cap quasi-static)")
     p.add_argument("--sort-type", type=int, default=1, help="3004 sort direction (1=desc)")
-    p.add_argument("--pk-sockets", type=int, default=6, help="Number of command 2005 5-level orderbook sockets")
+    p.add_argument("--pk-sockets", type=int, default=12, help="Number of command 2005 5-level orderbook sockets")
     p.add_argument("--pk-per-socket", type=int, default=12, help="Max stocks multiplexed per command 2005 socket (<=12 avoids server EOF)")
+    p.add_argument("--factor-snapshot-dir", default=str(Path(os.environ.get("CORE_DATA_ROOT") or Path.home() / "core-data") / "kpl_factors"), help="PIT factor archive directory (empty disables)")
     p.add_argument("--duration", type=float, default=0.0, help="Run seconds (0 = until stopped)")
     p.add_argument("--flush-interval", type=float, default=15.0, help="Seconds between disk checkpoint/status flushes")
     p.add_argument("--write-snapshot", action="store_true", default=False, help="Also write current_market.json.gz on disk flush")
