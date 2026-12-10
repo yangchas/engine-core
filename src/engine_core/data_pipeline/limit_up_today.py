@@ -67,6 +67,86 @@ def _source_time(raw_ms: Any) -> tuple[int, str] | None:
     return millis, stamp
 
 
+def build_kpl_live_pool(trade_date: str, as_of: str | datetime, snapshot: Mapping[str, Any], *,
+                        max_age_seconds: float = 30.0) -> dict[str, Any]:
+    """Build a point-in-time pool from an already-read KPL snapshot."""
+    try:
+        day = date.fromisoformat(trade_date).isoformat()
+        cutoff = _local_datetime(as_of)
+        if not isinstance(snapshot, Mapping):
+            raise ValueError('snapshot')
+        raw_day = str(snapshot.get('trade_date') or snapshot.get('today') or '')
+        source_day = datetime.strptime(raw_day, '%Y%m%d').date().isoformat() if len(raw_day) == 8 else date.fromisoformat(raw_day).isoformat()
+        updated = _local_datetime(snapshot['updated_at'])
+        ok = int(snapshot.get('conns_2120_ok') or 0)
+        total = int(snapshot.get('conns_2120_total') or 5)
+        if source_day != day or updated.date().isoformat() != day or cutoff.date().isoformat() != day:
+            raise ValueError('date')
+        if ok < 5 or ok < total:
+            raise ValueError('connections')
+        age = (cutoff - updated).total_seconds()
+        if age < 0:
+            raise ValueError('future')
+        terminal = cutoff.strftime('%H:%M:%S') >= '15:00:00' and updated.strftime('%H:%M:%S') >= '15:00:00'
+        if not terminal and age > max_age_seconds:
+            raise ValueError('stale')
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError('kpl_zt_invalid_' + str(exc)) from None
+    rows = []
+    seen = set()
+    for item in snapshot.get('sealed_rows') or []:
+        if not isinstance(item, Mapping):
+            continue
+        raw_symbol = str(item.get('symbol') or '').split('.', 1)[0]
+        if len(raw_symbol) != 6 or not raw_symbol.isdigit() or not raw_symbol.startswith(
+                ('000', '001', '002', '003', '300', '301', '600', '601', '603', '605', '688', '689')):
+            continue
+        symbol = normalize_symbol(raw_symbol)
+        name = str(item['name']) if item.get('name') not in (None, '') else None
+        if symbol in seen or (name and _is_st_name(name)):
+            continue
+        seen.add(symbol)
+        def number(key):
+            value = _decimal(item.get(key))
+            return float(value) if value is not None else None
+        def integer(key):
+            value = _decimal(item.get(key))
+            return int(value) if value is not None and value == value.to_integral_value() else None
+        seal, maximum = number('zt_seal_yuan'), number('zt_max_seal_yuan')
+        price = number('limit_up')
+        previous = _decimal(item.get('pre_close'))
+        if (price is None or price <= 0) and previous is not None and previous > 0:
+            price = float((previous * (Decimal(1) + Decimal(board_limit_percent(symbol)) / 100)).quantize(CENT, rounding=ROUND_HALF_UP))
+        if price is None or price <= 0:
+            price = number('price')
+        try:
+            timestamp = number('zt_time')
+            first = datetime.fromtimestamp(timestamp, SHANGHAI).strftime('%H:%M:%S') if timestamp and timestamp > 0 else None
+        except (ValueError, OSError, OverflowError):
+            first = None
+        row = {'symbol': symbol, 'date': day, 'as_of': cutoff.isoformat(timespec='seconds'),
+               'pct': number('pct_chg'), 'limit_up': True, 'limit_price': price, 'seal_amount': seal,
+               'ask1_amount': 0.0, 'seal_status': 'SEALED', 'first_limit_time': first,
+               'final_limit_time': None, 'open_count': None, 'source': 'kpl_2120_live',
+               'source_ts': updated.isoformat(timespec='seconds'), 'st_status': 'NON_ST',
+               'redis_phase': '3' if updated.strftime('%H:%M:%S') >= '15:00:00' else '2',
+               'wencai_confirmed': False, 'name': name, 'lb_days': integer('lb_days'),
+               'max_seal_amount': maximum,
+               'seal_retention_ratio': round(seal / maximum, 4) if seal is not None and maximum is not None and maximum > 0 else None,
+               'zt_reason': str(item['zt_reason']) if item.get('zt_reason') not in (None, '') else None,
+               'zt_reason_plate_code': str(item['zt_reason_plate_code']) if item.get('zt_reason_plate_code') not in (None, '') else None,
+               'zt_reason_count': integer('zt_reason_count'),
+               'zt_state': str(item['zt_state']) if item.get('zt_state') not in (None, '') else None,
+               'zt_state_code': integer('state'), 'plate': str(item['plate']) if item.get('plate') not in (None, '') else None,
+               'main_net_yuan': number('main_net_yuan'), 'turnover_rate_pct': number('turnover_rate_pct')}
+        rows.append(row)
+    return {'rows': sorted(rows, key=lambda row: row['symbol']),
+            'broken_rows': snapshot.get('broken_rows') or [], 'failed_promote_rows': snapshot.get('failed_promote_rows') or [],
+            'ladder_sentiment': snapshot.get('ladder_sentiment') or {}, 'quality': {'source_count': len(snapshot.get('sealed_rows') or []), 'row_count': len(rows)},
+            'kpl_terminal': terminal, 'as_of': cutoff.isoformat(timespec='seconds'),
+            'source_updated_at': updated.isoformat(timespec='seconds')}
+
+
 def build_redis_pool(trade_date: str, as_of: str | datetime,
                      symbols: Sequence[str], hashes: Mapping[str, Mapping[str, Any]], *,
                      st_names: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -277,14 +357,14 @@ def merge_confirmations(redis_rows: Sequence[Mapping[str, Any]] | None,
             merged["as_of"] = cutoff
             if wc is not None:
                 for key in ("seal_amount", "open_count", "first_limit_time", "final_limit_time"):
-                    if wc.get(key) is not None:
+                    if wc.get(key) is not None and (q2.get('source') != 'kpl_2120_live' or key not in ('seal_amount', 'first_limit_time') or merged.get(key) is None):
                         merged[key] = wc[key]
-                merged["source"] = "redis_q2+wencai"
+                merged["source"] = "kpl_2120_live+wencai" if q2.get('source') == 'kpl_2120_live' else "redis_q2+wencai"
                 merged["wencai_confirmed"] = True
                 if merged.get("st_status") == "UNAVAILABLE":
                     merged["st_status"] = "NON_ST"
             else:
-                merged["source"] = "redis_q2"
+                merged["source"] = q2.get('source', 'redis_q2')
                 merged["wencai_confirmed"] = False
         else:
             merged = {"symbol": symbol, "date": trade_date, "as_of": cutoff,

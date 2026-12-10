@@ -2,18 +2,19 @@ from .spec import DatasetSpec, FieldSpec
 
 
 def _sources(redis_q2: str, wencai: str) -> dict[str, str]:
-    return {"redis_q2": redis_q2, "wencai": wencai,
+    return {"kpl_2120_live": "kpl_2120_live", "redis_q2": redis_q2, "wencai": wencai,
+            "kpl_2120_live+wencai": "kpl_membership; wencai_enrichment",
             "redis_q2+wencai": "redis_membership; wencai_enrichment"}
 
 
 SPEC = DatasetSpec(
-    "limit_up_pool_today", "redis_q2>wencai", "kaipan_hot_* aligned; 15:20 close confirmation",
+    "limit_up_pool_today", "kpl_2120_live>redis_q2>wencai", "kaipan_hot_* aligned; 15:20 close confirmation",
     primary_backend="redis", hot_view=True, redis_ttl_trade_days=5,
     max_redis_payload_bytes=1048576, dependencies=("symbol_universe",), point_in_time=True,
     source_dependency="legacy_readonly", fetch_budget_scope="redis_q2",
     empty_is_valid=True, key_fields=("symbol", "date", "as_of"),
     required_fields=("symbol", "date", "as_of", "pct", "limit_up", "seal_amount", "source"),
-    primary_providers=("redis_q2",), source_preference=("redis_q2", "wencai"),
+    primary_providers=("kpl_2120_live",), source_preference=("kpl_2120_live", "redis_q2", "wencai"),
     fields=(
         FieldSpec("symbol", str, False, "none", _sources("none:six_digit_code", "none:six_digit_code"),
                   semantics="VERIFIED", description="Six digit security identifier."),
@@ -45,5 +46,12 @@ SPEC = DatasetSpec(
                   semantics="VERIFIED", description="Whether the bounded WenCai close query returned the symbol."),
         FieldSpec("source", str, False, "none", _sources("redis_q2", "wencai"),
                   semantics="VERIFIED", description="Per-row provider attribution."),
+        *(FieldSpec(name, kind, True, "none", _sources("ABSENT", "ABSENT"),
+                    semantics="UNVERIFIED", description="Optional KPL live field.")
+          for name, kind in (("name", str), ("lb_days", int), ("max_seal_amount", float),
+                             ("seal_retention_ratio", float), ("zt_reason", str),
+                             ("zt_reason_plate_code", str), ("zt_reason_count", int),
+                             ("zt_state", str), ("zt_state_code", int), ("plate", str),
+                             ("main_net_yuan", float), ("turnover_rate_pct", float))),
     ),
 )

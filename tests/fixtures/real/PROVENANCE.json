@@ -2845,5 +2845,13 @@
    "ban": "1",
    "size": "2000"
   }
+ },
+ "kpl_zt_live_2026-12-10_close.json": {
+  "sha256": "2f38899b569d9e3354bd18389d425e6882ee39ceb77375bd02901959787b1410",
+  "bytes": 69659,
+  "trade_date": "2026-12-10",
+  "fetched_at": "2026-12-10T15:42:46+08:00",
+  "source": "kpl_2120_2121_live",
+  "kind": "raw_upstream_response"
  }
 }
