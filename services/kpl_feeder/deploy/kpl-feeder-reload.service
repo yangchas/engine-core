@@ -1,7 +1,0 @@
-[Unit]
-Description=Pre-market 09:05 reload of kpl-feeder to ingest fresh stock_static and daily_kline_v1
-After=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=/bin/systemctl try-restart kpl-feeder.service

@@ -75,3 +75,56 @@ def test_startup_integration(tmp_path, monkeypatch):
     result = startup._health_probes(tmp_path, trade_date='2026-12-10', auto_heal=False)
     assert result['market_feed'] == {'status': 'ok', 'path': tmp_path / 'tickd_source_registry.jsonl'}
     assert 'market_feed' not in startup._health_probes(Path('.'))
+
+
+def test_reload_paths(tmp_path):
+    import signal
+    link = tmp_path / 'source.env'
+    link.symlink_to('source.rabbitmq.env')
+    rc, result = feed_health.reload_kpl_feeder('2026-12-10', source_env_path=link)
+    assert rc == 0 and result['detail']['skipped'] == 'active_source_not_kpl'
+    link.unlink()
+    link.symlink_to('source.kpl.env')
+    status = tmp_path / 'status.json'
+    registry = tmp_path / 'registry.jsonl'
+    status.write_text(json.dumps({'pid': 123, 'status': 'running'}))
+    writes = {}
+    class RedisWrite:
+        def setex(self, key, ttl, value): writes[key] = (ttl, json.loads(value))
+    def kill(pid, sig):
+        assert (pid, sig) == (123, signal.SIGHUP)
+        status.write_text(json.dumps({'pid': 124, 'status': 'running', 'today': '20261210', 'live_conns': '24/24', 'universe_total_sh_sz': 5100, 'rss_mb': 80}))
+    rc, result = feed_health.reload_kpl_feeder('2026-12-10', source_env_path=link, feeder_status_path=status, registry_path=registry, redis_client=RedisWrite(), kill_fn=kill)
+    assert rc == 0 and result['detail']['new_pid'] == 124
+    meta = json.loads(registry.read_text())
+    assert meta['trade_date'] == '20261210' and meta['active_source'] == 'kpl_unix'
+    assert writes['core:meta:tickd_source:20261210'] == (604800, meta)
+    assert writes['core:meta:tickd_source:latest'] == (604800, meta)
+    status.write_text(json.dumps({'pid': 123}))
+    def missing(*args): raise ProcessLookupError()
+    rc, result = feed_health.reload_kpl_feeder('20261210', source_env_path=link, feeder_status_path=status, kill_fn=missing)
+    assert rc == 75 and result['error_code'] == 'KPL_FEEDER_NOT_RUNNING' and result['retryable']
+    rc, result = feed_health.reload_kpl_feeder('20261210', source_env_path=link, feeder_status_path=status, kill_fn=lambda *a: None, timeout_seconds=0)
+    assert rc == 75 and result['error_code'] == 'KPL_FEEDER_RELOAD_TIMEOUT' and result['retryable']
+
+
+def test_guardian_contract(monkeypatch, capsys):
+    import io
+    import sys
+    monkeypatch.setattr(sys, 'stdin', io.StringIO('{"trade_date":"2026-12-10"}'))
+    monkeypatch.setattr(feed_health, 'probe_market_feed', lambda date: {'status': 'ok', 'trade_date': date, 'in_live_window': True})
+    assert feed_health.main(['guardian-run', '--mode', 'health-check']) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result['contract'] == 1 and result['detail']['trade_date'] == '2026-12-10'
+    monkeypatch.setattr(sys, 'stdin', io.StringIO('{"trade_date":"2026-12-10"}'))
+    monkeypatch.setattr(feed_health, 'reload_kpl_feeder', lambda date: (0, {'contract': 1, 'date': date}))
+    assert feed_health.main(['guardian-run', '--mode', 'reload-kpl']) == 0
+    assert json.loads(capsys.readouterr().out) == {'contract': 1, 'date': '2026-12-10'}
+
+
+@pytest.mark.parametrize(('live', 'rc', 'status', 'retryable'), [(True, 75, 'failed', True), (False, 10, 'degraded', False)])
+def test_guardian_degraded(monkeypatch, capsys, live, rc, status, retryable):
+    monkeypatch.setattr(feed_health, 'probe_market_feed', lambda date: {'status': 'degraded', 'in_live_window': live})
+    assert feed_health.main(['guardian-run', '--mode', 'health-check', '--date', '2026-12-10']) == rc
+    result = json.loads(capsys.readouterr().out)
+    assert (result['status'], result['error_code'], result['retryable']) == (status, 'MARKET_FEED_DEGRADED', retryable)

@@ -2031,9 +2031,10 @@ class KaipanlaTickdFeeder:
             pass
 
         def _on_sig(signum: int, _frame: Any) -> None:
-            self.stop_reason = f"signal_{signum}"
+            self.stop_reason = "reload_sighup" if signum == signal.SIGHUP else f"signal_{signum}"
             self._stop = True
 
+        signal.signal(signal.SIGHUP, _on_sig)
         signal.signal(signal.SIGTERM, _on_sig)
         signal.signal(signal.SIGINT, _on_sig)
 

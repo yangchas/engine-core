@@ -197,7 +197,6 @@ show_status() {
     echo "tickd_binary   : $(readlink -f /home/exedev/services/tickd/current)"
     echo -n "tickd.service  : "; systemctl is-active tickd.service || true
     echo -n "kpl-feeder     : "; systemctl is-active kpl-feeder.service || true
-    echo -n "reload.timer   : "; systemctl is-active kpl-feeder-reload.timer || true
     verify_contract "$(current_source)" || true
 }
 
@@ -229,14 +228,13 @@ switch_to_kpl() {
     done
     [[ -S "$SOCK_PATH" ]] || { echo "[ERR] tickd did not bind $SOCK_PATH" >&2; exit 1; }
 
-    sudo systemctl enable kpl-feeder.service kpl-feeder-reload.timer >/dev/null
+    sudo systemctl enable kpl-feeder.service >/dev/null
     sudo systemctl restart kpl-feeder.service
-    sudo systemctl start kpl-feeder-reload.timer
     write_source_metadata "kpl" "$midday"
 
     echo "[WAIT] waiting 16s for 24-conn kpl-feeder bootstrap & first full-market batches..."
     sleep 16
-    systemctl is-active tickd.service kpl-feeder.service kpl-feeder-reload.timer
+    systemctl is-active tickd.service kpl-feeder.service
     verify_contract "kpl"
 }
 
@@ -250,8 +248,8 @@ switch_to_rabbitmq() {
         midday=1
     fi
 
-    sudo systemctl stop kpl-feeder-reload.timer kpl-feeder.service 2>/dev/null || true
-    sudo systemctl disable kpl-feeder-reload.timer kpl-feeder.service 2>/dev/null || true
+    sudo systemctl stop kpl-feeder.service 2>/dev/null || true
+    sudo systemctl disable kpl-feeder.service 2>/dev/null || true
     ln -sfn "$ENV_RMQ" "$ENV_LINK"
     sudo systemctl restart tickd.service
     write_source_metadata "rabbitmq" "$midday"
