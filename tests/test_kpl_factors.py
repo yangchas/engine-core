@@ -69,23 +69,6 @@ def test_default_client_is_closed(monkeypatch):
     assert client.closed
 
 
-def test_archiver_round_trip(tmp_path):
-    s = k.StockSlot('002685'); s.main_net = -1234567; s.turn_real = 1.23
-    s.auc_net_yuan = -22939533; s.auc_net_valid = True; s.auc_amt = 103027900; s.amt_2m = 8949526
-    archiver = k.KplFactorSnapshotArchiver(tmp_path)
-    for minute in (20, 24):
-        archiver.capture(datetime(2026, 12, 10, 9, minute, tzinfo=k.SHANGHAI), {s.code: s})
-    summaries = f.load_pit_kpl_snapshot('20261210', factors_dir=tmp_path)
-    assert [(v['slice'], v['row_count']) for v in summaries] == [('09:20:00', 1), ('09:24:00', 1)]
-    row = f.load_pit_kpl_snapshot('2026-12-10', '09:24:00', factors_dir=tmp_path)['002685']
-    assert row['mnet'] == -1234567 and row['main_net_yuan'] == -1234567 and row['turn_real_pct'] == 1.23
-    assert (row['auction_net_yuan'], row['auc_amt_yuan'], row['kpl_amt_2m_yuan']) == (-22939533, 103027900, 8949526)
-    assert row['has_auc_net'] and row['has_auc_amt'] and row['has_kpl_amt_2m']
-    assert row['auc_vr'] is None and row['has_l2_flow'] is True
-    assert f.load_pit_kpl_snapshot('20261210', '09:25:05', factors_dir=tmp_path) == {}
-    assert f.load_pit_kpl_snapshot('20261211', factors_dir=tmp_path) == []
-
-
 def test_new_auction_capabilities():
     flags = f.KPL_FLAG_AUC_NET | f.KPL_FLAG_AUC_AMT | f.KPL_FLAG_KPL_AMT_2M
     s = f.parse_q2_kpl_factors('002685', {'kflg': flags, 'amnet': '-22939533', 'aamt': '103027900', 'kamt2m': '8949526'})

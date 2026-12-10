@@ -72,16 +72,6 @@ def test_packet_day_gate():
     assert f.stale_day_drops == 3 and f.live_today_packets == 2
 
 
-def test_wal_window(tmp_path):
-    path = tmp_path / 'wal.gz'; wal = k.StreamingGzipWAL(path)
-    wal.append_line('before\n', 91459); wal.append_line('first\n', 91500)
-    wal.append_line('last\n', 95000); wal.flush(); size = path.stat().st_size
-    wal.append_line('late\n', 95001); wal.flush()
-    assert wal.rows_logged == 2 and path.stat().st_size == size
-    wal.close()
-    assert gzip.open(path, 'rt').read() == 'first\nlast\n'
-
-
 def test_pc_calibration():
     f = feeder(); ipo = k.StockSlot('300001'); ipo.no_price_limit = True
     f._maybe_calibrate_pc(ipo, 49.3, 393); assert ipo.pc == 10
@@ -302,31 +292,6 @@ def test_guardian_reload_wiring():
     assert 'kpl-feeder-reload' not in (SERVICE / 'tickd-switch.sh').read_text()
 
 
-def test_factor_snapshots_restart_and_windows(tmp_path, monkeypatch):
-    evicted = []
-    monkeypatch.setattr(k, '_fadvise_dontneed_path', evicted.append)
-    live = k.StockSlot('002685'); live.px = 11; live.main_net = -1234567
-    suspended = k.StockSlot('600000'); suspended.seeded_only = True
-    market = {s.code: s for s in (live, suspended)}
-    now = datetime(2026, 12, 10, 9, 20, tzinfo=k.SHANGHAI)
-    archive = k.KplFactorSnapshotArchiver(tmp_path)
-    archive.capture(now - timedelta(seconds=1), market)
-    archive.capture(now, market)
-    archive.capture(now + timedelta(seconds=90), market)
-    restarted = k.KplFactorSnapshotArchiver(tmp_path)
-    restarted.capture(now + timedelta(seconds=30), market)
-    restarted.capture(now.replace(minute=24), market)
-    path = tmp_path / '2026-12-10.jsonl.gz'
-    with gzip.open(path, 'rt', encoding='utf-8') as stream:
-        records = [json.loads(line) for line in stream]
-    assert [r['slice'] for r in records] == ['09:20:00', '09:24:00']
-    assert records[0]['columns'] == list(k.KplFactorSnapshotArchiver.COLUMNS)
-    assert records[0]['rows'] == [['002685', 11, 0, 0, 0, -1234567, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, '', '', 0, 0]]
-    assert evicted == [path, path]
-    assert k.build_arg_parser().parse_args([]).pk_sockets == 12
-    assert k.build_arg_parser().parse_args(['--factor-snapshot-dir', '']).factor_snapshot_dir == ''
-
-
 def test_2103_auction_net_independent(monkeypatch):
     feeder = object.__new__(k.KaipanlaTickdFeeder)
     feeder.market = {}; feeder.slot_map_2103 = {}
@@ -371,16 +336,6 @@ def test_ladder_records_cleanup_and_snapshot(monkeypatch, tmp_path):
     f._on_2120(c, b'')
     assert f.market['000001'].zt_board == f.market['000001'].zt_seal_yuan == 0
     assert '000001' not in f.zt_2120_records
-    f.zt_live_path = tmp_path / 'zt_live.json'; f.today_iso = '2026-12-10'
-    f.factor_archiver = k.KplFactorSnapshotArchiver(tmp_path); f._zt_ladder_archived_slices = set()
-    f.conns = [k.StreamConn(str(i), '2120', i) for i in range(1, 6)]
-    for conn in f.conns: conn.sock = object()
-    f._write_zt_live(datetime(2026, 12, 10, 15, 0, 5))
-    assert json.loads(f.zt_live_path.read_text())['today'] == '20261210'
-    path = tmp_path / 'zt_ladder_2026-12-10.json.gz'
-    assert json.loads(gzip.decompress(path.read_bytes()))['archive_slice'] == '15:00:05'
-    f._write_zt_live(datetime(2026, 12, 10, 15, 5))
-    assert json.loads(gzip.decompress(path.read_bytes()))['archive_slice'] == '15:05:00'
 
 
 def test_3004_clears_broken_board(monkeypatch):
@@ -397,3 +352,52 @@ def test_3004_clears_broken_board(monkeypatch):
     run(s.limit_up); assert s.zt_board == 2
     run(s.limit_up - .02); assert s.zt_board == s.zt_seal_yuan == 0
     assert s.code not in f.zt_2120_records
+
+
+def test_restore_q2_and_publish(tmp_path):
+    class Redis:
+        def smembers(self, key):
+            assert key == 'q2:active:20261210'
+            return {'002685'}
+        def pipeline(self, transaction=False): return self
+        def hmget(self, key, *fields):
+            assert key == 'q2:002685'
+            return self
+        def execute(self):
+            return [['10000', '10500', '11000', '9900', '1000', '10', '-100', '200', '-50', '30', str(k.KPL_FLAG_AUC_NET)]]
+        def set(self, key, value, ex): self.saved = (key, json.loads(value), ex)
+    f = feeder(); f.market = {}; f._redis_client = None; client = Redis()
+    assert f._restore_from_redis_q2(client) == 1
+    s = f.market['002685']
+    assert (s.pc, s.px, s.high_px, s.low_px) == (10, 10.5, 11, 9.9)
+    assert (s.amt_yuan, s.vol_lots, s.main_net, s.auc_amt, s.auc_net_yuan, s.amt_2m) == (1000, 10, -100, 200, -50, 30)
+    assert (s.last_emitted_amt, s.last_emitted_vol, s.last_emitted_mnet) == (1000, 10, -100)
+    assert s.auc_net_valid and not s.seeded_only
+    sys.path.insert(0, str(SERVICE))
+    from proto import schema_pb2
+    record = schema_pb2.DataRecord.FromString(k.encode_tickd_record(s, k._uvarint(1), 93000, 1, True))
+    assert (record.inst_vol, record.inst_amt, record.large_net) == (0, 0, 0)
+    f.today_iso = '2026-12-10'; f.conns = []; f.zt_2120_records = {}; f.zt_2121_records = {}
+    assert f._publish_zt_live(datetime(2026, 12, 10, 12), client)
+    assert client.saved[0] == 'core:kpl:zt_live:2026-12-10' and client.saved[2] == 604800
+    assert client.saved[1]['today'] == '20261210'
+
+
+def test_redis_recovery_empty_and_failure(capsys):
+    class Empty:
+        def smembers(self, key): return set()
+    class Broken:
+        def smembers(self, key): raise RuntimeError('unavailable')
+    f = feeder(); f.market = {}
+    assert f._restore_from_redis_q2(Empty()) == 0
+    assert f._restore_from_redis_q2(Broken()) == 0
+    assert capsys.readouterr().out.count('[SEED_WARN]') == 2
+
+
+def test_flush_only_status(tmp_path):
+    f = feeder(); f.status_path = tmp_path / 'status.json'
+    f._publish_zt_live = lambda now: True
+    f.build_status = lambda: {'status': 'running'}
+    f._flush_disk_artifacts(force=True)
+    assert [p.name for p in tmp_path.iterdir()] == ['status.json']
+    assert json.loads(f.status_path.read_text()) == {'status': 'running'}

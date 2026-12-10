@@ -21,8 +21,7 @@ Architecture & Red-Team Audit Guarantees:
    - stock_static + daily_kline_v1 startup seed (via 0.3s isolated helper subprocess
      so libtaos.so never enters feeder RSS) backfills suspended stocks to 5,224
      and tags ST (5% limit_band_bp=500) & <5-prior-bar IPOs (no_price_limit=True).
-   - 09:50:00 disk WAL cutoff (0 historical tick disk writes after 09:50:00) +
-     15s atomic intraday checkpoint + POSIX_FADV_DONTNEED page-cache eviction.
+   - Redis q2 state recovery and Redis live ladder publication.
    - Direct zero-Protobuf-library binary wire encoder emitting RabbitMqWireMessage
      frames over Unix Domain Socket to native/tickd UnixSocketTickSource every 3s.
 """
@@ -32,7 +31,6 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import gc
-import gzip
 import json
 import os
 import re
@@ -141,18 +139,6 @@ def _uvarint(value: int) -> bytes:
         value >>= 7
     out.append(value)
     return bytes(out)
-
-
-def _fadvise_dontneed_path(path: Path) -> None:
-    if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
-        try:
-            fd = os.open(str(path), os.O_RDONLY)
-            try:
-                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-            finally:
-                os.close(fd)
-        except OSError:
-            pass
 
 
 def load_cobra_static_seed(today_iso: str) -> dict[str, dict[str, Any]]:
@@ -1010,68 +996,6 @@ class TickdUnixSink:
         return True
 
 
-class StreamingGzipWAL:
-    """Page-cache-evicting streaming compressed delta WAL (active 09:15 - 09:50 only)."""
-
-    def __init__(self, path: Path, max_mb: int = 256) -> None:
-        self.path = path
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.max_bytes = max_mb * 1024 * 1024
-        self._fd = os.open(str(self.path), os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600)
-        self._compressor = zlib.compressobj(level=1, wbits=16 + zlib.MAX_WBITS)
-        self._pending = bytearray()
-        self.bytes_written = os.fstat(self._fd).st_size
-        self.rows_logged = 0
-        self.capped = False
-
-    def append_line(self, line: str, hm_s: int) -> None:
-        # Strict 09:15 - 09:50 persistence boundary: 0 disk WAL writes after 09:50:00!
-        if self.capped or hm_s < 91500 or hm_s > 95000:
-            return
-        self._pending.extend(line.encode("utf-8"))
-        self.rows_logged += 1
-
-    def flush(self, *, force_sync: bool = False) -> None:
-        if not self._pending and not force_sync:
-            return
-        if self.bytes_written >= self.max_bytes:
-            self._pending.clear()
-            self.capped = True
-            return
-        if not self._pending:
-            return
-        chunk = self._compressor.compress(bytes(self._pending))
-        self._pending.clear()
-        chunk += self._compressor.flush(zlib.Z_SYNC_FLUSH)
-        if chunk:
-            os.write(self._fd, chunk)
-            self.bytes_written += len(chunk)
-            if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
-                try:
-                    os.posix_fadvise(self._fd, 0, 0, os.POSIX_FADV_DONTNEED)
-                except OSError:
-                    pass
-
-    def close(self) -> None:
-        try:
-            if self._pending and not self.capped:
-                os.write(self._fd, self._compressor.compress(bytes(self._pending)))
-                self._pending.clear()
-            tail = self._compressor.flush(zlib.Z_FINISH)
-            if tail:
-                os.write(self._fd, tail)
-            if hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED"):
-                try:
-                    os.posix_fadvise(self._fd, 0, 0, os.POSIX_FADV_DONTNEED)
-                except OSError:
-                    pass
-        finally:
-            try:
-                os.close(self._fd)
-            except OSError:
-                pass
-
-
 def resolve_exact_lb_days(pid: int, zt_state: str = "", lt_tag: str = "") -> int:
     if pid < 5:
         return int(pid)
@@ -1117,50 +1041,6 @@ def build_zt_live_payload(today: str, now: datetime, sealed_records: dict, broke
                 "promotion": promotion, "max_board": max((r["lb_days"] for r in sealed), default=0)}}
 
 
-class KplFactorSnapshotArchiver:
-    SLICES = (("09:20:00", 92000), ("09:24:00", 92400), ("09:25:05", 92505),
-              ("09:30:30", 93030), ("09:32:00", 93200), ("09:35:00", 93500),
-              ("09:40:00", 94000), ("09:45:00", 94500), ("15:00:05", 150005))
-    COLUMNS = ("code", "px", "amt", "mbuy", "msell", "mnet", "tr_bp", "rmc", "avr_bp",
-               "kspd_bp", "vr_bp", "ztb", "kflg", "auc_amt", "auc_seal", "zt_seal", "plate", "lt_tag", "auc_net", "kamt2m")
-
-    def __init__(self, directory: str | Path) -> None:
-        self.directory = Path(directory) if directory else None
-        self.day = ""
-        self.written: set[str] = set()
-
-    def capture(self, now: datetime, market: dict[str, StockSlot]) -> None:
-        now = now.replace(tzinfo=SHANGHAI) if now.tzinfo is None else now.astimezone(SHANGHAI)
-        day = now.date().isoformat()
-        if day != self.day:
-            self.day, self.written = day, set()
-            if self.directory:
-                path = self.directory / f"{day}.jsonl.gz"
-                if path.exists():
-                    with gzip.open(path, "rt", encoding="utf-8") as stream:
-                        for line in stream:
-                            self.written.add(json.loads(line)["slice"])
-        if not self.directory:
-            return
-        for label, _ in self.SLICES:
-            target = datetime.fromisoformat(f"{day}T{label}").replace(tzinfo=SHANGHAI)
-            if label in self.written or not 0 <= (now - target).total_seconds() <= 90:
-                continue
-            rows = [[s.code, s.px, s.amt_yuan, s.main_buy, s.main_sell, s.main_net,
-                     int(round(s.turn_real * 100)), s.real_mcap, int(round(s.auc_vr * 100)),
-                     int(round(s.speed_pct * 100)), int(round(s.vol_ratio * 100)), s.zt_board,
-                     kpl_ext_flags(s), s.auc_amt, s.auc_seal_yuan, s.zt_seal_yuan, s.plate, s.lt_tag, s.auc_net_yuan, s.amt_2m]
-                    for s in market.values() if not s.seeded_only]
-            record = {"schema_version": 1, "trade_date": day, "slice": label,
-                      "captured_at": now.isoformat(timespec="seconds"), "columns": self.COLUMNS, "rows": rows}
-            self.directory.mkdir(parents=True, exist_ok=True)
-            path = self.directory / f"{day}.jsonl.gz"
-            with gzip.open(path, "at", encoding="utf-8") as stream:
-                stream.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
-            self.written.add(label)
-            _fadvise_dontneed_path(path)
-
-
 class KaipanlaTickdFeeder:
     def __init__(self, args: argparse.Namespace) -> None:
         if kpl_auth is None or kgc is None:
@@ -1169,19 +1049,11 @@ class KaipanlaTickdFeeder:
         self.runtime_dir = Path(args.runtime_dir).resolve()
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         self.sock_path = self.runtime_dir / "query.sock"
-        self.snapshot_path = self.runtime_dir / "current_market.json.gz"
         self.status_path = self.runtime_dir / "status.json"
-        self.zt_live_path = self.runtime_dir / "zt_live.json"
 
         now_dt = datetime.now(SHANGHAI)
         self.today_iso = now_dt.strftime("%Y-%m-%d")
         self.today_yyyymmdd = now_dt.strftime("%Y%m%d")
-        self.checkpoint_path = self.runtime_dir / f"intraday_state_{self.today_yyyymmdd}.json.gz"
-        self.wal = StreamingGzipWAL(
-            self.runtime_dir / "wal" / f"deltas_{self.today_yyyymmdd}.tsv.gz",
-            max_mb=args.max_wal_mb,
-        )
-
         self.harness = kpl_auth.create_auth_harness(verbose=False)
         self.ssl_ctx, _ = kgc.load_mtls_context()
         self.sel = selectors.DefaultSelector()
@@ -1210,7 +1082,6 @@ class KaipanlaTickdFeeder:
             self.conns.append(c)
             self.pk_conns.append(c)
 
-        self.factor_archiver = KplFactorSnapshotArchiver(args.factor_snapshot_dir)
         self.market: dict[str, StockSlot] = {}
         self.slot_map_3004: dict[int, dict[int, str]] = {i: {} for i in range(args.shards)}
         self.slot_map_2103: dict[int, str] = {}
@@ -1218,7 +1089,6 @@ class KaipanlaTickdFeeder:
         self.slot_map_2121: dict[int, dict[int, str]] = {pid: {} for pid in range(1, 6)}
         self.zt_2120_records: dict[str, dict[str, Any]] = {}
         self.zt_2121_records: dict[tuple[int, str], dict[str, Any]] = {}
-        self._zt_ladder_archived_slices: set[str] = set()
         self.pk_code_to_conn: dict[str, StreamConn] = {}
         self.urgent_pk_codes: set[str] = set()
 
@@ -1238,6 +1108,7 @@ class KaipanlaTickdFeeder:
         self.stop_reason = ""
         self._stop = False
         self._query_srv: socket.socket | None = None
+        self._redis_client = None
 
         self._seed_universe_and_checkpoint()
 
@@ -1260,100 +1131,52 @@ class KaipanlaTickdFeeder:
             slot.refresh_limit_rules()
             self.market[code] = slot
 
-        # Reload our own local intraday checkpoint if restarting mid-day
-        if self.checkpoint_path.exists():
-            try:
-                doc = json.loads(gzip.decompress(self.checkpoint_path.read_bytes()).decode("utf-8"))
-                if doc.get("day") == self.today_yyyymmdd:
-                    restored = 0
-                    for code, row in (doc.get("stocks") or {}).items():
-                        slot = self.market.get(code)
-                        if slot is None and is_sh_sz_equity(code):
-                            slot = StockSlot(code)
-                            self.market[code] = slot
-                        if slot is None:
-                            continue
-                        if row.get("pc", 0) > 0:
-                            slot.pc = float(row["pc"])
-                            slot.pc_exact = bool(row.get("pc_exact", False))
-                        slot.open_px = float(row.get("o", 0.0))
-                        slot.high_px = float(row.get("h", 0.0))
-                        slot.low_px = float(row.get("l", 0.0))
-                        slot.px = float(row.get("px", slot.px))
-                        slot.amt_yuan = int(row.get("amt", 0))
-                        slot.vol_lots = int(row.get("vol", 0))
-                        slot.main_net = int(row.get("mnet", 0))
-                        slot.auc_amt = int(row.get("auc_amt", 0))
-                        slot.auc_net_yuan = int(row.get("auc_net", 0))
-                        slot.auc_net_valid = bool(row.get("auc_net_valid", False))
-                        slot.amt_2m = int(row.get("amt_2m", 0))
-                        slot.auc_seal_yuan = int(row.get("auc_seal", 0))
-                        slot.zt_seal_yuan = int(row.get("zt_seal", 0))
-                        slot.refresh_limit_rules()
-                        restored += 1
-                    print(f"[SEED] restored {restored} stocks from {self.checkpoint_path.name}", flush=True)
-            except Exception as exc:
-                print(f"[SEED_WARN] checkpoint load failed: {exc}", flush=True)
-
-        # Optional pure-Kaipanla morning WAL replay seed (for mid-day cutover from trial collector)
-        if self.args.seed_kpl_wal and Path(self.args.seed_kpl_wal).exists():
-            self._replay_kpl_wal_seed(Path(self.args.seed_kpl_wal))
-
+        self._restore_from_redis_q2()
         print(f"[SEED] initialized {len(self.market)} SH/SZ equity slots (0 BJS)", flush=True)
 
-    def _replay_kpl_wal_seed(self, wal_path: Path) -> None:
-        t0 = time.perf_counter()
-        replayed = 0
+    def _restore_from_redis_q2(self, redis_client: Any = None) -> int:
+        client = redis_client
         try:
-            with open(wal_path, "rb") as raw_f:
-                dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                rem = b""
-                while True:
-                    chunk = raw_f.read(65536)
-                    if not chunk:
-                        break
-                    try:
-                        text_b = rem + dec.decompress(chunk)
-                    except zlib.error:
-                        break
-                    lines = text_b.split(b"\n")
-                    rem = lines.pop()
-                    for ln in lines:
-                        if not ln:
-                            continue
-                        cols = ln.split(b"\t")
-                        if len(cols) < 6:
-                            continue
-                        code = cols[2].decode("ascii", "replace")
-                        if not is_sh_sz_equity(code):
-                            continue
-                        slot = self.market.get(code)
-                        if slot is None:
-                            continue
-                        px = _f(cols[3])
-                        amt = _i(cols[5])
-                        if px <= 0.0 or amt < slot.amt_yuan:
-                            continue
-                        if slot.open_px <= 0.0 and amt > 0:
-                            slot.open_px = px
-                        if px > slot.high_px:
-                            slot.high_px = px
-                        if slot.low_px <= 0.0 or px < slot.low_px:
-                            slot.low_px = px
-                        if amt > slot.amt_yuan:
-                            d_amt = amt - slot.amt_yuan
-                            if slot.amt_yuan == 0 and slot.vol_lots == 0:
-                                ref_px = 0.5 * (px + slot.pc) if slot.pc > 0.0 else px
-                                slot.vol_lots = max(1, int(round(amt / (ref_px * 100.0))))
-                            else:
-                                slot.vol_lots += max(1, int(round(d_amt / (px * 100.0))))
-                            slot.amt_yuan = amt
-                        slot.px = px
-                        replayed += 1
-            _fadvise_dontneed_path(wal_path)
-            print(f"[SEED] replayed {replayed} pure-KPL WAL deltas in {time.perf_counter()-t0:.2f}s", flush=True)
+            if client is None:
+                import redis
+                client = redis.Redis.from_url(os.environ.get("REDIS_URL") or "redis://127.0.0.1:6379/0", decode_responses=True, socket_timeout=2, socket_connect_timeout=2)
+            codes = sorted(c.decode() if isinstance(c, bytes) else str(c) for c in client.smembers(f"q2:active:{self.today_yyyymmdd}"))
+            codes = [c for c in codes if is_sh_sz_equity(c)]
+            if not codes:
+                print("[SEED_WARN] Redis q2 active set empty", flush=True)
+                return 0
+            pipe = client.pipeline(transaction=False)
+            fields = ("pc", "px", "mx", "mn", "amt", "vol", "mnet", "aamt", "amnet", "kamt2m", "kflg")
+            for code in codes:
+                pipe.hmget(f"q2:{code}", *fields)
+            restored = 0
+            for code, row in zip(codes, pipe.execute()):
+                if not any(v is not None for v in row):
+                    continue
+                pc, px, mx, mn, amt, vol, mnet, aamt, amnet, kamt2m, kflg = (int(v or 0) for v in row)
+                slot = self.market.get(code)
+                if slot is None:
+                    slot = self.market[code] = StockSlot(code)
+                if pc > 0: slot.pc = pc / 1000.0
+                if px > 0: slot.px = px / 1000.0; slot.seeded_only = False
+                if mx > 0: slot.high_px = mx / 1000.0
+                if mn > 0: slot.low_px = mn / 1000.0
+                if amt > 0: slot.amt_yuan = slot.last_emitted_amt = amt
+                if vol > 0: slot.vol_lots = slot.last_emitted_vol = vol
+                if mnet != 0: slot.main_net = slot.last_emitted_mnet = mnet
+                if aamt > 0: slot.auc_amt = aamt
+                if kflg & KPL_FLAG_AUC_NET: slot.auc_net_yuan = amnet; slot.auc_net_valid = True
+                if kamt2m > 0: slot.amt_2m = kamt2m
+                slot.refresh_limit_rules()
+                restored += 1
+            return restored
         except Exception as exc:
-            print(f"[SEED_WARN] WAL seed replay error: {exc}", flush=True)
+            print(f"[SEED_WARN] Redis q2 restore failed: {exc}", flush=True)
+            return 0
+        finally:
+            if redis_client is None and client is not None:
+                try: client.close()
+                except Exception: pass
 
     def _refresh_day_rollover_if_needed(self, now_dt: datetime) -> None:
         cur_day = now_dt.strftime("%Y%m%d")
@@ -1362,15 +1185,8 @@ class KaipanlaTickdFeeder:
         self.today_yyyymmdd = cur_day
         self.today_iso = now_dt.strftime("%Y-%m-%d")
         self.live_today_packets = 0
-        self.checkpoint_path = self.runtime_dir / f"intraday_state_{self.today_yyyymmdd}.json.gz"
-        self.wal.close()
-        self.wal = StreamingGzipWAL(
-            self.runtime_dir / "wal" / f"deltas_{self.today_yyyymmdd}.tsv.gz",
-            max_mb=self.args.max_wal_mb,
-        )
         self.zt_2120_records.clear()
         self.zt_2121_records.clear()
-        self._zt_ladder_archived_slices.clear()
         for smap in (*self.slot_map_2120.values(), *self.slot_map_2121.values()):
             smap.clear()
         for slot in self.market.values():
@@ -1802,10 +1618,7 @@ class KaipanlaTickdFeeder:
                 ):
                     continue
 
-            prev_px = slot.px
             prev_amt = slot.amt_yuan
-            prev_auc = slot.auc_amt
-            was_seeded = slot.seeded_only
             slot.seeded_only = False
 
             if new_name and new_name != slot.name:
@@ -1847,13 +1660,6 @@ class KaipanlaTickdFeeder:
                 slot.zt_seal_yuan = 0
                 slot.zt_board = 0
                 self.zt_2120_records.pop(code, None)
-
-            if not was_seeded and (slot.px != prev_px or slot.amt_yuan != prev_amt or slot.auc_amt != prev_auc):
-                self.wal.append_line(
-                    f"{now_ms}\t{ts_srv}\t{code}\t{slot.px}\t{slot.chg_pct}\t{slot.amt_yuan}\t"
-                    f"{slot.main_net}\t{slot.auc_amt}\t{slot.auc_chg}\t{slot.amt_2m}\n",
-                    hm_s,
-                )
 
     def _on_2103(self, c: StreamConn, body: bytes) -> None:
         resp = kgc.parse_da_ban_stock_list_response(body)
@@ -2184,14 +1990,13 @@ class KaipanlaTickdFeeder:
             "host_mem_available_mb": round(avail, 1),
             "unicorn_heap_delta_bytes": self.harness.alloc_cursor - self.harness._arena_mark,
             "live_conns": f"{live_conns}/{len(self.conns)}",
-            "factor_slices_written": sorted(self.factor_archiver.written),
             "universe_total_sh_sz": len(self.market),
             "live_updated_stocks": live_stocks,
             "server_total_3004": self.server_total_3004,
             "pk_2005_subscribed": len(self.pk_code_to_conn),
             "zt_2120_sealed_count": zt_sealed,
             "zt_2121_broken_count": sum(bool(r["is_broken"]) for r in self.zt_2121_records.values()),
-            "zt_live_path": str(self.zt_live_path),
+            "zt_live_redis_key": f"core:kpl:zt_live:{self.today_iso}",
             "auc_2103_sealed_count": auc_sealed,
             "live_today_packets": self.live_today_packets,
             "stale_day_drops": self.stale_day_drops,
@@ -2211,8 +2016,6 @@ class KaipanlaTickdFeeder:
             "wire_mb": round(self.wire_bytes / (1024 * 1024), 2),
             "decrypt_sec": round(self.dec_sec, 2),
             "parse_sec": round(self.parse_sec, 2),
-            "wal_mb": round(self.wal.bytes_written / (1024 * 1024), 2),
-            "wal_delta_rows": self.wal.rows_logged,
             "conns": [
                 {
                     "name": c.name,
@@ -2230,96 +2033,34 @@ class KaipanlaTickdFeeder:
             ],
         }
 
-    def _write_checkpoint(self) -> None:
-        compact = {
-            s.code: {
-                "pc": s.pc,
-                "pc_exact": s.pc_exact,
-                "px": s.px,
-                "o": s.open_px,
-                "h": s.high_px,
-                "l": s.low_px,
-                "amt": s.amt_yuan,
-                "vol": s.vol_lots,
-                "mnet": s.main_net,
-                "auc_amt": s.auc_amt,
-                "auc_net": s.auc_net_yuan,
-                "auc_net_valid": s.auc_net_valid,
-                "amt_2m": s.amt_2m,
-                "auc_seal": s.auc_seal_yuan,
-                "zt_seal": s.zt_seal_yuan,
-            }
-            for s in self.market.values()
-            if not s.seeded_only or s.amt_yuan > 0 or s.auc_net_valid
-        }
-        if not compact:
-            return
-        raw = json.dumps(
-            {"day": self.today_yyyymmdd, "stocks": compact},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        ).encode("utf-8")
-        gz = gzip.compress(raw, compresslevel=1)
-        tmp = self.checkpoint_path.with_suffix(".tmp")
-        tmp.write_bytes(gz)
-        _fadvise_dontneed_path(tmp)
-        tmp.replace(self.checkpoint_path)
-
-    def _write_zt_live(self, now: datetime) -> None:
-        counts = {role: sum(c.sock is not None for c in self.conns if c.role == role) for role in ("2120", "2121")}
-        payload = build_zt_live_payload(self.today_yyyymmdd, now, self.zt_2120_records,
-                                        self.zt_2121_records, counts["2120"], counts["2121"])
-        raw = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-        tmp = self.zt_live_path.with_suffix(".tmp")
-        tmp.write_bytes(raw)
-        os.replace(tmp, self.zt_live_path)
-        if counts["2120"] != 5 or not self.factor_archiver.directory:
-            return
-        local = now.replace(tzinfo=SHANGHAI) if now.tzinfo is None else now.astimezone(SHANGHAI)
-        hms = shanghai_hms(local)
-        label = "15:05:00" if 150500 <= hms <= 150630 else "15:00:05" if 150005 <= hms <= 150135 else ""
-        if not label or label in self._zt_ladder_archived_slices:
-            return
-        path = self.factor_archiver.directory / f"zt_ladder_{self.today_iso}.json.gz"
-        if path.exists():
-            try:
-                with gzip.open(path, "rt", encoding="utf-8") as stream:
-                    previous = json.load(stream)
-                if previous.get("trade_date") != self.today_iso or previous.get("archive_slice") not in ("15:00:05", "15:05:00"):
-                    return
-                if previous["archive_slice"] >= label:
-                    self._zt_ladder_archived_slices.add(label)
-                    return
-            except (OSError, ValueError, TypeError):
-                return
-        payload["archive_slice"] = label
-        self.factor_archiver.directory.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(".tmp")
-        temp.write_bytes(gzip.compress(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")))
-        os.replace(temp, path)
-        self._zt_ladder_archived_slices.add(label)
+    def _publish_zt_live(self, now: datetime, redis_client: Any = None, key_prefix: str = "core:kpl:zt_live") -> bool:
+        try:
+            client = redis_client or self._redis_client
+            if client is None:
+                import redis
+                client = redis.Redis.from_url(os.environ.get("CORE_REDIS_URL") or os.environ.get("REDIS_URL") or "redis://127.0.0.1:6379/0", decode_responses=True, socket_timeout=1.5, socket_connect_timeout=1.5)
+                self._redis_client = client
+            counts = {role: sum(c.sock is not None for c in self.conns if c.role == role) for role in ("2120", "2121")}
+            payload = build_zt_live_payload(self.today_yyyymmdd, now, self.zt_2120_records, self.zt_2121_records, counts["2120"], counts["2121"])
+            client.set(f"{key_prefix}:{self.today_iso}", json.dumps(payload, ensure_ascii=False, separators=(",", ":")), ex=7 * 86400)
+            return True
+        except Exception as exc:
+            print(f"[REDIS_WARN] zt_live publish failed: {exc}", flush=True)
+            if self._redis_client is not None:
+                try: self._redis_client.close()
+                except Exception: pass
+            self._redis_client = None
+            return False
 
     def _flush_disk_artifacts(self, *, force: bool = False) -> None:
         now_dt = datetime.now(SHANGHAI)
         if not force and in_cobra_io_quiet_window(now_dt):
             return
-        self.wal.flush(force_sync=force)
-        self._write_zt_live(now_dt)
+        self._publish_zt_live(now_dt)
         st = self.build_status()
         tmp_st = self.status_path.with_suffix(".tmp")
         tmp_st.write_text(json.dumps(st, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         tmp_st.replace(self.status_path)
-        self._write_checkpoint()
-
-        if self.market and (force or self.args.write_snapshot):
-            compact = {code: slot.to_dict() for code, slot in self.market.items()}
-            raw = json.dumps({"meta": st, "stocks": compact}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-            gz = gzip.compress(raw, compresslevel=1)
-            tmp_sn = self.snapshot_path.with_suffix(".tmp")
-            tmp_sn.write_bytes(gz)
-            _fadvise_dontneed_path(tmp_sn)
-            tmp_sn.replace(self.snapshot_path)
-
     def run(self) -> int:
         try:
             os.nice(15)
@@ -2428,7 +2169,6 @@ class KaipanlaTickdFeeder:
                                 print(f"[RECONN_ERR] {c.name}: {exc}", flush=True)
 
                     self._rebalance_pk_focus_pool(now_m, hm_s)
-                    self.factor_archiver.capture(now_dt, self.market)
 
                 if now_m >= next_disk:
                     next_disk = now_m + self.args.flush_interval
@@ -2462,7 +2202,9 @@ class KaipanlaTickdFeeder:
                     self.sock_path.unlink()
                 except OSError:
                     pass
-            self.wal.close()
+            if self._redis_client is not None:
+                self._redis_client.close()
+                self._redis_client = None
             self.sel.close()
             print(f"[{datetime.now(SHANGHAI).strftime('%H:%M:%S')}] kpl_feeder stopped cleanly ({self.stop_reason})", flush=True)
         return 0
@@ -2473,7 +2215,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--runtime-dir",
         default="/home/exedev/tickdwork/kpl_feeder",
-        help="Runtime directory for query.sock, status.json, checkpoint, snapshot, and 09:15-09:50 WAL",
+        help="Runtime directory for query.sock and status.json",
     )
     p.add_argument(
         "--tickd-sock",
@@ -2482,20 +2224,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--emit-interval", type=float, default=3.0, help="Seconds between DataBatch pushes to tickd")
     p.add_argument("--emit-kpl-flow-deltas", action="store_true", default=False, help="Emit explicit per-frame flow deltas in fields 33-35")
-    p.add_argument("--seed-kpl-wal", default="", help="Optional morning Kaipanla WAL .tsv.gz path to warm-seed O/H/L/vol")
+    p.add_argument("--seed-kpl-wal", default="", help=argparse.SUPPRESS)
     p.add_argument("--shards", type=int, default=12, help="Number of 3004 shards (12 x stride 465 covers 5615 SH/SZ slots)")
     p.add_argument("--stride", type=int, default=465, help="3004 shard start step (35-row overlap across 500-row shards)")
     p.add_argument("--quota-type", type=int, default=25, help="3004 sort metric (25=total market cap quasi-static)")
     p.add_argument("--sort-type", type=int, default=1, help="3004 sort direction (1=desc)")
     p.add_argument("--pk-sockets", type=int, default=12, help="Number of command 2005 5-level orderbook sockets")
     p.add_argument("--pk-per-socket", type=int, default=12, help="Max stocks multiplexed per command 2005 socket (<=12 avoids server EOF)")
-    p.add_argument("--factor-snapshot-dir", default=str(Path(os.environ.get("CORE_DATA_ROOT") or Path.home() / "core-data") / "kpl_factors"), help="PIT factor archive directory (empty disables)")
+    p.add_argument("--factor-snapshot-dir", default=str(Path(os.environ.get("CORE_DATA_ROOT") or Path.home() / "core-data") / "kpl_factors"), help=argparse.SUPPRESS)
     p.add_argument("--duration", type=float, default=0.0, help="Run seconds (0 = until stopped)")
-    p.add_argument("--flush-interval", type=float, default=15.0, help="Seconds between disk checkpoint/status flushes")
-    p.add_argument("--write-snapshot", action="store_true", default=False, help="Also write current_market.json.gz on disk flush")
+    p.add_argument("--flush-interval", type=float, default=15.0, help="Seconds between status flushes")
+    p.add_argument("--write-snapshot", action="store_true", default=False, help=argparse.SUPPRESS)
     p.add_argument("--max-rss-mb", type=float, default=145.0, help="Hard self VmRSS fuse in MB")
     p.add_argument("--min-host-avail-mb", type=float, default=1500.0, help="Hard host MemAvailable fuse in MB")
-    p.add_argument("--max-wal-mb", type=int, default=256, help="Max 09:15-09:50 compressed WAL size in MB")
+    p.add_argument("--max-wal-mb", type=int, default=256, help=argparse.SUPPRESS)
     return p
 
 

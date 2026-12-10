@@ -6,7 +6,6 @@ from datetime import datetime, time as daytime
 import json
 import os
 from pathlib import Path
-import shutil
 import statistics
 import subprocess
 import tempfile
@@ -211,9 +210,6 @@ def apply_source_switch(target: str, *, force_midday=False, seed_checkpoint='', 
     if target == 'kpl':
         (work / 'kpl_feeder').mkdir(parents=True, exist_ok=True)
         (work / 'logs').mkdir(parents=True, exist_ok=True)
-        checkpoint = work / 'kpl_feeder' / f'intraday_state_{clock:%Y%m%d}.json.gz'
-        if seed_checkpoint and Path(seed_checkpoint).is_file() and not checkpoint.exists():
-            shutil.copyfile(seed_checkpoint, checkpoint)
     else:
         for action in ('stop', 'disable'):
             run_cmd(['sudo', 'systemctl', action, 'kpl-feeder.service'], check=False)

@@ -4,10 +4,8 @@ from __future__ import annotations
 import argparse
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
-import gzip
 import json
 import os
-from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 KPL_FLAG_L2_FLOW = 1 << 0
@@ -125,37 +123,6 @@ def fetch_live_kpl_factors(symbols: Iterable[str] | None = None, *, trade_date: 
     finally:
         if owned:
             redis_client.close()
-
-
-def default_kpl_factors_dir(core_data_root=None) -> Path:
-    return Path(core_data_root or os.environ.get('CORE_DATA_ROOT') or Path.home() / 'core-data').expanduser() / 'kpl_factors'
-
-
-def load_pit_kpl_snapshot(trade_date: str, slice_label: str | None = None, *, factors_dir=None) -> dict[str, dict[str, Any]] | list[dict[str, Any]]:
-    path = Path(factors_dir).expanduser() if factors_dir is not None else default_kpl_factors_dir()
-    path = path / f'{_day(trade_date)}.jsonl.gz'
-    if not path.exists():
-        return [] if slice_label is None else {}
-    summaries = []
-    with gzip.open(path, 'rt', encoding='utf-8') as stream:
-        for line in stream:
-            record = json.loads(line)
-            if slice_label is None:
-                summaries.append({'slice': record['slice'], 'captured_at': record['captured_at'], 'row_count': len(record['rows'])})
-            elif record['slice'] == slice_label:
-                result = {}
-                for row in record['rows']:
-                    columns = dict(zip(record['columns'], row, strict=True))
-                    q2 = dict(columns)
-                    for q2_name, archive_name in (('tr', 'tr_bp'), ('avr', 'avr_bp'), ('kspd', 'kspd_bp'), ('vr', 'vr_bp'), ('amnet', 'auc_net'), ('aamt', 'auc_amt'), ('kamt2m', 'kamt2m')):
-                        q2[q2_name] = columns.get(archive_name)
-                    symbol = _text(columns['code'])
-                    snapshot = parse_q2_kpl_factors(symbol, q2)
-                    if snapshot is not None:
-                        columns.update(snapshot.to_dict())
-                    result[symbol] = columns
-                return result
-    return summaries if slice_label is None else {}
 
 
 def main() -> None:
