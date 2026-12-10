@@ -211,6 +211,7 @@ def _write_daily_summary(root, trade_date):
 
 
 def _send_from_logs(root, args, *, intraday):
+    stock_static = getattr(args, 'stock_static', None)
     records = {}
     for name in _email_shadow_names(root, args.trade_date):
         path = root / (name + ('.jsonl' if intraday else '.eod.jsonl'))
@@ -224,12 +225,12 @@ def _send_from_logs(root, args, *, intraday):
     if not records:
         return None
     if not intraday and 'tld_auction_lift' in records and strategy_run_mode('tld_auction_lift', load_strategies_config(root / 'strategies.json')) == 'on':
-        records['tld_auction_lift']['eod_tld_watch'] = load_eod_tld_watch_summary(args.trade_date, args.td_config, root, args.stock_static)
+        records['tld_auction_lift']['eod_tld_watch'] = load_eod_tld_watch_summary(args.trade_date, args.td_config, root, stock_static)
     if not intraday:
         config = load_strategies_config(root / 'strategies.json')
         for name in ('lkl_space_dragon', 'lkl_first_break_rebound', 'cyb_20cm_space_1b'):
             if name in records and strategy_run_mode(name, config) == 'on':
-                records[name]['eod_lkl_watch'] = load_eod_lkl_watch_summary(args.trade_date, args.td_config, root, args.stock_static)
+                records[name]['eod_lkl_watch'] = load_eod_lkl_watch_summary(args.trade_date, args.td_config, root, stock_static)
                 break
     builder = build_intraday_shadow_email if intraday else build_eod_shadow_email
     options = {'recipients': [x.strip() for x in args.email_to.split(',')]}
@@ -414,6 +415,7 @@ def main(argv=None):
     eod.add_argument('--trade-date', required=True)
     eod.add_argument('--td-config', required=True)
     eod.add_argument('--shadow-dir', required=True)
+    eod.add_argument('--stock-static')
     guardian = sub.add_parser('guardian-run')
     guardian.add_argument('--mode', required=True, choices=('intraday', 'eod', 'c6-preopen', 'auction-preopen', 'v1-open', 'tld-auction-0924', 'lkl-auction-0924', 'preopen-market-history'))
     guardian.add_argument('--td-config', required=True)
@@ -491,7 +493,7 @@ def main(argv=None):
                 return 0
             command = ['shadow-run' if args.mode == 'intraday' else 'shadow-eod',
                        '--trade-date', trade_date, '--td-config', args.td_config, '--shadow-dir', args.shadow_dir]
-            if args.mode == 'intraday' and args.stock_static:
+            if args.stock_static:
                 command += ['--stock-static', args.stock_static]
             if args.email_to:
                 command += ['--email-to', args.email_to]
