@@ -1,0 +1,23 @@
+[Unit]
+Description=Kaipanla 24-stream local market feeder for tickd (UnixSocket, no broker)
+After=network-online.target redis-server.service tickd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=exedev
+WorkingDirectory=/home/exedev/tickdwork
+Environment=TZ=Asia/Shanghai
+EnvironmentFile=-/home/exedev/tickdwork/kpl-feeder.env
+ExecStart=/home/exedev/services/kpl-feeder/venv/bin/python /home/exedev/services/kpl-feeder/current/kpl_feeder_daemon.py --runtime-dir /home/exedev/tickdwork/kpl_feeder --tickd-sock /home/exedev/tickdwork/tickd_feed.sock --emit-interval 3.0 --max-rss-mb 145 --min-host-avail-mb 1500
+Nice=10
+IOSchedulingClass=idle
+MemoryHigh=135M
+MemoryMax=165M
+Restart=always
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Trigger pre-market 09:05 kpl-feeder reload on trading weekdays
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 09:05:00
+Persistent=false
+Unit=kpl-feeder-reload.service
+
+[Install]
+WantedBy=timers.target
