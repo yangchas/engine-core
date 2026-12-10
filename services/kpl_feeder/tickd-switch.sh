@@ -63,7 +63,7 @@ write_source_metadata() {
     local mode="$1"
     local midday_flag="$2"
     "$ENG_PY" - "$mode" "$midday_flag" "$AUDIT_LOG" <<'PY'
-import json, sys, redis
+import json, os, sys, redis
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -111,6 +111,12 @@ r.set(f"core:meta:tickd_source:{today}", payload, ex=7 * 86400)
 r.set("core:meta:tickd_source:latest", payload, ex=7 * 86400)
 with audit_log.open("a", encoding="utf-8") as f:
     f.write(payload + "\n")
+registry = Path(os.environ.get("CORE_DATA_ROOT") or Path.home() / "core-data") / "tickd_source_registry.jsonl"
+registry.parent.mkdir(parents=True, exist_ok=True)
+with registry.open("a", encoding="utf-8") as f:
+    f.write(payload + "\n")
+    f.flush()
+    os.fsync(f.fileno())
 print(f"[META] core:meta:tickd_source:{today} -> {meta['active_source']} ({meta['capabilities']['orderbook_coverage']})")
 PY
 }

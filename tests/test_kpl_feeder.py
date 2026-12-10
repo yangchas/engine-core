@@ -102,7 +102,7 @@ def test_priority_sort():
 
 
 def test_fail_closed_without_native_dependencies(monkeypatch):
-    monkeypatch.setattr(k, 'emu', None)
+    monkeypatch.setattr(k, 'kpl_auth', None)
     with pytest.raises(RuntimeError, match='kaipanla_plate'):
         k.KaipanlaTickdFeeder(SimpleNamespace())
 
@@ -110,7 +110,7 @@ def test_fail_closed_without_native_dependencies(monkeypatch):
 def test_harness_explicitly_disables_verbose():
     tree = ast.parse((SERVICE / 'kpl_feeder_daemon.py').read_text())
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
-             and isinstance(node.func, ast.Attribute) and node.func.attr == 'AuthSignHarness']
+             and isinstance(node.func, ast.Attribute) and node.func.attr == 'create_auth_harness']
     assert len(calls) == 1
     assert any(kw.arg == 'verbose' and isinstance(kw.value, ast.Constant)
                and kw.value.value is False for kw in calls[0].keywords)
@@ -178,3 +178,75 @@ def test_overlap_high_water(monkeypatch):
     assert f.market['002685'].amt_yuan == 1000 and f.stale_overlap_drops == 1
     run(c1, 1200); assert f.market['002685'].amt_yuan == 1200
     run(c0, 1100); assert f.market['002685'].amt_yuan == 1200 and f.stale_overlap_drops == 2
+
+
+def test_public_sdk_contract():
+    source = (SERVICE / 'kpl_feeder_daemon.py').read_text()
+    assert '_challenge.native' not in source
+    assert 'engine-next/shared/venv' not in source
+    assert 'create_auth_harness(verbose=False)' in source
+
+
+def test_source_provenance(tmp_path, monkeypatch):
+    import json
+    from engine_core import tickd_source_meta as meta
+    monkeypatch.setenv('CORE_DATA_ROOT', str(tmp_path))
+    path = tmp_path / 'tickd_source_registry.jsonl'
+    assert meta.default_registry_path() == path
+    assert meta.has_full_5level_orderbook('2026-12-10') is None
+    redis = SimpleNamespace(get=lambda key: json.dumps({'trade_date': '20261210', 'active_source': 'redis', 'capabilities': {'orderbook_coverage': 'full_5level'}}))
+    assert meta.has_full_5level_orderbook('20261210', redis_client=redis) is True
+    meta.record_source_provenance({'trade_date': '2026-12-10', 'active_source': 'kpl'})
+    assert meta.has_full_5level_orderbook('20261210', redis_client=redis) is False
+    meta.record_source_provenance({'trade_date': '20261210', 'active_source': 'rabbit', 'capabilities': {'orderbook_coverage': 'full_5level'}})
+    assert meta.get_trade_date_source('2026-12-10')['active_source'] == 'rabbit'
+    assert meta.has_full_5level_orderbook('20261210') is True
+    for invalid in ('20260230', '2026-1-01', '', '2026-12-10x'):
+        with pytest.raises(ValueError): meta.normalize_trade_date(invalid)
+    with pytest.raises(ValueError): meta.record_source_provenance({'trade_date': '20261210'})
+
+
+def test_schema_hash():
+    import hashlib
+    assert (SERVICE / 'proto/SCHEMA_SHA256').read_text() == hashlib.sha256((ROOT / 'native/tickd/schema.proto').read_bytes()).hexdigest() + '\n'
+
+
+def test_release_smoke_failure_preserves_current(tmp_path):
+    import os
+    root = tmp_path / 'service'; root.mkdir()
+    (root / 'current').symlink_to('old-release')
+    env = dict(os.environ, KPL_FEEDER_ROOT=str(root), KPL_FEEDER_VENV_PY='/bin/false')
+    result = subprocess.run(['bash', str(SERVICE / 'deploy/release.sh')], env=env, capture_output=True, text=True)
+    assert result.returncode != 0
+    assert (root / 'current').readlink() == Path('old-release')
+    assert list((root / 'releases').iterdir()) == []
+
+
+def test_schema_roundtrip_all_fields():
+    sys.path.insert(0, str(SERVICE))
+    from proto import schema_pb2
+    s = k.StockSlot('002685')
+    s.pc = 10; s.px = 11; s.open_px = 9; s.high_px = 12; s.low_px = 8
+    s.amt_yuan = 5000; s.vol_lots = 100; s.main_net = 1000
+    s.last_emitted_amt = 1000; s.last_emitted_vol = 10; s.last_emitted_mnet = 100
+    s.pk_active = True; s.pk_ap = (11., 12., 13., 14., 15.); s.pk_bp = (9., 8., 7., 6., 5.)
+    s.pk_av = (1, 2, 3, 4, 5); s.pk_bv = (6, 7, 8, 9, 10)
+    s.limit_up = 12; s.limit_down = 8; s.is_st = True; s.no_price_limit = True
+    s.rebuild_proto_tail()
+    rec = k.encode_tickd_record(s, k._uvarint(123456), 93000, 1, True)
+    frame = k.build_tickd_unix_frame([rec], 123456, 7)
+    header_len = struct.unpack('>I', frame[4:8])[0]
+    request = schema_pb2.DataRequest.FromString(frame[8 + header_len:])
+    batch = schema_pb2.DataBatch.FromString(gzip.decompress(request.compressed_data))
+    expected = {'tss': 123456, 'lp': 11, 'o': 9, 'h': 12, 'l': 8, 'lc': 10, 'a': 5000, 'v': 100, 'p': 0,
+                'symbol': '002685', 'exchange': s.exchange, 'market': s.market, 'inst_vol': 90, 'inst_amt': 4000,
+                'large_net': 900, 'limit_up': 12, 'limit_down': 8, 'limit_band_bp': 0, 'no_price_limit': True, 'is_st': True}
+    for i in range(5):
+        for prefix, values in [('ap', s.pk_ap), ('bp', s.pk_bp), ('av', s.pk_av), ('bv', s.pk_bv)]:
+            expected[f'{prefix}{i + 1}'] = values[i]
+    assert len(expected) == 40
+    assert {field.name: getattr(batch.records[0], field.name) for field in batch.records[0].DESCRIPTOR.fields} == expected
+    assert batch.batch_id == 'kpl-7' and batch.sent_at == 123456
+    s.no_price_limit = False; s.limit_band_bp = 500; s.rebuild_proto_tail()
+    rec = k.encode_tickd_record(s, k._uvarint(1), 93000, 1, False)
+    assert schema_pb2.DataRecord.FromString(rec).limit_band_bp == 500

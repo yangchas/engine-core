@@ -49,13 +49,11 @@ import zlib
 from typing import Any
 
 try:
-    from kaipanla_plate._challenge.native import android_jni_emulator as emu
-    from kaipanla_plate._challenge.native import kaipanla_guest_challenge as kgc
+    from kaipanla_plate import auth as kpl_auth, socket_proto as kgc
 except ImportError:
-    emu = kgc = None
+    kpl_auth = kgc = None
 
 SHANGHAI = timezone(timedelta(hours=8))
-ENGINE_PYTHON = "/home/exedev/services/engine-next/shared/venv/bin/python"
 WANTED_QUOTA_MAX = 56
 
 _PACK_CORE6 = struct.Struct("<BfBfBfBfBfBf").pack
@@ -148,7 +146,7 @@ def _fadvise_dontneed_path(path: Path) -> None:
 
 
 def load_cobra_static_seed(today_iso: str) -> dict[str, dict[str, Any]]:
-    """Run a 0.3s isolated helper using engine venv to read stock_static + daily_kline_v1.
+    """Run a 0.3s isolated helper using an isolated interpreter to read stock_static + daily_kline_v1.
 
     Keeping libtaos.so and redis-py in a short-lived child keeps 0 MB of driver
     state inside the long-running kpl_feeder_daemon process.
@@ -227,11 +225,10 @@ except Exception as exc:
 
 sys.stdout.write(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
 """
-    if not Path(ENGINE_PYTHON).exists():
-        return {}
+    seed_python = os.environ.get("SEED_PYTHON") or sys.executable
     try:
         proc = subprocess.run(
-            [ENGINE_PYTHON, "-c", helper, today_iso],
+            [seed_python, "-c", helper, today_iso],
             capture_output=True,
             text=True,
             timeout=10.0,
@@ -1000,7 +997,7 @@ class StreamingGzipWAL:
 
 class KaipanlaTickdFeeder:
     def __init__(self, args: argparse.Namespace) -> None:
-        if emu is None or kgc is None:
+        if kpl_auth is None or kgc is None:
             raise RuntimeError("kaipanla_plate with native dependencies is required")
         self.args = args
         self.runtime_dir = Path(args.runtime_dir).resolve()
@@ -1018,8 +1015,7 @@ class KaipanlaTickdFeeder:
             max_mb=args.max_wal_mb,
         )
 
-        self.harness = emu.AuthSignHarness(kgc.SO_PATH, kgc.ASSET_PATH, verbose=False)
-        self.harness.init_asset()
+        self.harness = kpl_auth.create_auth_harness(verbose=False)
         self.ssl_ctx, _ = kgc.load_mtls_context()
         self.sel = selectors.DefaultSelector()
         self.tickd_sink = TickdUnixSink(args.tickd_sock)
