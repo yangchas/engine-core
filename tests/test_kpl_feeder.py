@@ -342,3 +342,58 @@ def test_2103_auction_net_independent(monkeypatch):
     response['items'][0]['auction_net_amount_raw'] = 0
     feeder._on_2103(c, b'')
     assert slot.auc_net_valid and slot.auc_net_yuan == 0
+
+
+def test_exact_limit_up_board_count():
+    assert [k.resolve_exact_lb_days(pid) for pid in range(1, 5)] == [1, 2, 3, 4]
+    assert k.resolve_exact_lb_days(5, '6连板') == 6
+    assert k.resolve_exact_lb_days(5, lt_tag='7连板') == 7
+    assert k.resolve_exact_lb_days(2, '3天2板') == 2
+    assert k.resolve_exact_lb_days(5, '7天3板') == 5
+    assert k.resolve_exact_lb_days(5) == 5
+
+
+def test_ladder_records_cleanup_and_snapshot(monkeypatch, tmp_path):
+    f = feeder(); f.market = {}; f.slot_map_2120 = {i: {} for i in range(1, 6)}
+    f.slot_map_2121 = {i: {} for i in range(1, 6)}; f.zt_2120_records = {}; f.zt_2121_records = {}
+    c = k.StreamConn('zt', '2120', 5); b = k.StreamConn('pb', '2121', 2)
+    response = {'day': '20261210', 'items': [{'stock_id': '000001', 'stock_name': 'A', 'zt_state': '6连板', 'zt_turnover': 100, 'price': 10}]}
+    monkeypatch.setattr(k, 'kgc', SimpleNamespace(parse_limit_up_ladder_response=lambda _: response))
+    f._on_2120(c, b''); assert f.market['000001'].zt_board == 6
+    response['items'] = [{'stock_id': '000001', 'state': 2}, {'stock_id': '920670', 'state': 2}, {'stock_id': '000002', 'zt_max_turnover': 5}]
+    f._on_2121(b, b'')
+    payload = k.build_zt_live_payload('20261210', datetime(2026, 12, 10, 15), f.zt_2120_records, f.zt_2121_records, 5, 5)
+    assert [r['symbol'] for r in payload['broken_rows']] == ['000002']
+    assert [r['symbol'] for r in payload['failed_promote_rows']] == ['000002']
+    assert payload['ladder_sentiment']['max_board'] == 6
+    assert payload['ladder_sentiment']['seal_rate'] == .5
+    response['items'] = []
+    f._on_2120(c, b'')
+    assert f.market['000001'].zt_board == f.market['000001'].zt_seal_yuan == 0
+    assert '000001' not in f.zt_2120_records
+    f.zt_live_path = tmp_path / 'zt_live.json'; f.today_iso = '2026-12-10'
+    f.factor_archiver = k.KplFactorSnapshotArchiver(tmp_path); f._zt_ladder_archived_slices = set()
+    f.conns = [k.StreamConn(str(i), '2120', i) for i in range(1, 6)]
+    for conn in f.conns: conn.sock = object()
+    f._write_zt_live(datetime(2026, 12, 10, 15, 0, 5))
+    assert json.loads(f.zt_live_path.read_text())['today'] == '20261210'
+    path = tmp_path / 'zt_ladder_2026-12-10.json.gz'
+    assert json.loads(gzip.decompress(path.read_bytes()))['archive_slice'] == '15:00:05'
+    f._write_zt_live(datetime(2026, 12, 10, 15, 5))
+    assert json.loads(gzip.decompress(path.read_bytes()))['archive_slice'] == '15:05:00'
+
+
+def test_3004_clears_broken_board(monkeypatch):
+    f = feeder(); f.server_total_3004 = 1; f.args = SimpleNamespace(stride=465)
+    f.slot_map_3004 = {0: {}}; f.market = {}; f.stale_overlap_drops = 0; f.zt_2120_records = {}
+    f.wal = SimpleNamespace(append_line=lambda *a: None)
+    s = k.StockSlot('002685'); s.pc = 10; s.pc_exact = True; s.refresh_limit_rules(); s.zt_board = 2; s.zt_seal_yuan = 0
+    f.market[s.code] = s; f.zt_2120_records[s.code] = {'pid': 2}
+    c = k.StreamConn('a', '3004', 0, 0)
+    def run(price):
+        row = ('002685', '', 0, '', '', price, 0.0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        monkeypatch.setattr(k, 'fast_parse_3004', lambda _: (0, 1, 1, 0, '20261210', [], [row]))
+        f._on_3004(c, b'')
+    run(s.limit_up); assert s.zt_board == 2
+    run(s.limit_up - .02); assert s.zt_board == s.zt_seal_yuan == 0
+    assert s.code not in f.zt_2120_records

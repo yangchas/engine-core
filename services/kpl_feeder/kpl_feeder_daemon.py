@@ -35,6 +35,7 @@ import gc
 import gzip
 import json
 import os
+import re
 from pathlib import Path
 import selectors
 import signal
@@ -1071,6 +1072,51 @@ class StreamingGzipWAL:
                 pass
 
 
+def resolve_exact_lb_days(pid: int, zt_state: str = "", lt_tag: str = "") -> int:
+    if pid < 5:
+        return int(pid)
+    for label in (zt_state, lt_tag):
+        match = re.search(r"(\d+)天(\d+)板", label or "")
+        if match:
+            value = int(match.group(2))
+        else:
+            match = re.search(r"(\d+)(?:连板|板)", label or "")
+            value = int(match.group(1)) if match else 0
+        if value >= 5:
+            return value
+    return int(pid)
+
+
+def build_zt_live_payload(today: str, now: datetime, sealed_records: dict, broken_records: dict,
+                          conns_2120_ok: int, conns_2121_ok: int) -> dict[str, Any]:
+    sealed = sorted(sealed_records.values(), key=lambda r: r["symbol"])
+    codes = {r["symbol"] for r in sealed}
+    failed = sorted((r for r in broken_records.values() if r["pid"] >= 2 and r["symbol"] not in codes),
+                    key=lambda r: (r["pid"], r["symbol"]))
+    broken_by_code = {r["symbol"]: r for r in sorted(broken_records.values(), key=lambda r: r["pid"])
+                      if r["is_broken"] and r["symbol"] not in codes}
+    broken = sorted(broken_by_code.values(), key=lambda r: r["symbol"])
+    def rate(a: int, b: int) -> float | None:
+        return a / (a + b) if a + b else None
+    first_sealed = sum(r["pid"] == 1 for r in sealed)
+    first_broken = sum(r["pid"] == 1 for r in broken)
+    promotion = {}
+    for pid, label in ((2, "1to2"), (3, "2to3"), (4, "3to4"), (5, "4to5plus")):
+        a = sum(r["pid"] == pid for r in sealed)
+        b = sum(r["pid"] == pid for r in failed)
+        promotion[label] = {"promoted": a, "failed": b, "total": a + b, "rate": rate(a, b)}
+    local = now.replace(tzinfo=SHANGHAI) if now.tzinfo is None else now.astimezone(SHANGHAI)
+    return {"schema_version": 1, "source": "kpl_2120_live", "trade_date": f"{today[:4]}-{today[4:6]}-{today[6:]}",
+            "today": today, "updated_at": local.isoformat(timespec="seconds"),
+            "conns_2120_ok": conns_2120_ok, "conns_2120_total": 5,
+            "conns_2121_ok": conns_2121_ok, "conns_2121_total": 5,
+            "sealed_rows": sealed, "broken_rows": broken, "failed_promote_rows": failed,
+            "ladder_sentiment": {"sealed_count": len(sealed), "broken_count": len(broken),
+                "seal_rate": rate(len(sealed), len(broken)), "first_board_sealed": first_sealed,
+                "first_board_broken": first_broken, "first_board_seal_rate": rate(first_sealed, first_broken),
+                "promotion": promotion, "max_board": max((r["lb_days"] for r in sealed), default=0)}}
+
+
 class KplFactorSnapshotArchiver:
     SLICES = (("09:20:00", 92000), ("09:24:00", 92400), ("09:25:05", 92505),
               ("09:30:30", 93030), ("09:32:00", 93200), ("09:35:00", 93500),
@@ -1125,6 +1171,7 @@ class KaipanlaTickdFeeder:
         self.sock_path = self.runtime_dir / "query.sock"
         self.snapshot_path = self.runtime_dir / "current_market.json.gz"
         self.status_path = self.runtime_dir / "status.json"
+        self.zt_live_path = self.runtime_dir / "zt_live.json"
 
         now_dt = datetime.now(SHANGHAI)
         self.today_iso = now_dt.strftime("%Y-%m-%d")
@@ -1155,6 +1202,8 @@ class KaipanlaTickdFeeder:
         self.conns.append(StreamConn("auc_2103", "2103", param_a=8, param_b=300))
         for pid in range(1, 6):
             self.conns.append(StreamConn(f"zt_2120_p{pid}", "2120", param_a=pid, param_b=0))
+        for pid in range(1, 6):
+            self.conns.append(StreamConn(f"pb_2121_p{pid}", "2121", param_a=pid, param_b=0))
         self.pk_conns: list[StreamConn] = []
         for idx in range(args.pk_sockets):
             c = StreamConn(f"pk_2005_{idx}", "2005", param_a=idx, param_b=args.pk_per_socket)
@@ -1166,6 +1215,10 @@ class KaipanlaTickdFeeder:
         self.slot_map_3004: dict[int, dict[int, str]] = {i: {} for i in range(args.shards)}
         self.slot_map_2103: dict[int, str] = {}
         self.slot_map_2120: dict[int, dict[int, str]] = {pid: {} for pid in range(1, 6)}
+        self.slot_map_2121: dict[int, dict[int, str]] = {pid: {} for pid in range(1, 6)}
+        self.zt_2120_records: dict[str, dict[str, Any]] = {}
+        self.zt_2121_records: dict[tuple[int, str], dict[str, Any]] = {}
+        self._zt_ladder_archived_slices: set[str] = set()
         self.pk_code_to_conn: dict[str, StreamConn] = {}
         self.urgent_pk_codes: set[str] = set()
 
@@ -1315,6 +1368,11 @@ class KaipanlaTickdFeeder:
             self.runtime_dir / "wal" / f"deltas_{self.today_yyyymmdd}.tsv.gz",
             max_mb=self.args.max_wal_mb,
         )
+        self.zt_2120_records.clear()
+        self.zt_2121_records.clear()
+        self._zt_ladder_archived_slices.clear()
+        for smap in (*self.slot_map_2120.values(), *self.slot_map_2121.values()):
+            smap.clear()
         for slot in self.market.values():
             if slot.px > 0.0:
                 slot.pc = slot.px
@@ -1392,9 +1450,9 @@ class KaipanlaTickdFeeder:
                 count=c.param_b,
             )
             s.sendall(kgc.make_packet(4, 1, 2103, 1, body=self.harness.encode_aes_gcm(req)))
-        elif c.role == "2120":
+        elif c.role in ("2120", "2121"):
             req = kgc.encode_limit_up_ladder_request(pid_type=c.param_a, order_type=4, sort_type=0)
-            s.sendall(kgc.make_packet(4, 1, 2120, 1, body=self.harness.encode_aes_gcm(req)))
+            s.sendall(kgc.make_packet(4, 1, int(c.role), 1, body=self.harness.encode_aes_gcm(req)))
         elif c.role == "2005":
             pass  # Populated dynamically by _rebalance_pk_focus_pool()
 
@@ -1636,6 +1694,8 @@ class KaipanlaTickdFeeder:
                     self._on_2103(c, body)
                 elif cmd == 2120:
                     self._on_2120(c, body)
+                elif cmd == 2121:
+                    self._on_2121(c, body)
                 elif cmd == 2005:
                     self._on_2005(c, body)
             except Exception as exc:
@@ -1783,8 +1843,10 @@ class KaipanlaTickdFeeder:
             slot.updates += 1
 
             # Clear stale limit-up seal if stock breaks board
-            if slot.zt_seal_yuan > 0 and slot.limit_up > 0.0 and slot.px < slot.limit_up - 0.011:
+            if (slot.zt_seal_yuan > 0 or slot.zt_board > 0) and slot.limit_up > 0.0 and slot.px < slot.limit_up - 0.011:
                 slot.zt_seal_yuan = 0
+                slot.zt_board = 0
+                self.zt_2120_records.pop(code, None)
 
             if not was_seeded and (slot.px != prev_px or slot.amt_yuan != prev_amt or slot.auc_amt != prev_auc):
                 self.wal.append_line(
@@ -1885,16 +1947,65 @@ class KaipanlaTickdFeeder:
                     slot.no_price_limit = True
                 self.market[code] = slot
             slot.seeded_only = False
-            slot.zt_board = pid
+            slot.zt_board = resolve_exact_lb_days(pid, str(item.get("zt_state") or ""), slot.lt_tag)
             slot.zt_seal_yuan = max(0, int(item.get("zt_turnover") or 0))
+            self.zt_2120_records[code] = self._ladder_row(item, pid, slot)
             px = float(item.get("price") or 0.0)
             if px > 0.0 and slot.px <= 0.0:
                 slot.px = px
         if is_full:
             for broken_code in (old_codes - new_codes):
                 slot = self.market.get(broken_code)
-                if slot is not None and slot.zt_board == pid:
+                if slot is not None and self.zt_2120_records.get(broken_code, {}).get("pid") == pid:
                     slot.zt_seal_yuan = 0
+                    slot.zt_board = 0
+                    self.zt_2120_records.pop(broken_code, None)
+
+    @staticmethod
+    def _ladder_row(item: dict, pid: int, slot: StockSlot | None = None) -> dict[str, Any]:
+        mapping = {"symbol": "stock_id", "name": "stock_name", "price": "price", "pct_chg": "increase",
+                   "zt_time": "zt_time", "zt_seal_yuan": "zt_turnover", "zt_max_seal_yuan": "zt_max_turnover",
+                   "zt_reason": "zt_reason", "zt_reason_plate_code": "zt_reason_jump_id", "zt_reason_count": "zt_reason_count",
+                   "zt_state": "zt_state", "state": "state", "tag": "tag", "plate": "plate",
+                   "main_net_yuan": "main_net_amount", "main_buy_yuan": "main_buy", "main_sell_yuan": "main_sell",
+                   "total_turnover_yuan": "total_turnover", "real_mcap_yuan": "real_circulation",
+                   "turnover_rate_pct": "turnover_rate", "amplitude_pct": "amplitude"}
+        row = {out: item.get(key) for out, key in mapping.items()}
+        row["pid"] = pid
+        if slot is not None:
+            row.update(lb_days=slot.zt_board, limit_up=slot.limit_up, pre_close=slot.pc)
+        else:
+            row["is_broken"] = item.get("state") == 2 or (item.get("zt_max_turnover") or 0) > 0
+        return row
+
+    def _on_2121(self, c: StreamConn, body: bytes) -> None:
+        resp = kgc.parse_limit_up_ladder_response(body)
+        if not self._check_packet_day(c, normalize_day_str(resp.get("day"))):
+            return
+        pid = c.param_a
+        items, indexes = resp.get("items") or [], resp.get("indexes") or []
+        total = int(resp.get("total") or 0)
+        smap = self.slot_map_2121[pid]
+        full = not indexes or (total > 0 and len(items) >= total)
+        old = set(smap.values()) if full else set()
+        if full:
+            c.full_frames += 1
+            smap.clear()
+        else:
+            c.delta_frames += 1
+        positions = indexes if not full and len(indexes) == len(items) else range(len(items))
+        c.rows_rx += len(items)
+        for idx, item in zip(positions, items):
+            code = str(item.get("stock_id") or "").strip()
+            previous = smap.pop(idx, None)
+            if previous and previous != code and previous not in smap.values():
+                self.zt_2121_records.pop((pid, previous), None)
+            if not is_sh_sz_equity(code):
+                continue
+            smap[idx] = code
+            self.zt_2121_records[(pid, code)] = self._ladder_row(item, pid)
+        for code in old - set(smap.values()):
+            self.zt_2121_records.pop((pid, code), None)
 
     def _on_2005(self, c: StreamConn, body: bytes) -> None:
         pk = kgc.parse_stock_detail_response(2005, body)
@@ -2079,6 +2190,8 @@ class KaipanlaTickdFeeder:
             "server_total_3004": self.server_total_3004,
             "pk_2005_subscribed": len(self.pk_code_to_conn),
             "zt_2120_sealed_count": zt_sealed,
+            "zt_2121_broken_count": sum(bool(r["is_broken"]) for r in self.zt_2121_records.values()),
+            "zt_live_path": str(self.zt_live_path),
             "auc_2103_sealed_count": auc_sealed,
             "live_today_packets": self.live_today_packets,
             "stale_day_drops": self.stale_day_drops,
@@ -2152,11 +2265,46 @@ class KaipanlaTickdFeeder:
         _fadvise_dontneed_path(tmp)
         tmp.replace(self.checkpoint_path)
 
+    def _write_zt_live(self, now: datetime) -> None:
+        counts = {role: sum(c.sock is not None for c in self.conns if c.role == role) for role in ("2120", "2121")}
+        payload = build_zt_live_payload(self.today_yyyymmdd, now, self.zt_2120_records,
+                                        self.zt_2121_records, counts["2120"], counts["2121"])
+        raw = (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        tmp = self.zt_live_path.with_suffix(".tmp")
+        tmp.write_bytes(raw)
+        os.replace(tmp, self.zt_live_path)
+        if counts["2120"] != 5 or not self.factor_archiver.directory:
+            return
+        local = now.replace(tzinfo=SHANGHAI) if now.tzinfo is None else now.astimezone(SHANGHAI)
+        hms = shanghai_hms(local)
+        label = "15:05:00" if 150500 <= hms <= 150630 else "15:00:05" if 150005 <= hms <= 150135 else ""
+        if not label or label in self._zt_ladder_archived_slices:
+            return
+        path = self.factor_archiver.directory / f"zt_ladder_{self.today_iso}.json.gz"
+        if path.exists():
+            try:
+                with gzip.open(path, "rt", encoding="utf-8") as stream:
+                    previous = json.load(stream)
+                if previous.get("trade_date") != self.today_iso or previous.get("archive_slice") not in ("15:00:05", "15:05:00"):
+                    return
+                if previous["archive_slice"] >= label:
+                    self._zt_ladder_archived_slices.add(label)
+                    return
+            except (OSError, ValueError, TypeError):
+                return
+        payload["archive_slice"] = label
+        self.factor_archiver.directory.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix(".tmp")
+        temp.write_bytes(gzip.compress(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")))
+        os.replace(temp, path)
+        self._zt_ladder_archived_slices.add(label)
+
     def _flush_disk_artifacts(self, *, force: bool = False) -> None:
         now_dt = datetime.now(SHANGHAI)
         if not force and in_cobra_io_quiet_window(now_dt):
             return
         self.wal.flush(force_sync=force)
+        self._write_zt_live(now_dt)
         st = self.build_status()
         tmp_st = self.status_path.with_suffix(".tmp")
         tmp_st.write_text(json.dumps(st, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
