@@ -89,11 +89,12 @@ def probe_market_feed(trade_date: str, *, now: datetime | None = None, redis_cli
                 expected_conns = _number(conn_parts[1]) if len(conn_parts) == 2 else None
                 rss = _number(data.get('rss_mb'))
                 heap = _number(data.get('unicorn_heap_delta_bytes'))
-                updated = _timestamp(data.get('updated_at')) if data.get('updated_at') is not None else datetime.fromtimestamp(path.stat().st_mtime, _TZ)
+                updated_raw = data.get('updated_at') or data.get('now')
+                updated = _timestamp(updated_raw) if updated_raw is not None else datetime.fromtimestamp(path.stat().st_mtime, _TZ)
                 age = (clock - updated).total_seconds() if updated is not None else None
                 result['feeder'] = {'status': data.get('status'), 'live_conns': int(conns) if conns is not None else None,
                     'expected_conns': int(expected_conns) if expected_conns is not None else None,
-                    'rss_mb': rss, 'unicorn_heap_delta_bytes': heap, 'updated_at': data.get('updated_at'), 'status_age_seconds': age}
+                    'rss_mb': rss, 'unicorn_heap_delta_bytes': heap, 'updated_at': updated_raw, 'status_age_seconds': age}
                 if data.get('status') != 'running': reasons.append('feeder_not_running')
                 if conns is None or conns < min_kpl_conns or (expected_conns is not None and expected_conns > 0 and conns < expected_conns): reasons.append('kpl_conns_low')
                 if heap is None or heap > 0: reasons.append('unicorn_heap_leak')

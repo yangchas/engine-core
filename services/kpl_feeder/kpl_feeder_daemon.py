@@ -613,6 +613,8 @@ _AP_TAGS = (b"\x55", b"\x5d", b"\x65", b"\x6d", b"\x75")
 _BP_TAGS = (b"\x7d", b"\x85\x01", b"\x8d\x01", b"\x95\x01", b"\x9d\x01")
 _AV_TAGS = (b"\xa0\x01", b"\xa8\x01", b"\xb0\x01", b"\xb8\x01", b"\xc0\x01")
 _BV_TAGS = (b"\xc8\x01", b"\xd0\x01", b"\xd8\x01", b"\xe0\x01", b"\xe8\x01")
+_KPL_FACTOR_TAGS = (b"\xc8\x02", b"\xd0\x02", b"\xd8\x02", b"\xe0\x02", b"\xe8\x02",
+                    b"\xf0\x02", b"\xf8\x02", b"\x80\x03", b"\x88\x03", b"\x90\x03")
 
 
 def kpl_ext_flags(slot: StockSlot) -> int:
@@ -797,13 +799,46 @@ def encode_tickd_record(
     slot.last_emitted_vol = vol
     slot.last_emitted_mnet = slot.main_net
 
-    factors = (int(slot.main_buy), int(slot.main_sell), int(slot.main_net),
-               int(round(slot.turn_real * 100)), int(slot.real_mcap),
-               int(round(slot.auc_vr * 100)), int(round(slot.speed_pct * 100)),
-               int(round(slot.vol_ratio * 100)), int(slot.zt_board), kpl_ext_flags(slot))
-    for field, value in enumerate(factors, 41):
+    kflg = kpl_ext_flags(slot)
+    if kflg:
+        value = int(slot.main_buy)
         if value:
-            parts.extend((_uvarint(field << 3), _uvarint(value)))
+            parts.append(_KPL_FACTOR_TAGS[0])
+            parts.append(_uvarint(value))
+        value = int(slot.main_sell)
+        if value:
+            parts.append(_KPL_FACTOR_TAGS[1])
+            parts.append(_uvarint(value))
+        value = int(slot.main_net)
+        if value:
+            parts.append(_KPL_FACTOR_TAGS[2])
+            parts.append(_uvarint(value))
+        value = int(round(slot.turn_real * 100))
+        if value:
+            parts.append(_KPL_FACTOR_TAGS[3])
+            parts.append(_uvarint(value))
+        value = int(slot.real_mcap)
+        if value:
+            parts.append(_KPL_FACTOR_TAGS[4])
+            parts.append(_uvarint(value))
+        value = int(round(slot.auc_vr * 100))
+        if value:
+            parts.append(_KPL_FACTOR_TAGS[5])
+            parts.append(_uvarint(value))
+        value = int(round(slot.speed_pct * 100))
+        if value:
+            parts.append(_KPL_FACTOR_TAGS[6])
+            parts.append(_uvarint(value))
+        value = int(round(slot.vol_ratio * 100))
+        if value:
+            parts.append(_KPL_FACTOR_TAGS[7])
+            parts.append(_uvarint(value))
+        value = int(slot.zt_board)
+        if value:
+            parts.append(_KPL_FACTOR_TAGS[8])
+            parts.append(_uvarint(value))
+        parts.append(_KPL_FACTOR_TAGS[9])
+        parts.append(_uvarint(kflg))
     parts.append(slot.proto_static_tail)
     return b"".join(parts)
 
@@ -1418,7 +1453,7 @@ class KaipanlaTickdFeeder:
         if not self.pk_conns:
             return
         high_prio_scored: list[tuple[int, int, str]] = []
-        med_prio: list[tuple[int, str]] = []
+        med_prio: list[tuple[int, int, str]] = []
 
         for code in list(self.urgent_pk_codes):
             if code not in self.pk_code_to_conn:
@@ -1449,9 +1484,14 @@ class KaipanlaTickdFeeder:
             if slot.code in self.pk_code_to_conn:
                 continue
             if hm_s < 92600 and slot.auc_amt >= 15_000_000:
-                med_prio.append((slot.auc_amt, slot.code))
-            elif not slot.no_price_limit and slot.chg_pct >= 0.82 * band_pct and slot.zt_seal_yuan == 0:
-                med_prio.append((slot.amt_yuan, slot.code))
+                med_prio.append((0, slot.auc_amt, slot.code))
+            elif hm_s >= 92600:
+                if not slot.no_price_limit and slot.chg_pct >= 0.82 * band_pct and slot.zt_seal_yuan == 0:
+                    med_prio.append((3, score_amt, slot.code))
+                elif slot.zt_seal_yuan > 0 or slot.zt_board > 0:
+                    med_prio.append((2, score_amt, slot.code))
+                elif slot.amt_yuan >= 100_000_000:
+                    med_prio.append((1, slot.amt_yuan, slot.code))
 
         high_prio_scored.sort(reverse=True)
         high_prio = [code for _, _, code in high_prio_scored]
@@ -1483,10 +1523,10 @@ class KaipanlaTickdFeeder:
                 break
 
         med_prio.sort(reverse=True)
-        for _, code in med_prio:
+        for _, _, code in med_prio:
             placed = False
             for c in self.pk_conns:
-                if c.sock is not None and sub_budget.get(c.name, 0) > 0 and len(c.subscribed_codes) < c.param_b - 2:
+                if c.sock is not None and sub_budget.get(c.name, 0) > 0 and len(c.subscribed_codes) < c.param_b - (2 if hm_s < 92600 else 0):
                     if self._subscribe_2005_code(c, code):
                         sub_budget[c.name] -= 1
                         placed = True
