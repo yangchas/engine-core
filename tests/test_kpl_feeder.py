@@ -1,7 +1,9 @@
 import gzip
+import ast
 import importlib.util
 import struct
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -103,6 +105,48 @@ def test_fail_closed_without_native_dependencies(monkeypatch):
     monkeypatch.setattr(k, 'emu', None)
     with pytest.raises(RuntimeError, match='kaipanla_plate'):
         k.KaipanlaTickdFeeder(SimpleNamespace())
+
+
+def test_harness_explicitly_disables_verbose():
+    tree = ast.parse((SERVICE / 'kpl_feeder_daemon.py').read_text())
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
+             and isinstance(node.func, ast.Attribute) and node.func.attr == 'AuthSignHarness']
+    assert len(calls) == 1
+    assert any(kw.arg == 'verbose' and isinstance(kw.value, ast.Constant)
+               and kw.value.value is False for kw in calls[0].keywords)
+
+
+def test_seed_connects_with_default_td_address(monkeypatch):
+    for name in ('TD_CONFIG', 'TDENGINE_HOST', 'TDENGINE_PORT', 'TDENGINE_USER', 'TDENGINE_PASSWORD'):
+        monkeypatch.delenv(name, raising=False)
+    captured = {}
+
+    class Connection:
+        def cursor(self):
+            return self
+        def execute(self, query):
+            pass
+        def fetchall(self):
+            return []
+        def close(self):
+            pass
+
+    def connect(**kwargs):
+        captured.update(kwargs)
+        return Connection()
+
+    monkeypatch.setitem(sys.modules, 'taos', SimpleNamespace(connect=connect))
+    monkeypatch.setitem(sys.modules, 'redis', SimpleNamespace(Redis=lambda **kwargs: SimpleNamespace(get=lambda key: None, keys=lambda pattern: [])))
+    monkeypatch.setattr(k.Path, 'exists', lambda self: True)
+
+    def run(args, **kwargs):
+        monkeypatch.setattr(sys, 'argv', ['helper', args[-1]])
+        exec(args[2], {})
+        return SimpleNamespace(stderr='', returncode=0, stdout='{}')
+
+    monkeypatch.setattr(k.subprocess, 'run', run)
+    k.load_cobra_static_seed('2026-12-10')
+    assert captured == {'host': '127.0.0.1', 'port': 6030, 'user': 'root', 'password': 'taosdata'}
 
 
 def test_no_forbidden_paths_or_credential():

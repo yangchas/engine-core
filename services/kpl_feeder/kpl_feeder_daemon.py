@@ -189,7 +189,15 @@ has_static = len(out) > 0
 try:
     dt = datetime.date.fromisoformat(today_iso)
     start_iso = (dt - datetime.timedelta(days=100)).isoformat()
-    conn = taos.connect(config=os.environ["TD_CONFIG"])
+    td_kwargs = {
+        "host": os.environ.get("TDENGINE_HOST", "127.0.0.1"),
+        "port": int(os.environ.get("TDENGINE_PORT", "6030")),
+        "user": os.environ.get("TDENGINE_USER", "root"),
+        "password": os.environ.get("TDENGINE_PASSWORD", "taosdata"),
+    }
+    if os.environ.get("TD_CONFIG"):
+        td_kwargs["config"] = os.environ["TD_CONFIG"]
+    conn = taos.connect(**td_kwargs)
     cur = conn.cursor()
     cur.execute(
         f"SELECT symbol, COUNT(*), LAST(close) FROM core_data.daily_kline_v1 "
@@ -1010,7 +1018,7 @@ class KaipanlaTickdFeeder:
             max_mb=args.max_wal_mb,
         )
 
-        self.harness = emu.AuthSignHarness(kgc.SO_PATH, kgc.ASSET_PATH)
+        self.harness = emu.AuthSignHarness(kgc.SO_PATH, kgc.ASSET_PATH, verbose=False)
         self.harness.init_asset()
         self.ssl_ctx, _ = kgc.load_mtls_context()
         self.sel = selectors.DefaultSelector()
