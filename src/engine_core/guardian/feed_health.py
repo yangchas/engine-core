@@ -5,12 +5,16 @@ import argparse
 from datetime import datetime, time
 import json
 import math
+import logging
+import signal
+import sys
+import time as time_module
 import os
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from ..tickd_source_meta import get_trade_date_source, normalize_trade_date
+from ..tickd_source_meta import get_trade_date_source, normalize_trade_date, record_source_provenance
 
 _TZ = ZoneInfo('Asia/Shanghai')
 
@@ -107,11 +111,111 @@ def probe_market_feed(trade_date: str, *, now: datetime | None = None, redis_cli
             client.close()
 
 
-def main() -> int:
+def detect_active_tickd_profile(source_env_path: str | Path | None = None) -> str:
+    path = Path(source_env_path or os.environ.get('TICKD_SOURCE_ENV') or Path.home() / 'tickdwork/source.env')
+    name = path.resolve().name
+    return {'source.kpl.env': 'kpl', 'source.rabbitmq.env': 'rabbitmq'}.get(name, 'unknown')
+
+
+def _contract(status: str, detail: dict[str, Any], error_code: str = '', retryable: bool = False) -> dict[str, Any]:
+    return {'contract': 1, 'status': status, 'error_code': error_code,
+            'retryable': retryable, 'artifacts': [], 'detail': detail}
+
+
+def _read_status(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def reload_kpl_feeder(trade_date: str, *, source_env_path=None, feeder_status_path=None,
+                      registry_path=None, redis_client=None, timeout_seconds: float = 35.0,
+                      poll_interval: float = 0.5, min_kpl_conns: int = 24, min_universe: int = 5000,
+                      kill_fn=os.kill, sleep_fn=time_module.sleep, now_fn=lambda: datetime.now(_TZ)) -> tuple[int, dict[str, Any]]:
+    ymd = normalize_trade_date(trade_date)
+    profile = detect_active_tickd_profile(source_env_path)
+    if profile != 'kpl':
+        return 0, _contract('ok', {'skipped': 'active_source_not_kpl', 'profile': profile, 'trade_date': ymd})
+    path = Path(feeder_status_path or os.environ.get('KPL_FEEDER_STATUS_PATH') or Path.home() / 'tickdwork/kpl_feeder/status.json')
+    pid = _read_status(path).get('pid')
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return 75, _contract('failed', {'trade_date': ymd}, 'KPL_FEEDER_NOT_RUNNING', True)
+    try:
+        kill_fn(pid, signal.SIGHUP)
+    except ProcessLookupError:
+        return 75, _contract('failed', {'old_pid': pid, 'trade_date': ymd}, 'KPL_FEEDER_NOT_RUNNING', True)
+    deadline = time_module.monotonic() + max(0, timeout_seconds)
+    while time_module.monotonic() < deadline:
+        data = _read_status(path)
+        new_pid = data.get('pid')
+        conns = _number(str(data.get('live_conns', '')).split('/')[0])
+        universe = _number(data.get('universe_total_sh_sz'))
+        if (isinstance(new_pid, int) and not isinstance(new_pid, bool) and new_pid > 0 and new_pid != pid
+                and data.get('status') == 'running' and data.get('today') == ymd
+                and conns is not None and conns >= min_kpl_conns and universe is not None and universe >= min_universe):
+            clock = now_fn()
+            clock = clock.replace(tzinfo=_TZ) if clock.tzinfo is None else clock.astimezone(_TZ)
+            meta = {'trade_date': ymd, 'active_source': 'kpl_unix', 'switched_at': clock.isoformat(timespec='seconds'),
+                    'midday_switched': False, 'capabilities': {
+                        'vol_mode': 'cumulative_lots', 'vol_provenance': 'focus_2005_raw_else_vwap_accum',
+                        'amt_mode': 'cumulative_yuan', 'flow_mode': 'tickd_derived_delta',
+                        'orderbook_coverage': 'focus_72_plus_zt_b1a_else_zero',
+                        'auction_rest_coverage': 'focus_72_only_else_zero', 'st_and_ipo_flags': 'stock_static_exact'}}
+            record_source_provenance(meta, registry_path=registry_path)
+            client = redis_client
+            try:
+                if client is None:
+                    import redis
+                    client = redis.Redis.from_url(os.environ.get('REDIS_URL') or 'redis://127.0.0.1:6379', decode_responses=True, socket_timeout=2, socket_connect_timeout=2)
+                payload = json.dumps(meta, ensure_ascii=False, separators=(',', ':'))
+                for key in (f'core:meta:tickd_source:{ymd}', 'core:meta:tickd_source:latest'):
+                    client.setex(key, 7 * 86400, payload)
+            except Exception:
+                logging.getLogger(__name__).warning('Failed to write tickd source metadata to Redis', exc_info=True)
+            finally:
+                if redis_client is None and client is not None:
+                    try:
+                        client.close()
+                    except Exception:
+                        logging.getLogger(__name__).warning('Failed to close Redis client', exc_info=True)
+            return 0, _contract('ok', {'old_pid': pid, 'new_pid': new_pid, 'trade_date': ymd,
+                'live_conns': int(conns), 'universe_total_sh_sz': int(universe), 'rss_mb': data.get('rss_mb')})
+        sleep_fn(min(max(0, poll_interval), max(0, deadline - time_module.monotonic())))
+    return 75, _contract('failed', {'old_pid': pid, 'trade_date': ymd}, 'KPL_FEEDER_RELOAD_TIMEOUT', True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == 'guardian-run':
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument('--mode', choices=('reload-kpl', 'health-check'), required=True)
+        parser.add_argument('--date')
+        args = parser.parse_args(argv[1:])
+        trade_date = args.date
+        if not trade_date:
+            try:
+                incoming = json.load(sys.stdin)
+                trade_date = incoming.get('trade_date') if isinstance(incoming, dict) else None
+            except (ValueError, OSError):
+                pass
+        trade_date = trade_date or datetime.now(_TZ).strftime('%Y-%m-%d')
+        if args.mode == 'reload-kpl':
+            rc, result = reload_kpl_feeder(trade_date)
+        else:
+            detail = probe_market_feed(trade_date)
+            if detail['status'] == 'ok':
+                rc, result = 0, _contract('ok', detail)
+            else:
+                live = detail['in_live_window']
+                rc, result = (75 if live else 10), _contract('failed' if live else 'degraded', detail, 'MARKET_FEED_DEGRADED', live)
+        print(json.dumps(result, ensure_ascii=False, separators=(',', ':')))
+        return rc
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--date', default=datetime.now(_TZ).strftime('%Y-%m-%d'))
     parser.add_argument('--json', action='store_true')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     result = probe_market_feed(args.date)
     print(json.dumps(result, ensure_ascii=False, separators=(',', ':') if args.json else None, indent=None if args.json else 2))
     return 0 if result['status'] == 'ok' else 10

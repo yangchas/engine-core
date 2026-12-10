@@ -5,3 +5,5 @@
 The input `a` and `v` are cumulative turnover and lots; tickd derives instantaneous `iv`, `ia`, and `ln`. Missing order book levels are zero and coverage is declared in source capability metadata.
 
 Release from a committed checkout with `services/kpl_feeder/deploy/release.sh`. The release script smoke-checks the staged release before switching `current`; a failed check removes the staged release and leaves `current` unchanged. Install the unit and environment templates through the normal operations process. Switch with `/home/exedev/services/kpl-feeder/current/tickd-switch.sh kpl [--seed-checkpoint PATH]`, `rabbitmq`, or `status`; `--force-midday` overrides the protected window for emergency use.
+
+Daily 09:05 baseline refresh and 09:16 health checks are scheduled by guardiand, with no systemd timer or cron.

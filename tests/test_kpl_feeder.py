@@ -250,3 +250,12 @@ def test_schema_roundtrip_all_fields():
     s.no_price_limit = False; s.limit_band_bp = 500; s.rebuild_proto_tail()
     rec = k.encode_tickd_record(s, k._uvarint(1), 93000, 1, False)
     assert schema_pb2.DataRecord.FromString(rec).limit_band_bp == 500
+
+
+def test_guardian_reload_wiring():
+    source = (SERVICE / 'kpl_feeder_daemon.py').read_text()
+    assert 'signal.signal(signal.SIGHUP, _on_sig)' in source
+    assert 'reload_sighup' in source
+    assert not (SERVICE / 'deploy/kpl-feeder-reload.timer').exists()
+    assert not (SERVICE / 'deploy/kpl-feeder-reload.service').exists()
+    assert 'kpl-feeder-reload' not in (SERVICE / 'tickd-switch.sh').read_text()
