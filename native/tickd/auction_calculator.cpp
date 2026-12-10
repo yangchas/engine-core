@@ -117,6 +117,9 @@ bool AuctionCalculator::apply_tick(QuoteState& state, const RawTick& tick, Marke
             }
             if (tick.ts_ms >= snap.ts_ms) {
                 if (i != 2 && match_px <= 0) { snap.match_px_milli = 0; snap.match_ts_ms = tick.ts_ms; }
+                snap.auction_net_yuan = tick.auction_net_yuan;
+                snap.main_net_yuan = tick.main_net_yuan;
+                snap.kpl_ext_flags = tick.kpl_ext_flags;
                 snap.ts_ms = tick.ts_ms;
                 snap.latest_pc_milli = tick.pc_milli;
                 snap.match_amt_yuan = calc_match_amt_yuan(tick, MarketPhase::Auction);

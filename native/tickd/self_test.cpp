@@ -812,6 +812,8 @@ bool run_self_test() {
     proto_record->set_real_mcap_yuan(987654321012LL); proto_record->set_auc_vr_bp(456);
     proto_record->set_speed_bp(-789); proto_record->set_vol_ratio_bp(567);
     proto_record->set_zt_board(4); proto_record->set_kpl_ext_flags(2147483648u);
+    proto_record->set_auction_net_yuan(-22939533); proto_record->set_auc_amt_yuan(103027900);
+    proto_record->set_kpl_amt_2m_yuan(8949526);
     if (!expect(proto_batch.SerializeToString(&proto_batch_bytes), "C1900 batch serialize")) return false;
     proto_request.set_compressed_data(proto_batch_bytes);
     if (!expect(proto_request.SerializeToString(&proto_request_bytes) &&
@@ -821,6 +823,14 @@ bool run_self_test() {
     kpl_batch.ticks = {kpl_tick};
     kpl_engine.on_batch(kpl_batch);
     const auto new_fields = kpl_writer.build_q2_fields(kpl_state);
+    const auto field_is = [](const RedisFieldList& fields, const std::string& key, const std::string& value) {
+        for (const auto& field : fields) if (field.first == key && field.second == value) return true;
+        return false;
+    };
+    if (!expect(field_is(new_fields, "amnet", "-22939533") && field_is(new_fields, "aamt", "103027900") &&
+                field_is(new_fields, "kamt2m", "8949526"), "C1905 proto to q2")) return false;
+    if (!expect(!field_is(old_fields, "amnet", "0") && !field_is(old_fields, "aamt", "0") &&
+                !field_is(old_fields, "kamt2m", "0"), "C1905 old q2 omits fields")) return false;
     if (!expect((kpl_state.dirty_mask & DIRTY_KPL_FACTORS) != 0, "C1900 factors dirty")) return false;
     for (const auto& expected : kpl_expected) {
         bool found = false;
@@ -833,6 +843,10 @@ bool run_self_test() {
         if (!expect(found, "C1900 core output unchanged")) return false;
     }
     kpl_writer.mark_q2_written(kpl_state, kpl_batch.logical_ts_ms);
+    kpl_tick.auction_net_yuan--;
+    kpl_batch.ticks = {kpl_tick}; kpl_engine.on_batch(kpl_batch);
+    if (!expect((kpl_state.dirty_mask & DIRTY_KPL_FACTORS) != 0, "C1905 auction net dirty")) return false;
+    kpl_writer.mark_q2_written(kpl_state, kpl_batch.logical_ts_ms);
     kpl_tick.main_net_yuan--;
     kpl_batch.ticks = {kpl_tick}; kpl_engine.on_batch(kpl_batch);
     if (!expect((kpl_state.dirty_mask & DIRTY_KPL_FACTORS) != 0, "C1900 net-only dirty")) return false;
@@ -841,12 +855,14 @@ bool run_self_test() {
     kpl_batch.ticks = {kpl_tick}; kpl_engine.on_batch(kpl_batch);
     if (!expect((kpl_state.dirty_mask & DIRTY_KPL_FACTORS) != 0, "C1900 board-only dirty")) return false;
     kpl_engine.on_clock(kpl_batch.logical_ts_ms + 86400000);
-    if (!expect(kpl_state.kpl_ext_flags == 0 && kpl_state.main_net_yuan == 0 && kpl_state.zt_board == 0,
+    if (!expect(kpl_state.kpl_ext_flags == 0 && kpl_state.main_net_yuan == 0 && kpl_state.zt_board == 0 &&
+                kpl_state.auction_net_yuan == 0 && kpl_state.auc_amt_yuan == 0 && kpl_state.kpl_amt_2m_yuan == 0,
                 "C1900 cross-day reset")) return false;
     proto_record->clear_main_buy(); proto_record->clear_main_sell(); proto_record->clear_main_net();
     proto_record->clear_turn_real_bp(); proto_record->clear_real_mcap_yuan(); proto_record->clear_auc_vr_bp();
     proto_record->clear_speed_bp(); proto_record->clear_vol_ratio_bp(); proto_record->clear_zt_board();
     proto_record->clear_kpl_ext_flags();
+    proto_record->clear_auction_net_yuan(); proto_record->clear_auc_amt_yuan(); proto_record->clear_kpl_amt_2m_yuan();
     proto_record->set_no_price_limit(true);
     if (!expect(proto_batch.SerializeToString(&proto_batch_bytes), "C1771 no-limit serialize")) return false;
     proto_request.set_compressed_data(proto_batch_bytes);
@@ -1567,6 +1583,36 @@ bool run_self_test() {
         c977_batch.ticks.push_back(tick);
     }
     if (!expect(c977_batch.ticks.size() == 5225, "C977 real TD candidate fixture")) return false;
+    // C1905: compare full and a2 projections with and without capability bits.
+    for (int mode = 0; mode < 2; ++mode) {
+        EngineCore candidate(config); candidate.initialize();
+        RawTick tick = c977_batch.ticks.front();
+        tick.ts_ms = make_local_ts_ms(2026, 11, 11, 9, 19, 59);
+        tick.auction_net_yuan = -22939533; tick.main_net_yuan = 58603280;
+        tick.auc_amt_yuan = 103027900; tick.kpl_amt_2m_yuan = 8949526;
+        tick.kpl_ext_flags = mode ? ((1u << 0) | (1u << 6) | (1u << 7) | (1u << 8)) : 0;
+        TickBatch batch; batch.logical_ts_ms = tick.ts_ms; batch.ticks = {tick};
+        candidate.on_batch(batch);
+        for (int i = 0; i < 3; ++i) {
+            SnapshotTriggerState trigger; trigger.emit_a20 = i == 0; trigger.emit_a24 = i == 1; trigger.emit_a25 = i == 2;
+            const char* tag = i == 0 ? "0920" : i == 1 ? "0924" : "0925";
+            const auto commands = redis_writer.build_a2_commands(candidate.quote_store(), trigger, tick.ts_ms);
+            bool full = false, a2 = false;
+            for (const auto& cmd : commands) {
+                if (cmd.key == std::string("core:auction:full:2026-11-11:") + tag) {
+                    const bool an = cmd.value.find("\"auction_net_yuan\":-22939533") != std::string::npos;
+                    const bool mn = cmd.value.find("\"main_net_yuan\":58603280") != std::string::npos;
+                    full = !cmd.value.empty() && (mode ? an && mn : cmd.value.find("\"auction_net_yuan\"") == std::string::npos && cmd.value.find("\"main_net_yuan\"") == std::string::npos);
+                }
+                if (cmd.key == std::string("a2:20261111:") + tag) for (const auto& field : cmd.fields) if (field.first == "top_amt") {
+                    const bool an = field.second.find("\"an\":-22939533") != std::string::npos;
+                    const bool mn = field.second.find("\"mn\":58603280") != std::string::npos;
+                    a2 = field.second != "[]" && (mode ? an && mn : field.second.find("\"an\"") == std::string::npos && field.second.find("\"mn\"") == std::string::npos);
+                }
+            }
+            if (!expect(full && a2, "C1905 cutoff full and a2 fields")) return false;
+        }
+    }
     EngineCore c977_engine(config); c977_engine.initialize();
     const auto c977_stats = c977_engine.on_batch(c977_batch);
     const auto c977_commands = redis_writer.build_a2_commands(c977_engine.quote_store(), c977_stats.snapshot_trigger, c977_batch.logical_ts_ms);

@@ -77,6 +77,9 @@ SourceTickRecord from_proto_record(const dataservice::DataRecord& record) {
     source.speed_bp = record.speed_bp();
     source.vol_ratio_bp = record.vol_ratio_bp();
     source.zt_board = record.zt_board();
+    source.auction_net_yuan = record.auction_net_yuan();
+    source.auc_amt_yuan = record.auc_amt_yuan();
+    source.kpl_amt_2m_yuan = record.kpl_amt_2m_yuan();
     source.kpl_ext_flags = record.kpl_ext_flags();
     return source;
 }

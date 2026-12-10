@@ -18,6 +18,9 @@ struct AuctionFullCutoff {
     int64_t match_amt_yuan = 0;
     int64_t rest_bid_amt_yuan = 0;
     int64_t rest_ask_amt_yuan = 0;
+    int64_t auction_net_yuan = 0;
+    int64_t main_net_yuan = 0;
+    uint32_t kpl_ext_flags = 0;
 };
 
 struct AuctionState {

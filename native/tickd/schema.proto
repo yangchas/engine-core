@@ -58,6 +58,9 @@ message DataRecord {
   int32 vol_ratio_bp = 48;
   int32 zt_board = 49;
   uint32 kpl_ext_flags = 50;
+  int64 auction_net_yuan = 51;
+  int64 auc_amt_yuan = 52;
+  int64 kpl_amt_2m_yuan = 53;
 }
 
 message DataBatch {

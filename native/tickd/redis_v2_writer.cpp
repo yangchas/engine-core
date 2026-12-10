@@ -204,6 +204,9 @@ RedisFieldList RedisV2Writer::build_q2_fields(const QuoteState& state) const {
         fields.emplace_back("vr", std::to_string(state.vol_ratio_bp));
         fields.emplace_back("ztb", std::to_string(state.zt_board));
         fields.emplace_back("kflg", std::to_string(state.kpl_ext_flags));
+        fields.emplace_back("amnet", std::to_string(state.auction_net_yuan));
+        fields.emplace_back("aamt", std::to_string(state.auc_amt_yuan));
+        fields.emplace_back("kamt2m", std::to_string(state.kpl_amt_2m_yuan));
     }
     return fields;
 }
@@ -430,7 +433,10 @@ std::vector<RedisCommand> RedisV2Writer::build_a2_commands(
                      << ",\"rank_amount\":" << i + 1
                      << ",\"src\":\"" << (matched ? "auction_match" : available ? "indicative_bid_ask_mid" : "missing") << "\""
                      << ",\"ask_amount_yuan\":" << snap.rest_ask_amt_yuan
-                     << ",\"tick_ts_ms\":" << snap.ts_ms << "}";
+                     << ",\"tick_ts_ms\":" << snap.ts_ms;
+                if (snap.kpl_ext_flags & (1u << 6)) json << ",\"auction_net_yuan\":" << snap.auction_net_yuan;
+                if (snap.kpl_ext_flags & (1u << 0)) json << ",\"main_net_yuan\":" << snap.main_net_yuan;
+                json << "}";
             }
             json << '}';
             RedisCommand command;
@@ -777,8 +783,10 @@ std::string RedisV2Writer::build_top_json(
             << "\"am\":" << state.auction.match_amt_yuan << ","
             << "\"br\":" << state.auction.rest_bid_amt_yuan << ","
             << "\"ar\":" << state.auction.rest_ask_amt_yuan << ","
-            << "\"ls\":" << static_cast<int>(state.limit_state)
-            << "}";
+            << "\"ls\":" << static_cast<int>(state.limit_state);
+        if (state.kpl_ext_flags & (1u << 6)) oss << ",\"an\":" << state.auction_net_yuan;
+        if (state.kpl_ext_flags & (1u << 0)) oss << ",\"mn\":" << state.main_net_yuan;
+        oss << "}";
     }
     oss << "]";
     return oss.str();
