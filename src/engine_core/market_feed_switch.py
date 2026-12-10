@@ -21,13 +21,13 @@ SOURCE_SPECS = {
     'kpl': {'wire_source': 'kpl_unix', 'env_profile': 'source.kpl.env', 'requires_feeder_service': True,
             'capabilities': {'vol_mode': 'cumulative_lots', 'vol_provenance': 'focus_2005_raw_else_vwap_accum',
                 'amt_mode': 'cumulative_yuan', 'flow_mode': 'tickd_derived_delta',
-                'orderbook_coverage': 'focus_72_plus_zt_b1a_else_zero', 'auction_rest_coverage': 'focus_72_only_else_zero',
-                'st_and_ipo_flags': 'stock_static_exact'}},
+                'orderbook_coverage': 'focus_144_plus_zt_b1a_else_zero', 'auction_rest_coverage': 'focus_144_only_else_zero',
+                'kpl_native_factors': True, 'st_and_ipo_flags': 'stock_static_exact'}},
     'rabbitmq': {'wire_source': 'rabbitmq', 'env_profile': 'source.rabbitmq.env', 'requires_feeder_service': False,
             'capabilities': {'vol_mode': 'cumulative_lots', 'vol_provenance': 'exchange_raw',
                 'amt_mode': 'cumulative_yuan', 'flow_mode': 'tickd_derived_delta',
                 'orderbook_coverage': 'full_5level', 'auction_rest_coverage': 'full_5level',
-                'st_and_ipo_flags': 'code_prefix_inferred'}},
+                'kpl_native_factors': False, 'st_and_ipo_flags': 'code_prefix_inferred'}},
 }
 
 

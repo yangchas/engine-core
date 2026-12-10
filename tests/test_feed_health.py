@@ -49,6 +49,12 @@ def test_healthy_and_live_faults(probe):
     assert 'wall_lag_exceeded' in run(runtime=NOW - timedelta(minutes=80))['reasons']
 
 
+def test_dynamic_connection_count(probe):
+    run, _ = probe
+    assert run(feeder={'live_conns': '30/30'})['status'] == 'ok'
+    assert 'kpl_conns_low' in run(feeder={'live_conns': '29/30'})['reasons']
+
+
 @pytest.mark.parametrize(('field', 'value', 'reason'), [
     ('live_conns', 23, 'kpl_conns_low'),
     ('unicorn_heap_delta_bytes', 1, 'unicorn_heap_leak'),
