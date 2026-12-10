@@ -53,6 +53,22 @@ def test_pipeline():
     assert client.calls == ['pipeline', 'q2:a', 'q2:b']
 
 
+def test_default_client_is_closed(monkeypatch):
+    import redis
+
+    class Client:
+        closed = False
+        def close(self): self.closed = True
+
+    client = Client()
+    urls = []
+    monkeypatch.delenv('REDIS_URL', raising=False)
+    monkeypatch.setattr(redis.Redis, 'from_url', lambda url, **kwargs: urls.append(url) or client)
+    assert f.fetch_live_kpl_factors([]) == {}
+    assert urls == ['redis://127.0.0.1:6379/0']
+    assert client.closed
+
+
 def test_archiver_round_trip(tmp_path):
     s = k.StockSlot('002685'); s.main_net = -1234567; s.turn_real = 1.23
     archiver = k.KplFactorSnapshotArchiver(tmp_path)
@@ -64,4 +80,4 @@ def test_archiver_round_trip(tmp_path):
     assert row['mnet'] == -1234567 and row['main_net_yuan'] == -1234567 and row['turn_real_pct'] == 1.23
     assert row['auc_vr'] is None and row['has_l2_flow'] is True
     assert f.load_pit_kpl_snapshot('20261210', '09:25:05', factors_dir=tmp_path) == {}
-    assert f.load_pit_kpl_snapshot('20261211', factors_dir=tmp_path) == {}
+    assert f.load_pit_kpl_snapshot('20261211', factors_dir=tmp_path) == []

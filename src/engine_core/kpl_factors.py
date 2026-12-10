@@ -86,24 +86,29 @@ def _day(value: str) -> str:
 
 def fetch_live_kpl_factors(symbols: Iterable[str] | None = None, *, trade_date: str | None = None,
                            redis_client: Any = None, q2_prefix: str = 'q2:') -> dict[str, KplFactorSnapshot]:
-    if redis_client is None:
+    owned = redis_client is None
+    if owned:
         import redis
-        redis_client = redis.Redis.from_url(os.environ.get('REDIS_URL') or 'redis://127.0.0.1:6380/0', socket_timeout=2, socket_connect_timeout=2)
-    if symbols is None:
-        compact = _day(trade_date).replace('-', '') if trade_date else date.today().strftime('%Y%m%d')
-        symbols = redis_client.smembers(f'q2:active:{compact}')
-    names = sorted({_text(symbol) for symbol in symbols})
-    if not names:
-        return {}
-    pipe = redis_client.pipeline(transaction=False)
-    for symbol in names:
-        pipe.hmget(f'{q2_prefix}{symbol}', *Q2_KPL_FIELDS)
-    result = {}
-    for symbol, row in zip(names, pipe.execute(), strict=True):
-        snapshot = parse_q2_kpl_factors(symbol, dict(zip(Q2_KPL_FIELDS, row, strict=True)))
-        if snapshot is not None:
-            result[symbol] = snapshot
-    return result
+        redis_client = redis.Redis.from_url(os.environ.get('REDIS_URL') or 'redis://127.0.0.1:6379/0', socket_timeout=2, socket_connect_timeout=2)
+    try:
+        if symbols is None:
+            compact = _day(trade_date).replace('-', '') if trade_date else date.today().strftime('%Y%m%d')
+            symbols = redis_client.smembers(f'q2:active:{compact}')
+        names = sorted({_text(symbol) for symbol in symbols})
+        if not names:
+            return {}
+        pipe = redis_client.pipeline(transaction=False)
+        for symbol in names:
+            pipe.hmget(f'{q2_prefix}{symbol}', *Q2_KPL_FIELDS)
+        result = {}
+        for symbol, row in zip(names, pipe.execute(), strict=True):
+            snapshot = parse_q2_kpl_factors(symbol, dict(zip(Q2_KPL_FIELDS, row, strict=True)))
+            if snapshot is not None:
+                result[symbol] = snapshot
+        return result
+    finally:
+        if owned:
+            redis_client.close()
 
 
 def default_kpl_factors_dir(core_data_root=None) -> Path:
@@ -114,7 +119,7 @@ def load_pit_kpl_snapshot(trade_date: str, slice_label: str | None = None, *, fa
     path = Path(factors_dir).expanduser() if factors_dir is not None else default_kpl_factors_dir()
     path = path / f'{_day(trade_date)}.jsonl.gz'
     if not path.exists():
-        return {}
+        return [] if slice_label is None else {}
     summaries = []
     with gzip.open(path, 'rt', encoding='utf-8') as stream:
         for line in stream:
