@@ -16,7 +16,10 @@ KPL_FLAG_MOMENTUM = 1 << 2
 KPL_FLAG_AUC_VR = 1 << 3
 KPL_FLAG_ZT_BOARD = 1 << 4
 KPL_FLAG_EXACT_5LEVEL = 1 << 5
-Q2_KPL_FIELDS = ("mbuy", "msell", "mnet", "tr", "rmc", "avr", "kspd", "vr", "ztb", "kflg")
+KPL_FLAG_AUC_NET = 1 << 6
+KPL_FLAG_AUC_AMT = 1 << 7
+KPL_FLAG_KPL_AMT_2M = 1 << 8
+Q2_KPL_FIELDS = ("mbuy", "msell", "mnet", "tr", "rmc", "avr", "kspd", "vr", "ztb", "kflg", "amnet", "aamt", "kamt2m")
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +35,9 @@ class KplFactorSnapshot:
     vol_ratio: float | None
     auc_vr: float | None
     zt_board: int
+    auction_net_yuan: int | None
+    auc_amt_yuan: int | None
+    kpl_amt_2m_yuan: int | None
 
     @property
     def has_l2_flow(self) -> bool: return bool(self.kpl_ext_flags & KPL_FLAG_L2_FLOW)
@@ -46,9 +52,16 @@ class KplFactorSnapshot:
     @property
     def has_exact_5level_book(self) -> bool: return bool(self.kpl_ext_flags & KPL_FLAG_EXACT_5LEVEL)
 
+    @property
+    def has_auc_net(self) -> bool: return bool(self.kpl_ext_flags & KPL_FLAG_AUC_NET)
+    @property
+    def has_auc_amt(self) -> bool: return bool(self.kpl_ext_flags & KPL_FLAG_AUC_AMT)
+    @property
+    def has_kpl_amt_2m(self) -> bool: return bool(self.kpl_ext_flags & KPL_FLAG_KPL_AMT_2M)
+
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
-        for name in ('has_l2_flow', 'has_chip_mcap', 'has_momentum', 'has_auc_vr', 'has_zt_board', 'has_exact_5level_book'):
+        for name in ('has_l2_flow', 'has_chip_mcap', 'has_momentum', 'has_auc_vr', 'has_zt_board', 'has_exact_5level_book', 'has_auc_net', 'has_auc_amt', 'has_kpl_amt_2m'):
             result[name] = getattr(self, name)
         return result
 
@@ -77,6 +90,9 @@ def parse_q2_kpl_factors(symbol: str, q2_hash: Mapping[str, Any]) -> KplFactorSn
         real_mcap_yuan=number('rmc', KPL_FLAG_CHIP_MCAP), speed_pct=number('kspd', KPL_FLAG_MOMENTUM, True),
         vol_ratio=number('vr', KPL_FLAG_MOMENTUM, True), auc_vr=number('avr', KPL_FLAG_AUC_VR, True),
         zt_board=number('ztb', KPL_FLAG_ZT_BOARD) or 0,
+        auction_net_yuan=number('amnet', KPL_FLAG_AUC_NET),
+        auc_amt_yuan=number('aamt', KPL_FLAG_AUC_AMT),
+        kpl_amt_2m_yuan=number('kamt2m', KPL_FLAG_KPL_AMT_2M),
     )
 
 
@@ -131,7 +147,7 @@ def load_pit_kpl_snapshot(trade_date: str, slice_label: str | None = None, *, fa
                 for row in record['rows']:
                     columns = dict(zip(record['columns'], row, strict=True))
                     q2 = dict(columns)
-                    for q2_name, archive_name in (('tr', 'tr_bp'), ('avr', 'avr_bp'), ('kspd', 'kspd_bp'), ('vr', 'vr_bp')):
+                    for q2_name, archive_name in (('tr', 'tr_bp'), ('avr', 'avr_bp'), ('kspd', 'kspd_bp'), ('vr', 'vr_bp'), ('amnet', 'auc_net'), ('aamt', 'auc_amt'), ('kamt2m', 'kamt2m')):
                         q2[q2_name] = columns.get(archive_name)
                     symbol = _text(columns['code'])
                     snapshot = parse_q2_kpl_factors(symbol, q2)
