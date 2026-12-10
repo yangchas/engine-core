@@ -466,6 +466,13 @@ def _health_probes(root: Path, trade_date: str | None = None, auto_heal: bool = 
         probes["catalog"] = {"status": "failed", "reason": type(exc).__name__}
     if trade_date:
         try:
+            from .feed_health import probe_market_feed
+            probes["market_feed"] = probe_market_feed(
+                trade_date, registry_path=root / "tickd_source_registry.jsonl"
+            )
+        except Exception as exc:
+            probes["market_feed"] = {"status": "degraded", "reason": type(exc).__name__}
+        try:
             from ..data_pipeline.plate_stock_index import verify_plate_reference
             res = verify_plate_reference(trade_date, auto_heal=auto_heal)
             res_status = "ok" if res.get("status") == "OK" else "degraded" if res.get("status") == "DEGRADED" else "failed"
