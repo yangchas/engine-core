@@ -61,6 +61,9 @@ KPL_FLAG_MOMENTUM = 1 << 2
 KPL_FLAG_AUC_VR = 1 << 3
 KPL_FLAG_ZT_BOARD = 1 << 4
 KPL_FLAG_EXACT_5LEVEL = 1 << 5
+KPL_FLAG_AUC_NET = 1 << 6
+KPL_FLAG_AUC_AMT = 1 << 7
+KPL_FLAG_KPL_AMT_2M = 1 << 8
 
 _PACK_CORE6 = struct.Struct("<BfBfBfBfBfBf").pack
 _PACK_F = struct.Struct("<f").pack
@@ -261,7 +264,7 @@ class StockSlot:
         "turn_real", "speed_pct", "real_mcap",
         "main_buy", "main_sell", "main_net", "last_emitted_amt", "last_emitted_vol", "last_emitted_mnet",
         "vol_ratio", "turn_circ", "circ_mcap", "tot_mcap",
-        "auc_vr", "auc_amt", "auc_chg", "amt_2m",
+        "auc_vr", "auc_amt", "auc_chg", "amt_2m", "auc_net_yuan", "auc_net_valid",
         "auc_seal_yuan", "zt_seal_yuan", "zt_board",
         "pk_active", "pk_updated_mono", "pk_bp", "pk_bv", "pk_ap", "pk_av",
         "primary_shard", "primary_rx_mono", "rank_idx",
@@ -315,6 +318,8 @@ class StockSlot:
         self.auc_amt = 0
         self.auc_chg = 0.0
         self.amt_2m = 0
+        self.auc_net_yuan = 0
+        self.auc_net_valid = False
 
         self.auc_seal_yuan = 0
         self.zt_seal_yuan = 0
@@ -614,13 +619,19 @@ _BP_TAGS = (b"\x7d", b"\x85\x01", b"\x8d\x01", b"\x95\x01", b"\x9d\x01")
 _AV_TAGS = (b"\xa0\x01", b"\xa8\x01", b"\xb0\x01", b"\xb8\x01", b"\xc0\x01")
 _BV_TAGS = (b"\xc8\x01", b"\xd0\x01", b"\xd8\x01", b"\xe0\x01", b"\xe8\x01")
 _KPL_FACTOR_TAGS = (b"\xc8\x02", b"\xd0\x02", b"\xd8\x02", b"\xe0\x02", b"\xe8\x02",
-                    b"\xf0\x02", b"\xf8\x02", b"\x80\x03", b"\x88\x03", b"\x90\x03")
+                    b"\xf0\x02", b"\xf8\x02", b"\x80\x03", b"\x88\x03", b"\x90\x03",
+                    b"\x98\x03", b"\xa0\x03", b"\xa8\x03")
 
 
 def kpl_ext_flags(slot: StockSlot) -> int:
+    flags = KPL_FLAG_AUC_NET if slot.auc_net_valid else 0
     if slot.seeded_only:
-        return 0
-    flags = KPL_FLAG_L2_FLOW | KPL_FLAG_CHIP_MCAP | KPL_FLAG_MOMENTUM
+        return flags
+    flags |= KPL_FLAG_L2_FLOW | KPL_FLAG_CHIP_MCAP | KPL_FLAG_MOMENTUM
+    if slot.auc_amt > 0:
+        flags |= KPL_FLAG_AUC_AMT
+    if slot.amt_2m > 0:
+        flags |= KPL_FLAG_KPL_AMT_2M
     if slot.auc_vr > 0:
         flags |= KPL_FLAG_AUC_VR
     if slot.zt_board > 0:
@@ -839,6 +850,10 @@ def encode_tickd_record(
             parts.append(_uvarint(value))
         parts.append(_KPL_FACTOR_TAGS[9])
         parts.append(_uvarint(kflg))
+        for tag, value in zip(_KPL_FACTOR_TAGS[10:13], (slot.auc_net_yuan, slot.auc_amt, slot.amt_2m)):
+            if value:
+                parts.append(tag)
+                parts.append(_uvarint(int(value)))
     parts.append(slot.proto_static_tail)
     return b"".join(parts)
 
@@ -1061,7 +1076,7 @@ class KplFactorSnapshotArchiver:
               ("09:30:30", 93030), ("09:32:00", 93200), ("09:35:00", 93500),
               ("09:40:00", 94000), ("09:45:00", 94500), ("15:00:05", 150005))
     COLUMNS = ("code", "px", "amt", "mbuy", "msell", "mnet", "tr_bp", "rmc", "avr_bp",
-               "kspd_bp", "vr_bp", "ztb", "kflg", "auc_amt", "auc_seal", "zt_seal", "plate", "lt_tag")
+               "kspd_bp", "vr_bp", "ztb", "kflg", "auc_amt", "auc_seal", "zt_seal", "plate", "lt_tag", "auc_net", "kamt2m")
 
     def __init__(self, directory: str | Path) -> None:
         self.directory = Path(directory) if directory else None
@@ -1088,7 +1103,7 @@ class KplFactorSnapshotArchiver:
             rows = [[s.code, s.px, s.amt_yuan, s.main_buy, s.main_sell, s.main_net,
                      int(round(s.turn_real * 100)), s.real_mcap, int(round(s.auc_vr * 100)),
                      int(round(s.speed_pct * 100)), int(round(s.vol_ratio * 100)), s.zt_board,
-                     kpl_ext_flags(s), s.auc_amt, s.auc_seal_yuan, s.zt_seal_yuan, s.plate, s.lt_tag]
+                     kpl_ext_flags(s), s.auc_amt, s.auc_seal_yuan, s.zt_seal_yuan, s.plate, s.lt_tag, s.auc_net_yuan, s.amt_2m]
                     for s in market.values() if not s.seeded_only]
             record = {"schema_version": 1, "trade_date": day, "slice": label,
                       "captured_at": now.isoformat(timespec="seconds"), "columns": self.COLUMNS, "rows": rows}
@@ -1216,6 +1231,9 @@ class KaipanlaTickdFeeder:
                         slot.vol_lots = int(row.get("vol", 0))
                         slot.main_net = int(row.get("mnet", 0))
                         slot.auc_amt = int(row.get("auc_amt", 0))
+                        slot.auc_net_yuan = int(row.get("auc_net", 0))
+                        slot.auc_net_valid = bool(row.get("auc_net_valid", False))
+                        slot.amt_2m = int(row.get("amt_2m", 0))
                         slot.auc_seal_yuan = int(row.get("auc_seal", 0))
                         slot.zt_seal_yuan = int(row.get("zt_seal", 0))
                         slot.refresh_limit_rules()
@@ -1311,6 +1329,9 @@ class KaipanlaTickdFeeder:
             slot.main_sell = 0
             slot.main_net = 0
             slot.auc_amt = 0
+            slot.auc_net_yuan = 0
+            slot.auc_net_valid = False
+            slot.amt_2m = 0
             slot.auc_chg = 0.0
             slot.auc_seal_yuan = 0
             slot.zt_seal_yuan = 0
@@ -1803,6 +1824,13 @@ class KaipanlaTickdFeeder:
                     slot.no_price_limit = True
                 self.market[code] = slot
             slot.seeded_only = False
+            net_raw = item.get("auction_net_amount_raw")
+            if net_raw is not None and str(net_raw).strip():
+                try:
+                    slot.auc_net_yuan = int(round(float(net_raw)))
+                    slot.auc_net_valid = True
+                except (ValueError, TypeError, OverflowError):
+                    pass
             seal_raw = str(item.get("limit_bid_amount_raw") or "").strip()
             auc_amt_raw = str(item.get("auction_turnover_raw") or "").strip()
             try:
@@ -2102,11 +2130,14 @@ class KaipanlaTickdFeeder:
                 "vol": s.vol_lots,
                 "mnet": s.main_net,
                 "auc_amt": s.auc_amt,
+                "auc_net": s.auc_net_yuan,
+                "auc_net_valid": s.auc_net_valid,
+                "amt_2m": s.amt_2m,
                 "auc_seal": s.auc_seal_yuan,
                 "zt_seal": s.zt_seal_yuan,
             }
             for s in self.market.values()
-            if not s.seeded_only or s.amt_yuan > 0
+            if not s.seeded_only or s.amt_yuan > 0 or s.auc_net_valid
         }
         if not compact:
             return

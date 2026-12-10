@@ -132,7 +132,7 @@ def test_factor_tags_are_precompiled(monkeypatch):
         calls.append(value); return original(value)
     monkeypatch.setattr(k, '_uvarint', record)
     k.encode_tickd_record(s, original(1), 93000, 1, False)
-    assert not set(range(41 * 8, 51 * 8, 8)).intersection(calls)
+    assert not set(range(41 * 8, 54 * 8, 8)).intersection(calls)
     s.seeded_only = True; calls.clear()
     k.encode_tickd_record(s, original(1), 93000, 1, False)
     assert 123 not in calls
@@ -265,6 +265,7 @@ def test_schema_roundtrip_all_fields():
     s.pc = 10; s.px = 11; s.open_px = 9; s.high_px = 12; s.low_px = 8
     s.amt_yuan = 5000; s.vol_lots = 100; s.main_net = -1234567
     s.main_buy = 2000000; s.main_sell = 3234567; s.turn_real = 12.34; s.real_mcap = 8800000000
+    s.auc_net_yuan = -22939533; s.auc_net_valid = True; s.auc_amt = 103027900; s.amt_2m = 8949526
     s.auc_vr = 3.45; s.speed_pct = -1.85; s.vol_ratio = 2.50; s.zt_board = 3
     s.last_emitted_amt = 1000; s.last_emitted_vol = 10; s.last_emitted_mnet = 100
     s.pk_active = True; s.pk_ap = (11., 12., 13., 14., 15.); s.pk_bp = (9., 8., 7., 6., 5.)
@@ -282,8 +283,8 @@ def test_schema_roundtrip_all_fields():
     for i in range(5):
         for prefix, values in [('ap', s.pk_ap), ('bp', s.pk_bp), ('av', s.pk_av), ('bv', s.pk_bv)]:
             expected[f'{prefix}{i + 1}'] = values[i]
-    expected.update(main_buy=2000000, main_sell=3234567, main_net=-1234567, turn_real_bp=1234, real_mcap_yuan=8800000000, auc_vr_bp=345, speed_bp=-185, vol_ratio_bp=250, zt_board=3, kpl_ext_flags=63)
-    expected.update(auction_net_yuan=0, auc_amt_yuan=0, kpl_amt_2m_yuan=0)
+    expected.update(main_buy=2000000, main_sell=3234567, main_net=-1234567, turn_real_bp=1234, real_mcap_yuan=8800000000, auc_vr_bp=345, speed_bp=-185, vol_ratio_bp=250, zt_board=3, kpl_ext_flags=511)
+    expected.update(auction_net_yuan=-22939533, auc_amt_yuan=103027900, kpl_amt_2m_yuan=8949526)
     assert len(expected) == 53
     assert {field.name: getattr(batch.records[0], field.name) for field in batch.records[0].DESCRIPTOR.fields} == expected
     assert batch.batch_id == 'kpl-7' and batch.sent_at == 123456
@@ -320,7 +321,24 @@ def test_factor_snapshots_restart_and_windows(tmp_path, monkeypatch):
         records = [json.loads(line) for line in stream]
     assert [r['slice'] for r in records] == ['09:20:00', '09:24:00']
     assert records[0]['columns'] == list(k.KplFactorSnapshotArchiver.COLUMNS)
-    assert records[0]['rows'] == [['002685', 11, 0, 0, 0, -1234567, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, '', '']]
+    assert records[0]['rows'] == [['002685', 11, 0, 0, 0, -1234567, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, '', '', 0, 0]]
     assert evicted == [path, path]
     assert k.build_arg_parser().parse_args([]).pk_sockets == 12
     assert k.build_arg_parser().parse_args(['--factor-snapshot-dir', '']).factor_snapshot_dir == ''
+
+
+def test_2103_auction_net_independent(monkeypatch):
+    feeder = object.__new__(k.KaipanlaTickdFeeder)
+    feeder.market = {}; feeder.slot_map_2103 = {}
+    feeder._check_packet_day = lambda c, day: True
+    c = SimpleNamespace(full_frames=0, delta_frames=0, rows_rx=0)
+    response = {'items': [{'stock_id': '002685', 'auction_net_amount_raw': '-22939533'}]}
+    monkeypatch.setattr(k, 'kgc', SimpleNamespace(parse_da_ban_stock_list_response=lambda body: response))
+    feeder._on_2103(c, b'')
+    slot = feeder.market['002685']
+    assert slot.auc_net_yuan == -22939533 and slot.auc_net_valid and slot.main_net == 0
+    slot.seeded_only = True
+    assert k.kpl_ext_flags(slot) == k.KPL_FLAG_AUC_NET
+    response['items'][0]['auction_net_amount_raw'] = 0
+    feeder._on_2103(c, b'')
+    assert slot.auc_net_valid and slot.auc_net_yuan == 0
