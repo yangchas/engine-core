@@ -103,6 +103,40 @@ def test_priority_sort():
     assert subscribed[:3] == ['002685', '000001', '000002']
 
 
+def test_continuous_pool_tiers_capacity_and_rate():
+    f = feeder(); c = k.StreamConn('pk', '2005', param_b=6); c.sock = object()
+    f.pk_conns = [c]; f.pk_code_to_conn = {}; f.market = {}
+    for code, chg, seal, board, amt in [
+        ('000001', 0, 0, 0, 900_000_000), ('000002', 0, 1, 0, 100),
+        ('000003', 8.3, 0, 0, 100), ('000004', 0, 0, 1, 200),
+        ('000005', 0, 0, 0, 800_000_000), ('000006', 0, 0, 0, 700_000_000),
+        ('000007', -9, 0, 0, 1),
+    ]:
+        s = k.StockSlot(code); s.px = 10; s.chg_pct = chg
+        s.zt_seal_yuan = seal; s.zt_board = board; s.amt_yuan = amt; f.market[code] = s
+    subscribed = []
+    def subscribe(conn, code):
+        subscribed.append(code); conn.subscribed_codes.add(code); f.pk_code_to_conn[code] = conn; return True
+    f._subscribe_2005_code = subscribe
+    f._rebalance_pk_focus_pool(100, 132000)
+    assert subscribed == ['000007', '000003', '000004', '000002']
+    f._rebalance_pk_focus_pool(103, 132000)
+    assert subscribed == ['000007', '000003', '000004', '000002', '000001', '000005']
+    assert len(c.subscribed_codes) == c.param_b
+
+
+def test_factor_tags_are_precompiled(monkeypatch):
+    s = k.StockSlot('002685'); s.px = 10; s.main_buy = 123
+    original = k._uvarint; calls = []
+    def record(value):
+        calls.append(value); return original(value)
+    monkeypatch.setattr(k, '_uvarint', record)
+    k.encode_tickd_record(s, original(1), 93000, 1, False)
+    assert not set(range(41 * 8, 51 * 8, 8)).intersection(calls)
+    s.seeded_only = True; calls.clear()
+    k.encode_tickd_record(s, original(1), 93000, 1, False)
+    assert 123 not in calls
+
 def test_fail_closed_without_native_dependencies(monkeypatch):
     monkeypatch.setattr(k, 'kpl_auth', None)
     with pytest.raises(RuntimeError, match='kaipanla_plate'):

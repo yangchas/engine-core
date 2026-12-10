@@ -49,6 +49,13 @@ def test_healthy_and_live_faults(probe):
     assert 'wall_lag_exceeded' in run(runtime=NOW - timedelta(minutes=80))['reasons']
 
 
+def test_status_now_fallback(probe):
+    timestamp = (NOW - timedelta(seconds=12)).isoformat()
+    result = probe[0](feeder={'updated_at': None, 'now': timestamp})
+    assert result['feeder']['updated_at'] == timestamp
+    assert result['feeder']['status_age_seconds'] == 12
+
+
 def test_dynamic_connection_count(probe):
     run, _ = probe
     assert run(feeder={'live_conns': '30/30'})['status'] == 'ok'
