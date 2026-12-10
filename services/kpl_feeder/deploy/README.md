@@ -7,3 +7,5 @@ The input `a` and `v` are cumulative turnover and lots; tickd derives instantane
 Release from a committed checkout with `services/kpl_feeder/deploy/release.sh`. The release script smoke-checks the staged release before switching `current`; a failed check removes the staged release and leaves `current` unchanged. Install the unit and environment templates through the normal operations process. Switch with `/home/exedev/services/kpl-feeder/current/tickd-switch.sh kpl [--seed-checkpoint PATH]`, `rabbitmq`, or `status`; `--force-midday` overrides the protected window for emergency use.
 
 Daily 09:05 baseline refresh and 09:16 health checks are scheduled by guardiand, with no systemd timer or cron.
+
+The declarative single-active-source configuration is `<CORE_DATA_ROOT>/market_feed.json`. The switcher manages it together with `source.env` and records source provenance. The same interface is available as `python -m engine_core.market_feed_switch {kpl|rabbitmq|status}`; use `--dry-run` to inspect a switch without changes and `--config` / `--work-dir` to select paths.
