@@ -1,0 +1,31 @@
+[Unit]
+Description=tickd live market collector (pluggable source via source.env)
+After=network-online.target redis-server.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=exedev
+WorkingDirectory=/home/exedev/tickdwork
+Environment=TICKD_ROOT_DIR=/home/exedev/tickdwork
+Environment=TICKD_LOG_DIR=/home/exedev/tickdwork/logs/tickd
+Environment=REDIS_HOST=127.0.0.1
+Environment=TDENGINE_HOST=127.0.0.1
+Environment=TDENGINE_DATABASE=market_data1
+Environment=LIVE_WRITE_TDENGINE=1
+Environment=Q2_KEEPALIVE_INTERVAL_MS=20000
+Environment=VERBOSE=1
+Environment=ENABLE_FILE_LOG=1
+Environment=LOG_FILE_PATH=/home/exedev/tickdwork/logs/tickd.log
+Environment=CORE_DATA_ROOT=/home/exedev/core-data
+EnvironmentFile=/home/exedev/tickdwork/source.env
+ExecStart=/home/exedev/services/tickd/current/content/bin/tickd
+MemoryHigh=128M
+MemoryMax=180M
+Restart=always
+RestartSec=3
+KillMode=mixed
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target
