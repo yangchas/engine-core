@@ -1211,7 +1211,7 @@ def _compute_egc45_inputs(reader, trade_date, bars, dates, member_snapshot, name
         themes[code] = (room, wbase)
     s1, s2 = [], []
     for s, f in features.items():
-        if not s.startswith(('00', '60', '30')):
+        if not s.startswith(('00', '60', '300', '301')):
             continue
         codes = sorted((c for c in links[s] if c in themes), key=lambda c: (-p45[c]['net_yi'], c))
         if not codes or min(p45[c]['net_yi'] for c in codes) <= -10 or div >= 3.5:
