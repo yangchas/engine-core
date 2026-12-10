@@ -785,6 +785,68 @@ bool run_self_test() {
                 decoded_records[0].large_net == 0 && decoded_records[0].limit_up == 0 &&
                 decoded_records[0].limit_down == 0 && decoded_records[0].limit_band_bp == 0 &&
                 !decoded_records[0].no_price_limit && !decoded_records[0].is_st, "C1771 old proto defaults")) return false;
+    // C1900: exercise the same protobuf-to-q2 path for old and extended records.
+    ConfigV2 kpl_config;
+    EngineCore kpl_engine(kpl_config);
+    RedisV2Writer kpl_writer(kpl_config);
+    if (!expect(kpl_engine.initialize() && kpl_writer.initialize(), "C1900 initialize")) return false;
+    RawTick kpl_tick;
+    if (!expect(RawTickConverter::from_source_record(decoded_records[0], kpl_tick), "C1900 old conversion")) return false;
+    TickBatch kpl_batch;
+    kpl_batch.logical_ts_ms = kpl_tick.ts_ms;
+    kpl_batch.ticks = {kpl_tick};
+    kpl_engine.on_batch(kpl_batch);
+    QuoteState& kpl_state = kpl_engine.mutable_quote_store().get_or_create(kpl_tick);
+    const auto old_fields = kpl_writer.build_q2_fields(kpl_state);
+    const std::vector<std::pair<std::string, std::string>> kpl_expected = {
+        {"mbuy", "123456789012"}, {"msell", "234567890123"}, {"mnet", "-111111101111"},
+        {"tr", "345"}, {"rmc", "987654321012"}, {"avr", "456"}, {"kspd", "-789"},
+        {"vr", "567"}, {"ztb", "4"}, {"kflg", "2147483648"}};
+    for (const auto& expected : kpl_expected) {
+        for (const auto& field : old_fields) {
+            if (!expect(field.first != expected.first, "C1900 old record omits factors")) return false;
+        }
+    }
+    proto_record->set_main_buy(123456789012LL); proto_record->set_main_sell(234567890123LL);
+    proto_record->set_main_net(-111111101111LL); proto_record->set_turn_real_bp(345);
+    proto_record->set_real_mcap_yuan(987654321012LL); proto_record->set_auc_vr_bp(456);
+    proto_record->set_speed_bp(-789); proto_record->set_vol_ratio_bp(567);
+    proto_record->set_zt_board(4); proto_record->set_kpl_ext_flags(2147483648u);
+    if (!expect(proto_batch.SerializeToString(&proto_batch_bytes), "C1900 batch serialize")) return false;
+    proto_request.set_compressed_data(proto_batch_bytes);
+    if (!expect(proto_request.SerializeToString(&proto_request_bytes) &&
+        ProtobufTickDecoder::decode_data_request_payload(proto_request_bytes.data(), proto_request_bytes.size(), decoded_records).ok &&
+        RawTickConverter::from_source_record(decoded_records[0], kpl_tick), "C1900 decode and convert")) return false;
+    kpl_writer.mark_q2_written(kpl_state, kpl_batch.logical_ts_ms);
+    kpl_batch.ticks = {kpl_tick};
+    kpl_engine.on_batch(kpl_batch);
+    const auto new_fields = kpl_writer.build_q2_fields(kpl_state);
+    if (!expect((kpl_state.dirty_mask & DIRTY_KPL_FACTORS) != 0, "C1900 factors dirty")) return false;
+    for (const auto& expected : kpl_expected) {
+        bool found = false;
+        for (const auto& field : new_fields) if (field == expected) found = true;
+        if (!expect(found, "C1900 exact factor output")) return false;
+    }
+    for (const auto& old_field : old_fields) {
+        bool found = false;
+        for (const auto& field : new_fields) if (field == old_field) found = true;
+        if (!expect(found, "C1900 core output unchanged")) return false;
+    }
+    kpl_writer.mark_q2_written(kpl_state, kpl_batch.logical_ts_ms);
+    kpl_tick.main_net_yuan--;
+    kpl_batch.ticks = {kpl_tick}; kpl_engine.on_batch(kpl_batch);
+    if (!expect((kpl_state.dirty_mask & DIRTY_KPL_FACTORS) != 0, "C1900 net-only dirty")) return false;
+    kpl_writer.mark_q2_written(kpl_state, kpl_batch.logical_ts_ms);
+    kpl_tick.zt_board++;
+    kpl_batch.ticks = {kpl_tick}; kpl_engine.on_batch(kpl_batch);
+    if (!expect((kpl_state.dirty_mask & DIRTY_KPL_FACTORS) != 0, "C1900 board-only dirty")) return false;
+    kpl_engine.on_clock(kpl_batch.logical_ts_ms + 86400000);
+    if (!expect(kpl_state.kpl_ext_flags == 0 && kpl_state.main_net_yuan == 0 && kpl_state.zt_board == 0,
+                "C1900 cross-day reset")) return false;
+    proto_record->clear_main_buy(); proto_record->clear_main_sell(); proto_record->clear_main_net();
+    proto_record->clear_turn_real_bp(); proto_record->clear_real_mcap_yuan(); proto_record->clear_auc_vr_bp();
+    proto_record->clear_speed_bp(); proto_record->clear_vol_ratio_bp(); proto_record->clear_zt_board();
+    proto_record->clear_kpl_ext_flags();
     proto_record->set_no_price_limit(true);
     if (!expect(proto_batch.SerializeToString(&proto_batch_bytes), "C1771 no-limit serialize")) return false;
     proto_request.set_compressed_data(proto_batch_bytes);

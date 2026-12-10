@@ -68,6 +68,16 @@ SourceTickRecord from_proto_record(const dataservice::DataRecord& record) {
     source.limit_band_bp = static_cast<int16_t>(record.limit_band_bp());
     source.no_price_limit = record.no_price_limit();
     source.is_st = record.is_st();
+    source.main_buy = record.main_buy();
+    source.main_sell = record.main_sell();
+    source.main_net = record.main_net();
+    source.turn_real_bp = record.turn_real_bp();
+    source.real_mcap_yuan = record.real_mcap_yuan();
+    source.auc_vr_bp = record.auc_vr_bp();
+    source.speed_bp = record.speed_bp();
+    source.vol_ratio_bp = record.vol_ratio_bp();
+    source.zt_board = record.zt_board();
+    source.kpl_ext_flags = record.kpl_ext_flags();
     return source;
 }
 #endif

@@ -14,6 +14,7 @@ enum DirtyMask : uint32_t {
     DIRTY_A25 = 1u << 5,
     DIRTY_RUNTIME = 1u << 6,
     DIRTY_FLOW = 1u << 7,
+    DIRTY_KPL_FACTORS = 1u << 8,
 };
 
 }  // namespace tickd

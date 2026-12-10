@@ -33,6 +33,16 @@ struct SourceTickRecord {
     int64_t inst_vol = 0;
     int64_t inst_amt = 0;
     int64_t large_net = 0;
+    int64_t main_buy = 0;
+    int64_t main_sell = 0;
+    int64_t main_net = 0;
+    int32_t turn_real_bp = 0;
+    int64_t real_mcap_yuan = 0;
+    int32_t auc_vr_bp = 0;
+    int32_t speed_bp = 0;
+    int32_t vol_ratio_bp = 0;
+    int32_t zt_board = 0;
+    uint32_t kpl_ext_flags = 0;
 
     double limit_up = 0.0;
     double limit_down = 0.0;
