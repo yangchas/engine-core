@@ -1,5 +1,6 @@
 """Fail-closed checks for the dragon strategy's missing context."""
 from types import SimpleNamespace
+import pytest
 
 
 def test_lkl_live_entrypoints_are_available():
@@ -104,3 +105,62 @@ def test_lkl_mail_warns_only_above_serious_anomaly_threshold():
         msg = build_lkl_0924_email('2026-12-09', {'pillars': pillars}, recipients=[RECIPIENT])
         body = msg.get_body(preferencelist=('plain',)).get_content()
         assert body.count('严重异动红线预警') == (2 if expected else 0)
+
+
+@pytest.mark.parametrize('guardian', [False, True])
+@pytest.mark.parametrize('stock_static', [None, '/tmp/static.json'])
+def test_eod_email_watch_stock_static(tmp_path, monkeypatch, capsys, guardian, stock_static):
+    import io
+    import json
+    import sys
+    from engine_core.strategy_engine import cli
+    from engine_core.sentiment_review.adapters import td_reader
+    from engine_core.report_mailer import SendReceipt
+
+    day = '2026-12-10'
+    names = ('tld_auction_lift', 'lkl_space_dragon')
+    (tmp_path / 'strategies.json').write_text(json.dumps({name: {'enabled': True} for name in names}))
+    for name in names:
+        (tmp_path / f'{name}.json').write_text(json.dumps({'last_eod_date': day}))
+        for suffix in ('.jsonl', '.eod.jsonl'):
+            (tmp_path / f'{name}{suffix}').write_text(json.dumps({'trade_date': day}) + '\n')
+
+    class Reader:
+        def __init__(self, config):
+            assert config == 'cfg'
+        def read(self, *args):
+            return []
+
+    monkeypatch.setattr(td_reader, 'TDReader', Reader)
+    monkeypatch.setattr(cli, 'update_macro_regime_history', lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli, '_record_market_evolution_safe', lambda *args, **kwargs: None)
+    monkeypatch.setattr(cli, '_write_daily_summary', lambda *args: None)
+    calls = []
+    def watch(kind):
+        def load(trade_date, config, root, static):
+            calls.append((kind, trade_date, config, root, static))
+            return {'kind': kind}
+        return load
+    monkeypatch.setattr(cli, 'load_eod_tld_watch_summary', watch('tld'))
+    monkeypatch.setattr(cli, 'load_eod_lkl_watch_summary', watch('lkl'))
+    def build(trade_date, records, **kwargs):
+        assert records[names[0]]['eod_tld_watch'] == {'kind': 'tld'}
+        assert records[names[1]]['eod_lkl_watch'] == {'kind': 'lkl'}
+        return records
+    monkeypatch.setattr(cli, 'build_eod_shadow_email', build)
+    monkeypatch.setattr(cli, 'send_shadow_email', lambda message: SendReceipt('sent', 1, 123, 0.1, None))
+    args = (['guardian-run', '--mode', 'eod'] if guardian else ['shadow-eod'])
+    args += ['--trade-date', day, '--td-config', 'cfg', '--shadow-dir', str(tmp_path),
+             '--email-to', '412826313@qq.com']
+    if stock_static:
+        args += ['--stock-static', stock_static]
+    if guardian:
+        monkeypatch.setattr(sys, 'stdin', io.StringIO('{}'))
+    result = cli.main(args)
+    if guardian:
+        assert result == 0
+        response = json.loads(capsys.readouterr().out)
+        assert response['status'] == 'ok' and response['email_status'] == 'sent'
+    else:
+        assert result['status'] == 'sent'
+    assert calls == [(kind, day, 'cfg', tmp_path, stock_static) for kind in ('tld', 'lkl')]
