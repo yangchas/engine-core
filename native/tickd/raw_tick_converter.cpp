@@ -109,6 +109,9 @@ bool RawTickConverter::from_source_record(const SourceTickRecord& source, RawTic
     tick.kpl_speed_bp = source.speed_bp;
     tick.vol_ratio_bp = source.vol_ratio_bp;
     tick.zt_board = source.zt_board;
+    tick.auction_net_yuan = source.auction_net_yuan;
+    tick.auc_amt_yuan = source.auc_amt_yuan;
+    tick.kpl_amt_2m_yuan = source.kpl_amt_2m_yuan;
     tick.kpl_ext_flags = source.kpl_ext_flags;
 
     out = tick;

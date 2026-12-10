@@ -98,6 +98,9 @@ EngineProcessStats EngineCore::on_batch(const TickBatch& batch) {
                 state.kpl_speed_bp != tick.kpl_speed_bp ||
                 state.vol_ratio_bp != tick.vol_ratio_bp ||
                 state.zt_board != tick.zt_board ||
+                state.auction_net_yuan != tick.auction_net_yuan ||
+                state.auc_amt_yuan != tick.auc_amt_yuan ||
+                state.kpl_amt_2m_yuan != tick.kpl_amt_2m_yuan ||
                 state.kpl_ext_flags != tick.kpl_ext_flags) {
                 state.dirty_mask |= DIRTY_KPL_FACTORS;
             }
@@ -110,6 +113,9 @@ EngineProcessStats EngineCore::on_batch(const TickBatch& batch) {
             state.kpl_speed_bp = tick.kpl_speed_bp;
             state.vol_ratio_bp = tick.vol_ratio_bp;
             state.zt_board = tick.zt_board;
+            state.auction_net_yuan = tick.auction_net_yuan;
+            state.auc_amt_yuan = tick.auc_amt_yuan;
+            state.kpl_amt_2m_yuan = tick.kpl_amt_2m_yuan;
             state.kpl_ext_flags = tick.kpl_ext_flags;
         }
         quote_calculator_.apply_base_tick(state, tick, stats.phase);
@@ -191,6 +197,9 @@ void EngineCore::clear_auction_state_for_new_trade_date() {
         state.kpl_speed_bp = 0;
         state.vol_ratio_bp = 0;
         state.zt_board = 0;
+        state.auction_net_yuan = 0;
+        state.auc_amt_yuan = 0;
+        state.kpl_amt_2m_yuan = 0;
         state.kpl_ext_flags = 0;
     });
 }

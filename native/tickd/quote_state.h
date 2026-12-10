@@ -39,6 +39,9 @@ struct QuoteState {
     int32_t kpl_speed_bp = 0;
     int32_t vol_ratio_bp = 0;
     int32_t zt_board = 0;
+    int64_t auction_net_yuan = 0;
+    int64_t auc_amt_yuan = 0;
+    int64_t kpl_amt_2m_yuan = 0;
     uint32_t kpl_ext_flags = 0;
     int64_t cumulative_large_net_yuan = 0;
 

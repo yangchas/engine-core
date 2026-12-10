@@ -283,7 +283,8 @@ def test_schema_roundtrip_all_fields():
         for prefix, values in [('ap', s.pk_ap), ('bp', s.pk_bp), ('av', s.pk_av), ('bv', s.pk_bv)]:
             expected[f'{prefix}{i + 1}'] = values[i]
     expected.update(main_buy=2000000, main_sell=3234567, main_net=-1234567, turn_real_bp=1234, real_mcap_yuan=8800000000, auc_vr_bp=345, speed_bp=-185, vol_ratio_bp=250, zt_board=3, kpl_ext_flags=63)
-    assert len(expected) == 50
+    expected.update(auction_net_yuan=0, auc_amt_yuan=0, kpl_amt_2m_yuan=0)
+    assert len(expected) == 53
     assert {field.name: getattr(batch.records[0], field.name) for field in batch.records[0].DESCRIPTOR.fields} == expected
     assert batch.batch_id == 'kpl-7' and batch.sent_at == 123456
     s.no_price_limit = False; s.limit_band_bp = 500; s.rebuild_proto_tail()
