@@ -100,6 +100,16 @@ bool RawTickConverter::from_source_record(const SourceTickRecord& source, RawTic
     tick.limit_band_bp = source.limit_band_bp;
     tick.no_price_limit = source.no_price_limit || source.limit_band_bp < 0;
     tick.is_st = source.is_st;
+    tick.main_buy_yuan = source.main_buy;
+    tick.main_sell_yuan = source.main_sell;
+    tick.main_net_yuan = source.main_net;
+    tick.turn_real_bp = source.turn_real_bp;
+    tick.real_mcap_yuan = source.real_mcap_yuan;
+    tick.auc_vr_bp = source.auc_vr_bp;
+    tick.kpl_speed_bp = source.speed_bp;
+    tick.vol_ratio_bp = source.vol_ratio_bp;
+    tick.zt_board = source.zt_board;
+    tick.kpl_ext_flags = source.kpl_ext_flags;
 
     out = tick;
     return true;

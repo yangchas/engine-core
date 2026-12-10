@@ -244,7 +244,8 @@ def test_schema_roundtrip_all_fields():
     for i in range(5):
         for prefix, values in [('ap', s.pk_ap), ('bp', s.pk_bp), ('av', s.pk_av), ('bv', s.pk_bv)]:
             expected[f'{prefix}{i + 1}'] = values[i]
-    assert len(expected) == 40
+    expected.update(dict.fromkeys(('main_buy', 'main_sell', 'main_net', 'turn_real_bp', 'real_mcap_yuan', 'auc_vr_bp', 'speed_bp', 'vol_ratio_bp', 'zt_board', 'kpl_ext_flags'), 0))
+    assert len(expected) == 50
     assert {field.name: getattr(batch.records[0], field.name) for field in batch.records[0].DESCRIPTOR.fields} == expected
     assert batch.batch_id == 'kpl-7' and batch.sent_at == 123456
     s.no_price_limit = False; s.limit_band_bp = 500; s.rebuild_proto_tail()

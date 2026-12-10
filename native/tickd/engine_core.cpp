@@ -88,6 +88,30 @@ EngineProcessStats EngineCore::on_batch(const TickBatch& batch) {
             stats.phase,
             static_cast<int64_t>(config_.thresholds.large_order_threshold)
         );
+        if (tick.kpl_ext_flags != 0) {
+            if (state.main_buy_yuan != tick.main_buy_yuan ||
+                state.main_sell_yuan != tick.main_sell_yuan ||
+                state.main_net_yuan != tick.main_net_yuan ||
+                state.turn_real_bp != tick.turn_real_bp ||
+                state.real_mcap_yuan != tick.real_mcap_yuan ||
+                state.auc_vr_bp != tick.auc_vr_bp ||
+                state.kpl_speed_bp != tick.kpl_speed_bp ||
+                state.vol_ratio_bp != tick.vol_ratio_bp ||
+                state.zt_board != tick.zt_board ||
+                state.kpl_ext_flags != tick.kpl_ext_flags) {
+                state.dirty_mask |= DIRTY_KPL_FACTORS;
+            }
+            state.main_buy_yuan = tick.main_buy_yuan;
+            state.main_sell_yuan = tick.main_sell_yuan;
+            state.main_net_yuan = tick.main_net_yuan;
+            state.turn_real_bp = tick.turn_real_bp;
+            state.real_mcap_yuan = tick.real_mcap_yuan;
+            state.auc_vr_bp = tick.auc_vr_bp;
+            state.kpl_speed_bp = tick.kpl_speed_bp;
+            state.vol_ratio_bp = tick.vol_ratio_bp;
+            state.zt_board = tick.zt_board;
+            state.kpl_ext_flags = tick.kpl_ext_flags;
+        }
         quote_calculator_.apply_base_tick(state, tick, stats.phase);
         const bool auction_changed = auction_calculator_.apply_tick(state, tick, stats.phase,
             tick_trade_date > 0 && tick_trade_date == previous_trade_date, true,
@@ -158,6 +182,16 @@ void EngineCore::clear_auction_state_for_new_trade_date() {
     }
     quote_store_->for_each_active([](QuoteState& state) {
         state.auction = AuctionState{};
+        state.main_buy_yuan = 0;
+        state.main_sell_yuan = 0;
+        state.main_net_yuan = 0;
+        state.turn_real_bp = 0;
+        state.real_mcap_yuan = 0;
+        state.auc_vr_bp = 0;
+        state.kpl_speed_bp = 0;
+        state.vol_ratio_bp = 0;
+        state.zt_board = 0;
+        state.kpl_ext_flags = 0;
     });
 }
 

@@ -48,6 +48,16 @@ message DataRecord {
   int32 limit_band_bp = 38;
   bool no_price_limit = 39;
   bool is_st = 40;
+  int64 main_buy = 41;
+  int64 main_sell = 42;
+  int64 main_net = 43;
+  int32 turn_real_bp = 44;
+  int64 real_mcap_yuan = 45;
+  int32 auc_vr_bp = 46;
+  int32 speed_bp = 47;
+  int32 vol_ratio_bp = 48;
+  int32 zt_board = 49;
+  uint32 kpl_ext_flags = 50;
 }
 
 message DataBatch {

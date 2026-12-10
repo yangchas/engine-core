@@ -193,6 +193,18 @@ RedisFieldList RedisV2Writer::build_q2_fields(const QuoteState& state) const {
     fields.emplace_back("mk", std::string(state.market));
     fields.emplace_back("b1a", to_string_i64(state.bid1_amt_yuan));
     fields.emplace_back("a1a", to_string_i64(state.ask1_amt_yuan));
+    if (state.kpl_ext_flags != 0) {
+        fields.emplace_back("mbuy", std::to_string(state.main_buy_yuan));
+        fields.emplace_back("msell", std::to_string(state.main_sell_yuan));
+        fields.emplace_back("mnet", std::to_string(state.main_net_yuan));
+        fields.emplace_back("tr", std::to_string(state.turn_real_bp));
+        fields.emplace_back("rmc", std::to_string(state.real_mcap_yuan));
+        fields.emplace_back("avr", std::to_string(state.auc_vr_bp));
+        fields.emplace_back("kspd", std::to_string(state.kpl_speed_bp));
+        fields.emplace_back("vr", std::to_string(state.vol_ratio_bp));
+        fields.emplace_back("ztb", std::to_string(state.zt_board));
+        fields.emplace_back("kflg", std::to_string(state.kpl_ext_flags));
+    }
     return fields;
 }
 
