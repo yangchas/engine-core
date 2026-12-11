@@ -27,6 +27,33 @@ def feeder():
     return f
 
 
+def test_cumulative_main_net_wire():
+    sys.path.insert(0, str(SERVICE))
+    from proto import schema_pb2
+    slot = k.StockSlot('300413')
+    slot.pc = slot.px = 10
+    for value in (-12345678, 98765432):
+        slot.main_net = value
+        record = k.encode_tickd_record(slot, k._uvarint(1), 93500, 1, False)
+        assert schema_pb2.DataRecord.FromString(record).large_net == value
+        record = k.encode_tickd_record(slot, k._uvarint(1), 92400, 1, False)
+        assert schema_pb2.DataRecord.FromString(record).large_net == 0
+
+
+def test_shadow_held_symbols(tmp_path):
+    (tmp_path / 'strategies.json').write_text(json.dumps({
+        'list': {'enabled': True}, 'dict': {'enabled': True},
+        'disabled': {'enabled': False}, 'broken': {'enabled': True},
+    }))
+    (tmp_path / 'list.json').write_text(json.dumps({'ledger': {'positions': [
+        {'symbol': '300413'}, {'symbol': 'invalid'}, {'symbol': '600853'}]}}))
+    (tmp_path / 'dict.json').write_text(json.dumps({'ledger': {'positions': {
+        '601188': {'qty': 1}, '301010': {'qty': 1}}}}))
+    (tmp_path / 'disabled.json').write_text(json.dumps({'ledger': {'positions': [{'symbol': '000001'}]}}))
+    (tmp_path / 'broken.json').write_text('{')
+    assert k._load_shadow_held_symbols(tmp_path) == {'300413', '600853', '601188', '301010'}
+
+
 def read_varint(data, pos):
     value = shift = 0
     while True:
