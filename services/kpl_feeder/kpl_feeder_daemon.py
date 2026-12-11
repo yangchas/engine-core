@@ -147,6 +147,33 @@ def is_sh_sz_equity(code: str) -> bool:
     return False
 
 
+def _load_shadow_held_symbols(shadow_dir: str | Path) -> set[str]:
+    root = Path(shadow_dir)
+    try:
+        strategies = json.loads((root / "strategies.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return set()
+    if not isinstance(strategies, dict):
+        return set()
+    held: set[str] = set()
+    for sid, config in strategies.items():
+        if not isinstance(config, dict) or config.get("enabled") is not True or not re.fullmatch(r"[A-Za-z0-9_-]+", sid):
+            continue
+        try:
+            data = json.loads((root / f"{sid}.json").read_text(encoding="utf-8"))
+            positions = data["ledger"]["positions"]
+        except (OSError, ValueError, UnicodeError, KeyError, TypeError):
+            continue
+        if isinstance(positions, dict):
+            codes = positions.keys()
+        elif isinstance(positions, list):
+            codes = (entry.get("symbol") for entry in positions if isinstance(entry, dict))
+        else:
+            continue
+        held.update(code for code in codes if isinstance(code, str) and is_sh_sz_equity(code))
+    return held
+
+
 def infer_exchange_market(code: str) -> tuple[str, str]:
     if code.startswith("68"):
         return "SH", "kc"
@@ -820,6 +847,9 @@ def encode_tickd_record(
         if d_mnet != 0:
             parts.append(b"\x98\x02")
             parts.append(_uvarint(d_mnet))
+    elif not emit_flow_deltas and hm_s >= 92500 and slot.main_net != 0:
+        parts.append(b"\x98\x02")
+        parts.append(_uvarint(int(slot.main_net)))
     slot.last_emitted_amt = amt
     slot.last_emitted_vol = vol
     slot.last_emitted_mnet = slot.main_net
@@ -1122,6 +1152,7 @@ class KaipanlaTickdFeeder:
         self.zt_2121_records: dict[tuple[int, str], dict[str, Any]] = {}
         self.pk_code_to_conn: dict[str, StreamConn] = {}
         self.urgent_pk_codes: set[str] = set()
+        self.urgent_pk_codes.update(_load_shadow_held_symbols(Path.home() / "core-data/shadow_strategies"))
 
         self.started_at = now_dt.isoformat(timespec="seconds")
         self.started_mono = time.monotonic()
@@ -2146,6 +2177,7 @@ class KaipanlaTickdFeeder:
         next_maint = time.monotonic() + 3.0
         next_disk = time.monotonic() + 10.0
         next_gc = time.monotonic() + 60.0
+        next_held_refresh = time.monotonic() + 60.0
 
         try:
             while not self._stop:
@@ -2186,6 +2218,9 @@ class KaipanlaTickdFeeder:
                 now_m = time.monotonic()
                 now_dt = datetime.now(SHANGHAI)
                 hm_s = shanghai_hms(now_dt)
+                if now_m >= next_held_refresh:
+                    next_held_refresh = now_m + 60.0
+                    self.urgent_pk_codes.update(_load_shadow_held_symbols(Path.home() / "core-data/shadow_strategies"))
                 if not self.sleeping:
                     self.tickd_sink.flush_pending()
 
