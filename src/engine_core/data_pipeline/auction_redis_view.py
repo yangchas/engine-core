@@ -13,6 +13,7 @@ FIELDS = {'price_milli', 'pre_close_milli', 'change_bp', 'amount_yuan',
 
 
 OPTIONAL_FIELDS = {'ask_amount_yuan', 'tick_ts_ms'}
+NET_FIELDS = {'main_net_yuan', 'auction_net_yuan'}
 
 
 class ViewError(ValueError):
@@ -62,8 +63,12 @@ def read_auction_view(client, day: str, tag: str, *, prefix: str = 'core:auction
         raise ViewError('empty_view')
     result = []
     for symbol, record in data.items():
-        if not re.fullmatch(r'[0-9]{6}', symbol) or not isinstance(record, dict) or set(record) not in (FIELDS, FIELDS | OPTIONAL_FIELDS):
+        if (not re.fullmatch(r'[0-9]{6}', symbol) or not isinstance(record, dict)
+                or not FIELDS <= record.keys() or not set(record) <= FIELDS | OPTIONAL_FIELDS | NET_FIELDS
+                or (OPTIONAL_FIELDS & record.keys() and not OPTIONAL_FIELDS <= record.keys())):
             raise ViewError('invalid_structure')
+        if any(type(record[field]) is not int for field in NET_FIELDS & record.keys()):
+            raise ViewError('invalid_field')
         for field in FIELDS - {'src'}:
             value = record[field]
             if value is None and field in {'price_milli', 'pre_close_milli', 'change_bp'}:

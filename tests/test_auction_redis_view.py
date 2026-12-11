@@ -194,3 +194,28 @@ def test_c1041_real_old_and_replay_schema():
         if value is None: del rows['600103'][field]
         else: rows['600103'][field] = value
         with pytest.raises(ViewError): read_auction_view(Client(rows), '2026-11-12', '0925')
+
+
+def test_auction_net_fields():
+    from engine_core.data_pipeline.auction_redis_view import read_auction_view, ViewError
+    real = Path(__file__).parent / 'fixtures' / 'real'
+    original = json.loads(next(real.glob('redis_auction_full_row_2026-11-12_*.json')).read_text())['rows']
+
+    class Client:
+        def __init__(self, rows): self.rows = rows
+        def mget(self, keys):
+            payload = json.dumps(self.rows).encode()
+            return payload, json.dumps({'status': 'COMPLETE', 'rows': len(self.rows), 'sha256': hashlib.sha256(payload).hexdigest()}).encode()
+
+    for fields in ({'main_net_yuan': -1}, {'auction_net_yuan': 1},
+                   {'main_net_yuan': -1, 'auction_net_yuan': 1}):
+        rows = json.loads(json.dumps(original))
+        next(iter(rows.values())).update(fields)
+        assert len(read_auction_view(Client(rows), '2026-11-12', '0925')) == len(rows)
+    for fields, error in [({'extra': 1}, 'invalid_structure'),
+                          ({'main_net_yuan': True}, 'invalid_field'),
+                          ({'auction_net_yuan': None}, 'invalid_field')]:
+        rows = json.loads(json.dumps(original))
+        next(iter(rows.values())).update(fields)
+        with pytest.raises(ViewError, match=f'^{error}$'):
+            read_auction_view(Client(rows), '2026-11-12', '0925')
