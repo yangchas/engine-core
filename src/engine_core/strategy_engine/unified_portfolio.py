@@ -261,10 +261,13 @@ def run_router_v2_intraday(snapshot, pillar_decisions, ledger, state, config=Rou
     names = {}
     for d in pillar_decisions.values():
         names.update(d.get('stock_names', {}))
+    positions = [{**p, 'origin': origins.get(p.get('batch_id')),
+                  'held_prev_close_lu': bool((snapshot.lkl_meta or {}).get('held_prev_close_lu', {}).get(p.get('symbol')) is True)}
+                 for p in ledger.to_dict()['positions']]
     decision = {'strategy': config.portfolio_name, 'trade_date': snapshot.trade_date,
                 'regime': {'label': 'ROUTER_DRAIN' if drain_only else 'ROUTER_ACTIVE' if evidence else 'ROUTER_IDLE', 'target_exposure': min(1.0, held / post_eq) if post_eq else 0.0, 'max_single_weight': max(config.lkl_a_cap, config.egc_single_cap), 'metrics': {'active_pillars': active}, 'reasons': ['DRAIN_SELL_ONLY'] if drain_only else []},
                 'selection': {'themes': [PILLAR_SHORT_NAMES[n] for n in active], 'picks': selected, 'funnel_counts': {'selected': len(selected)}, 'evidence': evidence},
-                'intents': intents, 'execution': {'trades': trades, 'sell_lockups': lockups, 'rejected': rejected, 'equity_before_buys': prev_eq, 'cash': ledger.cash}, 'stock_names': names, 'positions': ledger.to_dict()['positions'], 'regime_raw': snapshot.regime_raw, 'source_metadata': snapshot.source_metadata}
+                'intents': intents, 'execution': {'trades': trades, 'sell_lockups': lockups, 'rejected': rejected, 'equity_before_buys': prev_eq, 'cash': ledger.cash}, 'stock_names': names, 'positions': positions, 'regime_raw': snapshot.regime_raw, 'source_metadata': snapshot.source_metadata}
     return decision, state
 
 
