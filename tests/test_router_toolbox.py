@@ -1,6 +1,48 @@
 from engine_core.strategy_engine.engine import resolve_router_configs
 
 
+def test_strategy_exposure_override(tmp_path):
+    from engine_core.strategy_engine.engine import resolve_strategy_specs, resolve_drain_strategy_specs, StrategyEngine
+    name = 'baseline_low_pos20'
+    path = tmp_path / 'strategies.json'
+    path.write_text(json.dumps({name: {'enabled': True, 'max_exposure': 0.25}}))
+    spec = next(s for s in resolve_strategy_specs(path) if s.name == name)
+    quotes = recorded_quotes()
+    snap = MarketSnapshot('2026-11-16', '2026-11-13', '2026-11-16T09:45:45', {}, [], [], quotes)
+    result = StrategyEngine(spec, SingleAccountLedger()).run_intraday(snap)
+    assert result['regime']['target_exposure'] == 0.25
+    path.write_text(json.dumps({name: {'mode': 'drain', 'params': {'max_exposure': 0.2}}}))
+    (tmp_path / (name + '.json')).write_text(json.dumps({'ledger': {'positions': [{}]}}))
+    assert resolve_drain_strategy_specs(path, tmp_path)[0].max_exposure == 0.2
+    for value in (-0.1, 1.1, float('nan'), True, '0.5'):
+        path.write_text(json.dumps({name: {'enabled': True, 'max_exposure': value}}))
+        with pytest.raises(ValueError):
+            resolve_strategy_specs(path)
+
+
+def test_strategy_ctl_configuration_and_open_position_guard(tmp_path, capsys):
+    from engine_core.strategy_engine import cli
+    name = 'b1_dual_green'
+    path = tmp_path / 'strategies.json'
+    path.write_text(json.dumps({name: {'enabled': True}, 'router_v2_0_sharp': {'pillars': []}}))
+    (tmp_path / (name + '.json')).write_text(json.dumps({'ledger': {'positions': [{}]}}))
+    base = ['strategy-ctl', '--shadow-dir', str(tmp_path), '--strategy', name]
+    with pytest.raises(SystemExit):
+        cli.main(base + ['--mode', 'off'])
+    assert json.loads(path.read_text())[name]['enabled'] is True
+    assert cli.main(base + ['--mode', 'drain', '--email', 'off', '--router-pillar', 'add', '--max-exposure', '0.4', '--param', 'cost_bps=40']) == 0
+    cfg = json.loads(path.read_text())
+    assert cfg[name]['mode'] == 'drain' and cfg[name]['email'] is False
+    assert cfg[name]['max_exposure'] == 0.4 and cfg[name]['params']['cost_bps'] == 40
+    assert name in cfg['router_v2_0_sharp']['pillars']
+    assert cli.main(base + ['--mode', 'off', '--force', '--router-pillar', 'remove', '--max-exposure', 'none']) == 0
+    cfg = json.loads(path.read_text())
+    assert cfg[name]['mode'] == 'off' and cfg[name]['max_exposure'] is None
+    assert name not in cfg['router_v2_0_sharp']['pillars']
+    assert cli.main(['strategy-ctl', '--shadow-dir', str(tmp_path), '--show']) == 0
+    assert name in capsys.readouterr().out
+
+
 def test_router_defaults_disabled():
     configs = resolve_router_configs({}, None)
     assert configs['router_v1_0_toolbox'][0] is False
