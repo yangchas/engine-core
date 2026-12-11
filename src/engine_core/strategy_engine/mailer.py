@@ -250,7 +250,8 @@ def _signal_card(title, badges, metrics, instruction, accent='#DC2626', cooled=F
 
 
 def _ledger(content, highlight=False):
-    return f'<div style="padding:10px 4px;border-bottom:1px solid #E2E8F0">{content}</div>'
+    style = 'background:#EFF6FF;border-left:4px solid #1D4ED8;padding:10px' if highlight else 'padding:10px 4px'
+    return f'<div style="{style};border-bottom:1px solid #E2E8F0">{content}</div>'
 
 
 def _footer(content):
@@ -265,10 +266,12 @@ def _eod_row(name, mark, deriv, positions):
     equity = mark.get('equity')
     cash_raw = mark.get('cash')
     value = _wan(equity - cash_raw) if isinstance(equity, (int, float)) and isinstance(cash_raw, (int, float)) else '未知'
+    exposure = (equity - cash_raw) / equity * 100 if isinstance(equity, (int, float)) and equity > 0 and isinstance(cash_raw, (int, float)) else None
+    exposure_html = f'<strong style="font-size:18px;color:#DC2626">仓位 {_esc(_num(exposure, "%", digits=1))}</strong>' if mark.get('positions') else ''
     if name == 'unified_ab50_dtcool0':
         cells = ''.join(f'<div style="flex:1 1 28%;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;padding:6px 8px"><div style="font-size:11px;color:#64748B">{label}</div><strong style="font-size:14px">{_mono(val)}</strong></div>' for label, val in (('最大回撤 MDD%', mdd), ('可用现金', cash), ('持仓市值', value)))
-        return (f'<div style="background:#FFFFFF;border:1px solid #BFDBFE;border-left:4px solid #1D4ED8;border-radius:8px;overflow:hidden;margin:0 0 12px"><div style="background:#EFF6FF;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div><strong style="font-size:16px">统一组合</strong> {_badge("NAV " + nav, "unified")}</div>{_mono(_num(ret, "%", True), f"font-size:22px;font-weight:700;color:{_color(ret)}")}</div><div style="display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;border-bottom:1px solid #F1F5F9">{cells}</div><div style="padding:8px 12px;font-size:13px;color:#334155;line-height:1.55">推导：{_esc(deriv)}<br>持仓：{_esc(positions)}</div></div>')
-    return _ledger(f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px"><div><strong>{_esc(_short_name(name))}</strong> {_badge("NAV " + nav)}</div>{_mono(_num(ret, "%", True), f"font-weight:700;color:{_color(ret)}")}</div><div style="font-size:13px;color:#475569">推导：{_esc(deriv)}<br>最大回撤 MDD% {_mono(mdd)} ｜ 现金 {_mono(cash)} ｜ 持仓市值 {_mono(value)} ｜ 持仓：{_esc(positions)}</div>')
+        return (f'<div style="background:#FFFFFF;border:1px solid #BFDBFE;border-left:4px solid #1D4ED8;border-radius:8px;overflow:hidden;margin:0 0 12px"><div style="background:#EFF6FF;padding:10px 12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px"><div><strong style="font-size:16px">统一组合</strong> {_badge("NAV " + nav, "unified")} {exposure_html}</div>{_mono(_num(ret, "%", True), f"font-size:22px;font-weight:700;color:{_color(ret)}")}</div><div style="display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;border-bottom:1px solid #F1F5F9">{cells}</div><div style="padding:8px 12px;font-size:13px;color:#334155;line-height:1.55">推导：{_esc(deriv)}<br>持仓：{_esc(positions)}</div></div>')
+    return _ledger(f'<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px"><div><strong>{_esc(_short_name(name))}</strong> {_badge("NAV " + nav)} {exposure_html}</div>{_mono(_num(ret, "%", True), f"font-weight:700;color:{_color(ret)}")}</div><div style="font-size:13px;color:#475569">推导：{_esc(deriv)}<br>最大回撤 MDD% {_mono(mdd)} ｜ 现金 {_mono(cash)} ｜ 持仓市值 {_mono(value)} ｜ 持仓：{_esc(positions)}</div>', highlight=name == 'router_v2_0_sharp')
 
 
 def _kpis(items):
@@ -433,7 +436,7 @@ def build_tld_0924_email(trade_date, payload, *, recipients, subject_prefix=None
             if amount < 100.0:
                 detail += '（竞价偏薄注意滑点）'
         lines.append(f'{title} | {detail}')
-        cards.append(_signal_card(title, '', _esc(detail), instruction))
+        cards.append(_signal_card(title, f'<strong style="font-size:18px;color:#DC2626">竞价买入 · 建议仓位 {_esc(weight)}</strong>', _esc(detail), instruction))
     notice = f'<div style="background:#ECFDF5;color:#047857;padding:10px;margin-bottom:8px;font-weight:700">{_esc(gate)}<br>{_esc(instruction)}</div>'
     body = _compact_header('09:24', trade_date, len(picks), '屠龙刀竞价') + notice + (''.join(cards) or _empty_picks())
     return _message(subject, lines, recipients, _compact_page(body))
@@ -587,7 +590,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     viewpoint = quadrant or _ROUTER_LABEL_ZH.get(router_label) or ('全策略空仓观望' if not any(p for _, p in groups) else '早盘信号触发')
     unified_name = 'unified_ab50_dtcool0'
     if router_name or unified_name in group_map:
-        core = ([f'路由{len(group_map[router_name])}只'] if router_name else []) + ([f'统一{len(group_map[unified_name])}只'] if unified_name in group_map else [])
+        core = ([f'{"锋利路由" if router_name == "router_v2_0_sharp" else "路由"}{len(group_map[router_name])}只'] if router_name else []) + ([f'统一{len(group_map[unified_name])}只'] if unified_name in group_map else [])
         core_count = sum(len(group_map[name]) for name in (router_name, unified_name) if name in group_map)
         sub_picks = _unique_picks([p for name, picks in groups if name not in (*ROUTER_PORTFOLIO_NAMES, unified_name) for p in picks])
         if not core_count and sub_picks:
@@ -681,9 +684,8 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
         positions = _positions(record.get('positions', []), names)
         trade_lines = [f"{t['symbol']} {names.get(t['symbol'], '名称未知')} {t['side']} 价格={t['price']:.2f} 数量={t['qty']:.2f} 金额={_wan(t['qty']*t['price'])} 手续费={t['fee']:.2f}" for t in execution['trades']]
         compact_trades = [f"{t['side']} {t['symbol']}{names.get(t['symbol'], '')} @{t['price']:.2f} ({_wan(t['qty']*t['price'])})" for t in execution['trades']]
-        if name in ROUTER_PORTFOLIO_NAMES:
-            trade_lines = [line.replace(' BUY ', ' 买入 ').replace(' SELL ', ' 卖出 ') for line in trade_lines]
-            compact_trades = [line.replace('BUY ', '买入 ').replace('SELL ', '卖出 ') for line in compact_trades]
+        trade_lines = [line.replace(' BUY ', ' 买入 ').replace(' SELL ', ' 卖出 ') for line in trade_lines]
+        compact_trades = [line.replace('BUY ', '买入 ').replace('SELL ', '卖出 ') for line in compact_trades]
         lines.append(f"\n{_short_name(name) if name in ROUTER_PORTFOLIO_NAMES else name}：现金={execution['cash']:.2f} 持仓={positions}")
         if name in ROUTER_PORTFOLIO_NAMES:
             lines.append(_router_status(record))
@@ -705,18 +707,39 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     buy_cards = []
     sub_cards = []
     has_unified = 'unified_ab50_dtcool0' in records
+    primary_name = unified_name if has_unified else router_name
+    action_cards = []
     scans = []
-    for strategy_name, record in records.items():
+    for strategy_name, record in sorted(records.items(), key=lambda pair: pair[0] != router_name):
         buys_for_strategy = [t for t in record['execution']['trades'] if t['side'] == 'BUY']
         short = _short_name(strategy_name)
-        status = 'buy' if buys_for_strategy else 'empty'
-        scans.append(f'<div class="compact-col" style="box-sizing:border-box;flex:1 1 48%;width:48%;padding:3px 5px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:5px"><strong>{_esc(short)}</strong> {_badge(status, 'buy' if status == 'buy' else 'neutral')}</div>')
+        status = '买入' if buys_for_strategy else '空仓'
+        scans.append(f'<div class="compact-col" style="box-sizing:border-box;flex:1 1 48%;width:48%;padding:3px 5px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:5px"><strong>{_esc(short)}</strong> {_badge(status, 'buy' if buys_for_strategy else 'neutral')}</div>')
+        if strategy_name == primary_name or (not primary_name and len(records) == 1):
+            for trade in record['execution']['trades']:
+                if trade['side'] == 'SELL':
+                    symbol = trade['symbol']
+                    title = f"{symbol} {(record.get('stock_names') or {}).get(symbol) or '未知'}"
+                    action_cards.append(_signal_card(title, '<strong style="font-size:18px;color:#047857">卖出 · 落袋</strong>', f"卖出价格 {_mono(_num(trade.get('price')))} / 卖出金额 {_mono(_wan(trade['qty'] * trade['price']))}", '已执行卖出', accent='#059669'))
+            sold = {t['symbol'] for t in record['execution']['trades'] if t['side'] == 'SELL'}
+            for position in record.get('positions', []):
+                if (strategy_name == 'lkl_space_dragon' or position.get('origin') == 'lkl_space_dragon') and position.get('held_prev_close_lu') is True and position.get('buy_date') and position['buy_date'] < str(trade_date) and position['symbol'] not in sold:
+                    symbol = position['symbol']
+                    action_cards.append(_signal_card(f"{symbol} {(record.get('stock_names') or {}).get(symbol) or '未知'}", '<strong style="font-size:18px;color:#B45309">格局持有 · 昨日封板不卖</strong>', '', '持有中', accent='#D97706'))
         for trade in buys_for_strategy:
             symbol = trade['symbol']
             name = (record.get('stock_names') or {}).get(symbol) or '未知'
             evidence = next((e for e in record['selection'].get('evidence', []) if e.get('batch_id') == trade.get('batch_id') and e.get('symbol') == symbol), {})
             if not evidence:
                 evidence = next((e for e in record['selection'].get('evidence', []) if e.get('symbol') == symbol), {})
+            weight = evidence.get('weight_pct') if strategy_name in (*ROUTER_PORTFOLIO_NAMES, 'unified_ab50_dtcool0') else None
+            if strategy_name not in (*ROUTER_PORTFOLIO_NAMES, 'unified_ab50_dtcool0'):
+                intent = next((i for i in record.get('intents', []) if i.get('side') == 'BUY' and i.get('symbol') == symbol), {})
+                target = intent.get('target_weight')
+                equity = record['execution'].get('equity_before_buys')
+                weight = target * 100 if isinstance(target, (int, float)) else trade['qty'] * trade['price'] / equity * 100 if isinstance(equity, (int, float)) and equity > 0 else None
+            action = f'买入 · 仓位 {_num(weight, "%", digits=1)}'
+            action_html = f'<strong style="font-size:18px;font-weight:700;color:#DC2626">{_esc(action)}</strong>'
             if strategy_name in (*ROUTER_PORTFOLIO_NAMES, 'unified_ab50_dtcool0'):
                 detail = f"价格 {_num(trade.get('price'))} / 来源 {evidence.get('origin_short', '未知')} / 仓位 {_num(evidence.get('weight_pct'), '%')} ({_wan(evidence.get('amount_yuan'))})"
                 metrics_html = f'价格 {_mono(_num(trade.get("price")))} / 来源 {_esc(evidence.get("origin_short", "未知"))} / 仓位 {_mono(_num(evidence.get("weight_pct"), "%"))} ({_mono(_wan(evidence.get("amount_yuan")))})'
@@ -727,14 +750,15 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
             if strategy_name not in (*ROUTER_PORTFOLIO_NAMES, 'unified_ab50_dtcool0') and evidence.get('amt25_yuan') is None and evidence.get('amt_45_yi') is not None:
                 detail = f"价格 {_num(trade.get('price'))} / 涨幅 {_num(evidence.get('ret_45'), '%', True)} / 09:45额 {_num(evidence.get('amt_45_yi'), '亿')}"
                 metrics_html = f"价格 {_mono(_num(trade.get('price')))} / 涨幅 {_mono(_num(evidence.get('ret_45'), '%', True))} / 09:45额 {_mono(_num(evidence.get('amt_45_yi'), '亿'))}"
+            metrics_html = action_html + '<br>' + metrics_html
             reason = _router_status(record) if strategy_name in ROUTER_PORTFOLIO_NAMES else '、'.join(record['regime'].get('reasons') or []) or '策略条件满足'
-            content = f'<strong style="font-size:16px">{_esc(symbol)} {_esc(name)}</strong> {_badge(short, 'buy')}<br>{_esc(detail)}<br>买入原因：{_esc(reason)}'
+            content = f'<strong style="font-size:16px">{_esc(symbol)} {_esc(name)}</strong> {_badge(short, 'buy')} {action_html}<br>{_esc(detail)}<br>买入原因：{_esc(reason)}'
             if has_unified and strategy_name != 'unified_ab50_dtcool0':
                 sub_cards.append(_ledger(content))
             else:
                 origin = evidence.get('origin', strategy_name)
                 timing = {'cyb_20cm_space_1b': '09:25 竞价买；次日 09:45 卖出', 'tld_auction_lift': '09:25 竞价买；次日 09:45 退出', 'lkl_space_dragon': '09:25 竞价买；涨停格局持有，首次断板次日 09:45 卖出', 'lkl_first_break_rebound': '09:25 竞价买；次日 09:45 卖出', 'egc45_evo_gated': '09:45:43 买入；次日 09:45:05 退出', 'egc45_expectation_gap': '09:45:43 买入；次日 09:45:05 退出', 'c6_300_ice_pos20_top5': '09:30:05 买入；次日 09:45 退出', 'dt_s3_seat_follow': '09:30:05 买入；次日 09:45 退出', 'b1_dual_green': '09:45 买入；退出时间以策略为准'}.get(origin, '买入与退出时间以策略为准')
-                buy_cards.append(_signal_card(f'{symbol} {name}', _badge(short, 'unified' if has_unified else 'buy'), metrics_html, timing + '；买入原因：' + reason, accent='#1D4ED8' if has_unified else '#DC2626'))
+                buy_cards.append(_signal_card(f'{symbol} {name}', action_html + ' ' + _badge(short, 'unified' if has_unified else 'buy'), metrics_html, timing + '；买入原因：' + reason, accent='#1D4ED8' if has_unified else '#DC2626'))
     cand_cards = evidence_table if main.get('strategy') in ('solo_vol3x_lift35', 'tld_auction_lift', 'lkl_space_dragon', 'lkl_first_break_rebound', 'cyb_20cm_space_1b') else ''.join(_ledger(
         f"<strong>#{row[0]}</strong> {row[1]} {_badge(row[2])}<br>"
         f"09:25→09:45 {row[3]} ｜ 归一化分 {row[4]} ｜ 09:45成交额 {row[6]} ｜ 卖一 {row[7]} ｜ 昨日基因 {row[9]}"
@@ -742,15 +766,15 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     compare_cards = ''.join(_ledger(
         f"<strong>{_esc(_short_name(r_name))}</strong> {_badge(c_row[1])}<br>"
         f"买卖：{c_row[2]} ｜ 现金：{c_row[3]}<br>持仓：{c_row[4]}"
-    , highlight=r_name == 'unified_ab50_dtcool0') for r_name, c_row in sorted(zip(records, compare), key=lambda x: x[0] != 'unified_ab50_dtcool0'))
+    , highlight=r_name == ('router_v2_0_sharp' if 'router_v2_0_sharp' in records else unified_name)) for r_name, c_row in sorted(zip(records, compare), key=lambda x: (x[0] != 'router_v2_0_sharp', x[0] != unified_name)))
     evolution_html, evolution_line = _render_evolution_banner(evolution_summary, trade_date=trade_date)
     if evolution_line:
         lines.insert(1, evolution_line)
     markup = _compact_page(
         header
+        + (_section('统一组合实盘指令', ('<div style="color:#92400E;background:#FFFBEB;padding:8px">dt连日冷却跳过</div>' if records[unified_name]['regime'].get('metrics', {}).get('dt_cooled') else '') + (''.join(action_cards + buy_cards) or _empty_picks())) if has_unified else _section('锋利路由实盘指令', f'<strong>{_esc(_display_name(router_name))}</strong>' + (''.join(action_cards + buy_cards) or _empty_picks())) if router_name else (''.join(action_cards + buy_cards) or _empty_picks()))
         + evolution_html
         + _compact_warning(market_history)
-        + (_section('统一组合实盘指令', ('<div style="color:#92400E;background:#FFFBEB;padding:8px">dt连日冷却跳过</div>' if has_unified and records['unified_ab50_dtcool0']['regime'].get('metrics', {}).get('dt_cooled') else '') + (''.join(buy_cards) or _empty_picks())) if has_unified else (''.join(buy_cards) or _empty_picks()))
         + (_section('子柱原始信号对照', ''.join(sub_cards)) if sub_cards else '')
         + '<div style="font-weight:700;margin:5px 0 3px">策略扫描状态</div><div class="strategy-grid" style="display:flex;flex-wrap:wrap;gap:4px">' + ''.join(scans) + '</div>'
         + (_section('大盘与板块', env_html + f'<div style="margin-top:4px">{pills}</div>{funnel_html}') + _section('候选观察', trigger_line + cand_cards) if show_sector else '')
@@ -969,7 +993,7 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None
         return _legacy_eod_shadow_email(trade_date, marks, recipients=recipients, subject_prefix=subject_prefix, macro_record=macro_record)
     payload = build_daily_summary_payload(trade_date, intraday_decisions, marks, macro_record)
     lines = _summary_lines(payload)
-    first = next((item for item in payload['strategies'] if item['name'] == 'unified_ab50_dtcool0'), payload['strategies'][0])
+    first = next((item for name in ('router_v2_0_sharp', 'unified_ab50_dtcool0') for item in payload['strategies'] if item['name'] == name), payload['strategies'][0])
     subject = _eod_subject(trade_date, first['name'], first['nav'], first['ret_pct'], macro_record, subject_prefix)
     by_name_marks = _by_name(marks)
     deriv_by_name = {item['name']: item for item in payload['strategies']}
@@ -999,7 +1023,7 @@ def build_eod_shadow_email(trade_date, marks, *, recipients, subject_prefix=None
             text = f'【明日屠龙刀待定/偏挤】明日裸K预筛池 {count} 只（>30），凌晨02:00 DDE过滤后若仍 >30 将自动休战免打扰，若 ≤30 则自动开启 09:24 推送'
         lines.extend(['明日屠龙刀预警', text])
         cards.append(f'<div style="background:#FFF7ED;padding:14px;margin:8px 0"><strong>明日屠龙刀预警</strong><br>{_esc(text)}</div>')
-    for name, mark in sorted(by_name_marks.items(), key=lambda pair: pair[0] != 'unified_ab50_dtcool0'):
+    for name, mark in sorted(by_name_marks.items(), key=lambda pair: (pair[0] != 'router_v2_0_sharp', pair[0] != 'unified_ab50_dtcool0')):
         item = deriv_by_name.get(name, {})
         short = _short_name(name)
         ret = item.get('ret_pct')
@@ -1101,7 +1125,8 @@ def build_lkl_0924_email(trade_date, payload, *, recipients, subject_prefix=None
             primary = c.get('rank') in ((1, 2) if key == labels[2][0] else (1,))
             section.append(f"{'主选' if primary else '备选'} {c.get('name')} {c.get('symbol')}；09:24现价 {_num(c.get('px_24'))}；建议竞价上限价 {_num(c.get('limit_order_px'))}；涨幅 {_num(c.get('chg_24'), '%', True)}；09:20→09:24变化 {_num(c.get('d_chg_20_24'), '%', True)}；{boards}；昨日成交额 {_num(c.get('amt_t1_yi'), '亿元')}；09:24匹配额 {_num(amount, '万')}{warning}")
         lines.extend(section)
-        cards.append(_section(label, '<br>'.join(_esc(x) for x in section)))
+        banner = f'<div style="background:#FFF7ED;color:#B45309;padding:10px;font-size:16px;font-weight:700">{_esc(section[1])}</div>'
+        cards.append(_section(label, banner + '<br>'.join(_esc(x) for x in section)))
     if len(lines) > 1 and '双柱物理' in lines[1]:
         cards.insert(0, _card(_esc(lines[1])))
     return _message(subject, lines, recipients, _compact_page(''.join(cards)))

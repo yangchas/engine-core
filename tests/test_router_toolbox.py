@@ -95,6 +95,35 @@ def test_v2_chinese_mail():
         assert '锋利' in content
 
 
+def test_sharp_mail_action_priority_and_exposure():
+    from engine_core.strategy_engine.mailer import RECIPIENT, build_intraday_shadow_email, build_eod_shadow_email
+    from engine_core.strategy_engine.unified_portfolio import ROUTER_V2_0_NAME, LKL_A, RouterV2PortfolioConfig, run_router_v2_intraday
+    q = recorded_quotes()
+    snap = MarketSnapshot('2026-12-11', '2026-12-10', '2026-12-11T09:45:45', {}, [], [], q, quotes_0925_lkl=q)
+    ledger = SingleAccountLedger(initial_cash=100000, cost_bps=0)
+    decision, _ = run_router_v2_intraday(snap, {}, ledger, {}, RouterV2PortfolioConfig())
+    decision['stock_names'] = {'002268': '电科网安', '002642': '荣联科技', '600001': '持有股'}
+    decision['execution']['trades'] = [
+        {'side': 'SELL', 'symbol': '002642', 'qty': 1000, 'price': 10, 'fee': 0, 'batch_id': 'sold'},
+        {'side': 'BUY', 'symbol': '002268', 'qty': 5000, 'price': 10, 'fee': 0, 'batch_id': 'new'},
+    ]
+    decision['selection']['evidence'] = [{'symbol': '002268', 'batch_id': 'new', 'origin': LKL_A, 'origin_short': '换代真龙', 'weight_pct': 50.0, 'amount_yuan': 50000}]
+    decision['positions'] = [{'symbol': '600001', 'qty': 100, 'cost_basis': 10, 'buy_date': '2026-12-10', 'batch_id': 'held', 'origin': LKL_A, 'held_prev_close_lu': True}]
+    mark = {'strategy': ROUTER_V2_0_NAME, 'nav': 1.0, 'cash': 50000, 'equity': 100000, 'max_drawdown': 0, 'positions': decision['positions'], 'stock_names': decision['stock_names']}
+    other = {**decision, 'strategy': 'unified_ab50_dtcool0', 'execution': {**decision['execution'], 'trades': []}, 'positions': []}
+    other_mark = {**mark, 'strategy': 'unified_ab50_dtcool0', 'positions': []}
+    intraday = build_intraday_shadow_email(snap.trade_date, {ROUTER_V2_0_NAME: decision}, recipients=[RECIPIENT])
+    eod = build_eod_shadow_email(snap.trade_date, {'unified_ab50_dtcool0': other_mark, ROUTER_V2_0_NAME: mark}, recipients=[RECIPIENT], intraday_decisions={'unified_ab50_dtcool0': other, ROUTER_V2_0_NAME: decision})
+    html = intraday.get_body(preferencelist=('html',)).get_content()
+    eod_html = eod.get_body(preferencelist=('html',)).get_content()
+    assert '锋利路由净值' in str(eod['Subject'])
+    assert '锋利路由实盘指令' in html and '精锐锋利总控路由' in html
+    assert all(x in html for x in ('卖出 · 落袋', '买入 · 仓位 50.0%', '格局持有 · 昨日封板不卖', '002268 电科网安', '002642 荣联科技'))
+    assert '仓位 50.0%' in eod_html
+    for content in (html, eod_html):
+        assert all(x not in content for x in ('<table', '<pre', 'BUY ', 'SELL ', 'router_v2_0_sharp'))
+
+
 def test_egc_priority_and_b1_limits():
     s = list(recorded_quotes())
     d, _, ledger = run({EGC45: signal(s[:2]), B1: signal(s[2:7])})
