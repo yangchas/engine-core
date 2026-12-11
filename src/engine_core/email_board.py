@@ -1786,15 +1786,23 @@ def _render_close_v3_board(report: Mapping[str, Any], trade_date: str) -> tuple[
             crowd_val = number(b.get('crowding_multiple'))
             crowd_tag = (f'<br><span style="font-size:11px;color:{"#c65d00" if crowd_val >= 1.5 else "#667085"}">'
                          f'放量{crowd_val:.1f}x</span>' if crowd_val is not None else '')
+            def ratio(value):
+                n = number(value)
+                return f'{n * 100:.1f}%' if n is not None else '—'
+            def count(value):
+                n = number(value)
+                return str(int(n)) if n is not None else '—'
+            multiple = number(b.get('close_to_auction_ratio'))
             c_rows.append([
-                f'<b>{_esc(rk_tag + str(b.get("name") or "—"))}</b>',
-                _amount_with_unit(b.get('auction_amount_yuan')) + crowd_tag,
-                f'{pct(a_p)} → <b style="color:{c_col}">{pct(c_p)}</b> <span style="font-size:11px;color:#667085">({d_pp})</span>',
-                lu_ld_cell,
-                f'{badge}' + (f'<br><span style="font-size:11px;color:#53677e">{top1_str}</span>' if top1_str else ''),
+                f'<b>{_esc(rk_tag + str(b.get("name") or "—"))}</b><br>{badge}',
+                f'{count(b.get("member_count"))}只 · {ratio(b.get("close_up_ratio"))}',
+                f'{_amount_with_unit(b.get("auction_amount_yuan"))} → {_amount_with_unit(b.get("close_amount_yuan"))}<br>{ratio(b.get("close_market_share"))} · {f"{multiple:.2f}x" if multiple is not None else "—"}',
+                f'{pct(a_p)} → <b style="color:{c_col}">{pct(c_p)}</b> ({d_pp})',
+                '/'.join(count(b.get(k)) for k in ('close_strong_count', 'close_middle_count', 'close_weak_count')),
+                f'{lu_ld_cell}<br>{top1_str} · {ratio(b.get("top1_share"))}',
             ])
-        plate_section_title = '① 竞价分桶 → 收盘闭环验收（09:26 Top10）'
-        plate_table_html = table(['竞价分桶', '竞价额', '竞价 → 收盘(Δ)', '涨/跌停', '闭环定性·龙头'], c_rows, 'close-plate-row')
+        plate_section_title = '① 收盘分桶 · 竞价分桶大结局（09:26 → 15:00 全天闭环）'
+        plate_table_html = table(['收盘分桶 · 定性', '成份股 · 红盘率', '竞价→全天额 · 占比', '竞价 → 收盘(Δ)', '强/平/弱(±5%)', '涨跌停 · 龙头'], c_rows, 'close-plate-row')
         # Highlight intraday emerging 1st-board themes outside auction Top 10
         fb_counts: dict[str, int] = {}
         for fb in first_boards:
@@ -1806,8 +1814,11 @@ def _render_close_v3_board(report: Mapping[str, Any], trade_date: str) -> tuple[
             '<div style="margin-top:8px;padding:7px 10px;background:#fff5f5;color:#bb3541;border-radius:10px;font-size:13px">'
             '🌱 盘中新首板助攻：' + ' ｜ '.join(f'{_esc(k)} {v}首板' for k, v in top_fb) + '</div>'
         ) if top_fb else ''
+        closing_themes = _rows(report.get('top_closing_themes'))[:5]
+        closing_html = ('<div>🚀 盘中崛起主线：' + ' ｜ '.join(
+            f'{_esc(r.get("name") or "—")} {pct(r.get("close_weighted_pct"))}' for r in closing_themes) + '</div>') if closing_themes else ''
         plate_footer_html = (
-            emerging_fb_html
+            closing_html + emerging_fb_html
             + f'<div style="margin-top:6px;padding:7px 10px;background:#eaf8ef;color:#16875b;border-radius:10px;font-size:13px">🩸 重灾失血：{bleeding_pills}</div>'
         )
     else:

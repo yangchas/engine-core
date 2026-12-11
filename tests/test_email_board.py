@@ -384,11 +384,12 @@ def test_close_v3_renders_auction_bucket_closure_and_first_boards_in_2d_matrix()
         "auction_bucket_closure": [
             {"rank": 1, "name": "光模块", "auction_amount_yuan": 13.15e8, "auction_weighted_pct": -3.37,
              "close_weighted_pct": -1.20, "delta_pp": 2.17, "close_limit_up_count": 1,
-             "close_limit_down_count": 0, "top1_name": "中际旭创", "top1_close_pct": -1.92, "verdict": "弱转强修复"},
+             "close_limit_down_count": 0, "member_count": 20, "close_up_ratio": 0.75, "close_amount_yuan": 8e9, "close_market_share": 0.02, "close_to_auction_ratio": 6.08, "close_strong_count": 3, "close_middle_count": 14, "close_weak_count": 3, "top1_share": 0.25, "top1_name": "中际旭创", "top1_close_pct": -1.92, "verdict": "弱转强修复"},
             {"rank": 2, "name": "芯片", "auction_amount_yuan": 6.46e8, "auction_weighted_pct": -3.55,
              "close_weighted_pct": -6.80, "delta_pp": -3.25, "close_limit_up_count": 0,
              "close_limit_down_count": 4, "top1_name": "华虹宏力", "top1_close_pct": -13.89, "verdict": "持续失血"},
         ],
+        "top_closing_themes": [{"name": "机器人", "close_weighted_pct": 3.0}],
         "today_first_boards": [
             {"symbol": "000001", "name": "医药先锋", "auction_pct": 1.2, "close_pct": 10.0,
              "amount_yuan": 5e8, "main_plate": "医药"},
@@ -396,13 +397,20 @@ def test_close_v3_renders_auction_bucket_closure_and_first_boards_in_2d_matrix()
         "ladder_section": {"rows": [
             {"symbol": "002579", "name": "中京电子", "prior_streak": 4, "p0925_pct": 3.39,
              "close_pct": 10.0, "main_plate": "PCB"},
+            {"symbol": "002580", "name": "梯队二", "prior_streak": 1, "close_pct": 10.0, "main_plate": "PCB"},
+            {"symbol": "002581", "name": "梯队三", "prior_streak": 2, "close_pct": 10.0, "main_plate": "PCB"},
+            {"symbol": "002582", "name": "梯队四", "prior_streak": 3, "close_pct": 10.0, "main_plate": "PCB"},
         ]},
     }
     rendered, _ = render_email_board(report, "close", "2026-11-25")
-    assert "竞价分桶 → 收盘闭环验收" in rendered
+    assert "① 收盘分桶 · 竞价分桶大结局" in rendered
+    for heading in ("成份股 · 红盘率", "竞价→全天额 · 占比", "强/平/弱(±5%)", "涨跌停 · 龙头"):
+        assert heading in rendered
+    assert "🚀 盘中崛起主线" in rendered and "机器人" in rendered
     assert "昨涨停接力闭环" in rendered and "+2.10% → -0.40%" in rendered and "晋级 12/53" in rendered
     assert "#1 光模块" in rendered and "弱转强修复" in rendered and "中际旭创" in rendered
     assert "#2 芯片" in rendered and "持续失血" in rendered
+    assert all(v in rendered for v in ("75.0%", "2.0%", "6.08x", "3/14/3", "25.0%", "梯队二", "梯队三", "梯队四"))
     assert "首板(新涨停)" in rendered and "医药先锋" in rendered
     assert "中京电子" in rendered and "+3.4%→+10.0%" in rendered
     assert len(rendered.encode("utf-8")) < 30_000
