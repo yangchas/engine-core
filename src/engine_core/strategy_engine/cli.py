@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from .adapters import load_dataset, extract_regime_history, load_backtest_snapshots, load_live_shadow_snapshot, update_macro_regime_history, load_live_c6_preopen_inputs, load_live_auction_preopen_inputs, load_live_v1_open_inputs, load_live_tld_0924_inputs, load_eod_tld_watch_summary, load_live_lkl_0924_inputs, load_eod_lkl_watch_summary
 from .engine import RegimeHistoryStore, StrategyEngine, all_strategy_specs, default_strategy_specs, resolve_strategy_specs, load_strategies_config, resolve_unified_config, resolve_router_configs, is_strategy_email_enabled, strategy_run_mode, resolve_drain_strategy_specs, has_open_positions, state_traded_on, load_tld_trauma_store, save_tld_trauma_store
 from .ledger import SingleAccountLedger
-from .unified_portfolio import B1, C6, DT, UNIFIED_PORTFOLIO_NAME, ALL_PORTFOLIO_NAMES, ROUTER_PORTFOLIO_NAMES, UnifiedPortfolioConfig, run_unified_intraday, run_router_intraday
+from .unified_portfolio import B1, C6, DT, UNIFIED_PORTFOLIO_NAME, ALL_PORTFOLIO_NAMES, ROUTER_PORTFOLIO_NAMES, ROUTER_V2_0_NAME, UnifiedPortfolioConfig, run_unified_intraday, run_router_intraday, run_router_v2_intraday
 from .mailer import build_intraday_shadow_email, build_eod_shadow_email, build_daily_summary_payload, render_daily_summary_md, send_shadow_email, build_c6_preopen_email, build_auction_preopen_email, build_v1_open_email, build_tld_0924_email, build_lkl_0924_email
 from dataclasses import asdict
 from .market_history import run_market_history_sync, load_preopen_market_history, write_preopen_market_history_artifact
@@ -653,7 +653,10 @@ def main(argv=None):
                 continue
             decisions = _read_day_records(root, args.trade_date, '.jsonl', names=[s.name for s in (*specs, *drain_specs)])
             ledger = SingleAccountLedger.from_dict(saved['ledger']) if saved else SingleAccountLedger(cost_bps=router_cfg.cost_bps)
-            decision, portfolio_state = run_router_intraday(snapshot, decisions, ledger, (saved or {}).get('portfolio_state', {}), config=router_cfg, evolution_summary=evolution_summary, drain_only=mode == 'drain')
+            if name == ROUTER_V2_0_NAME:
+                decision, portfolio_state = run_router_v2_intraday(snapshot, decisions, ledger, (saved or {}).get('portfolio_state', {}), config=router_cfg, drain_only=mode == 'drain')
+            else:
+                decision, portfolio_state = run_router_intraday(snapshot, decisions, ledger, (saved or {}).get('portfolio_state', {}), config=router_cfg, evolution_summary=evolution_summary, drain_only=mode == 'drain')
             relevant = {p.symbol for p in ledger.positions} | {t['symbol'] for t in decision['execution']['trades']}
             decision['stock_names'] = {**{s: static_names[s] for s in relevant if static_names.get(s)}, **(saved or {}).get('stock_names', {}), **decision['stock_names']}
             lines = [l for l in log.read_text(encoding='utf-8').splitlines() if l.strip() and json.loads(l).get('trade_date') != args.trade_date] if log.exists() else []

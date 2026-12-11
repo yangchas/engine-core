@@ -13,9 +13,14 @@ EGC45 = 'egc45_expectation_gap'
 EGC45_EVO = 'egc45_evo_gated'
 ROUTER_V1_0_NAME = 'router_v1_0_toolbox'
 ROUTER_V1_1_NAME = 'router_v1_1_inertia'
-ROUTER_PORTFOLIO_NAMES = (ROUTER_V1_0_NAME, ROUTER_V1_1_NAME)
+ROUTER_V2_0_NAME = 'router_v2_0_sharp'
+LKL_A = 'lkl_space_dragon'
+LKL_B = 'lkl_first_break_rebound'
+CYB_1B = 'cyb_20cm_space_1b'
+TLD = 'tld_auction_lift'
+ROUTER_PORTFOLIO_NAMES = (ROUTER_V1_0_NAME, ROUTER_V1_1_NAME, ROUTER_V2_0_NAME)
 ALL_PORTFOLIO_NAMES = (UNIFIED_PORTFOLIO_NAME, *ROUTER_PORTFOLIO_NAMES)
-PILLAR_SHORT_NAMES = {C6: '冰点', DT: '龙虎榜', B1: '双模绿灯', EGC45: '预期差双模', EGC45_EVO: '预期差门控'}
+PILLAR_SHORT_NAMES = {C6: '冰点', DT: '龙虎榜', B1: '双模绿灯', EGC45: '预期差双模', EGC45_EVO: '预期差门控', LKL_A: '换代真龙', LKL_B: '首断反核', CYB_1B: '创业板首板破局', TLD: '屠龙刀竞价'}
 
 
 @dataclass(frozen=True)
@@ -152,6 +157,114 @@ def run_unified_intraday(snapshot, pillar_decisions, ledger, state, config=Unifi
                 'selection': {'themes': [metadata(name)[0] for name in active_pillars], 'picks': selected, 'funnel_counts': {'selected': len(selected)}, 'evidence': evidence},
                 'intents': intents, 'execution': {'trades': trades, 'sell_lockups': lockups, 'rejected': rejected, 'equity_before_buys': prev_eq, 'cash': ledger.cash},
                 'stock_names': names, 'positions': ledger.to_dict()['positions'], 'regime_raw': snapshot.regime_raw, 'source_metadata': snapshot.source_metadata}
+    return decision, state
+
+
+@dataclass(frozen=True)
+class RouterV2PortfolioConfig:
+    portfolio_name: str = ROUTER_V2_0_NAME
+    cost_bps: float = 40.0
+    lkl_a_cap: float = 0.50
+    lkl_b_cap: float = 0.30
+    cyb_cap: float = 0.30
+    cyb_single_cap: float = 0.15
+    tld_cap: float = 0.30
+    dt_cap: float = 0.25
+    morning_cap: float = 0.65
+    egc_cap: float = 0.80
+    egc_single_cap: float = 1.0 / 3.0
+    pillars: tuple[str, ...] = (LKL_A, LKL_B, CYB_1B, TLD, DT, EGC45_EVO)
+
+
+def run_router_v2_intraday(snapshot, pillar_decisions, ledger, state, config=RouterV2PortfolioConfig(), *, drain_only=False):
+    state = {**state, 'position_pillars': dict(state.get('position_pillars', {}))}
+    origins = state['position_pillars']
+    trades, intents, evidence, selected = [], [], [], []
+    rejected = lockups = 0
+    catalog = spec_by_name()
+
+    def buy(name, budget, single_cap, quotes, equity):
+        nonlocal rejected
+        decision = pillar_decisions.get(name) or {}
+        regime = decision.get('regime') or {}
+        if name not in config.pillars or not (regime.get('target_exposure') or 0) > 0:
+            return 0.0
+        seen = {p.symbol for p in ledger.positions}
+        picks = []
+        for pick in (decision.get('selection') or {}).get('picks') or []:
+            symbol = pick if isinstance(pick, str) else pick['symbol'] if isinstance(pick, dict) else pick[0]
+            if symbol not in seen:
+                seen.add(symbol)
+                picks.append((symbol, pick))
+        if not picks or budget <= 0:
+            return 0.0
+        start = ledger.cash
+        selected.extend(pick for _, pick in picks)
+        for symbol, _ in picks:
+            amount = min(budget / len(picks), single_cap, ledger.cash)
+            mark = ledger.cash
+            for pos in ledger.positions:
+                q = quotes.get(pos.symbol, {})
+                px = q.get('px_milli')
+                px = px / 1000 if px is not None else q.get('px')
+                mark += pos.qty * (px if _positive(px) else pos.cost_basis)
+            if amount <= 1e-6 or mark <= 0:
+                continue
+            intent = OrderIntent('BUY', symbol, amount / mark, reason=name)
+            intents.append(asdict(intent))
+            result = ledger.execute_intraday(snapshot.trade_date, [intent], quotes)
+            rejected += result['rejected']
+            for trade in result['trades']:
+                origins[trade['batch_id']] = name
+                trades.append(trade)
+                value = trade['qty'] * trade['price']
+                evidence.append({'symbol': symbol, 'origin': name, 'origin_short': PILLAR_SHORT_NAMES[name], 'price': trade['price'], 'amount_yuan': value, 'weight_pct': value / equity * 100 if equity else 0, 'batch_id': trade['batch_id']})
+        return start - ledger.cash
+
+    held = sum(p.qty * p.cost_basis for p in ledger.positions)
+    prev_eq = ledger.cash + held
+    budget = max(0.0, config.morning_cap * prev_eq - held)
+    if not drain_only:
+        for name, cap, single, attr in ((LKL_A, config.lkl_a_cap, 1.0, 'quotes_0925_lkl'), (LKL_B, config.lkl_b_cap, 1.0, 'quotes_0925_lkl'), (CYB_1B, config.cyb_cap, config.cyb_single_cap, 'quotes_0925_cyb'), (TLD, config.tld_cap, 1.0, 'quotes_0925_tld'), (DT, config.dt_cap, 1.0, 'quotes_093005')):
+            spent = buy(name, min(ledger.cash, budget, cap * prev_eq), single * prev_eq, getattr(snapshot, attr, None) or {}, prev_eq)
+            budget = max(0.0, budget - spent)
+
+    for pos in list(ledger.positions):
+        if pos.buy_date >= snapshot.trade_date:
+            continue
+        origin = origins.get(pos.batch_id)
+        if origin == LKL_A and (snapshot.lkl_meta or {}).get('held_prev_close_lu', {}).get(pos.symbol) is True:
+            continue
+        spec = catalog.get(origin)
+        quotes = getattr(snapshot, spec.sell_quotes_attr, None) if spec else None
+        quote = (quotes or snapshot.quotes_0945).get(pos.symbol, {})
+        px = _price(quote, 'bp')
+        intents.append(asdict(OrderIntent('SELL', pos.symbol, reason='T1_SYNC_EXIT')))
+        if not _positive(px) or not _positive(quote.get('bv1')):
+            lockups += 1
+            continue
+        gross = pos.qty * px
+        fee = gross * ledger.cost_bps / 20000
+        ledger.cash += gross - fee
+        ledger.positions.remove(pos)
+        origins.pop(pos.batch_id, None)
+        trades.append({'side': 'SELL', 'symbol': pos.symbol, 'qty': pos.qty, 'price': px, 'fee': fee, 'batch_id': pos.batch_id})
+    ledger.sell_lockups += lockups
+    cur_eq = ledger.cash + sum(p.qty * p.cost_basis for p in ledger.positions)
+    if not drain_only:
+        regime = (pillar_decisions.get(EGC45_EVO) or {}).get('regime') or {}
+        single = min(config.egc_single_cap, regime.get('max_single_weight', config.egc_single_cap))
+        buy(EGC45_EVO, min(ledger.cash, config.egc_cap * cur_eq), single * cur_eq, getattr(snapshot, 'quotes_094545', None) or snapshot.quotes_0945, cur_eq)
+    held = sum(p.qty * p.cost_basis for p in ledger.positions)
+    post_eq = ledger.cash + held
+    active = list(dict.fromkeys(e['origin'] for e in evidence))
+    names = {}
+    for d in pillar_decisions.values():
+        names.update(d.get('stock_names', {}))
+    decision = {'strategy': config.portfolio_name, 'trade_date': snapshot.trade_date,
+                'regime': {'label': 'ROUTER_DRAIN' if drain_only else 'ROUTER_ACTIVE' if evidence else 'ROUTER_IDLE', 'target_exposure': min(1.0, held / post_eq) if post_eq else 0.0, 'max_single_weight': max(config.lkl_a_cap, config.egc_single_cap), 'metrics': {'active_pillars': active}, 'reasons': ['DRAIN_SELL_ONLY'] if drain_only else []},
+                'selection': {'themes': [PILLAR_SHORT_NAMES[n] for n in active], 'picks': selected, 'funnel_counts': {'selected': len(selected)}, 'evidence': evidence},
+                'intents': intents, 'execution': {'trades': trades, 'sell_lockups': lockups, 'rejected': rejected, 'equity_before_buys': prev_eq, 'cash': ledger.cash}, 'stock_names': names, 'positions': ledger.to_dict()['positions'], 'regime_raw': snapshot.regime_raw, 'source_metadata': snapshot.source_metadata}
     return decision, state
 
 

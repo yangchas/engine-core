@@ -327,16 +327,17 @@ def resolve_unified_config(cfg=None, enabled_names=None):
 
 
 def resolve_router_configs(cfg=None, active_spec_names=None):
-    from .unified_portfolio import (ROUTER_V1_0_NAME, ROUTER_V1_1_NAME,
-                                    RouterPortfolioConfig)
+    from .unified_portfolio import (ROUTER_V1_0_NAME, ROUTER_V1_1_NAME, ROUTER_V2_0_NAME,
+                                    RouterPortfolioConfig, RouterV2PortfolioConfig)
     cfg = {} if cfg is None else cfg
     result = {}
     valid_names = set(spec_by_name())
-    numeric = set(RouterPortfolioConfig.__dataclass_fields__) - {'portfolio_name', 'use_inertia', 'pillars'}
-    for name, inertia in ((ROUTER_V1_0_NAME, False), (ROUTER_V1_1_NAME, True)):
+    for name, inertia in ((ROUTER_V1_0_NAME, False), (ROUTER_V1_1_NAME, True), (ROUTER_V2_0_NAME, None)):
+        cls = RouterV2PortfolioConfig if name == ROUTER_V2_0_NAME else RouterPortfolioConfig
+        numeric = set(cls.__dataclass_fields__) - {'portfolio_name', 'use_inertia', 'pillars'}
         entry = cfg.get(name, {})
         entry = entry if isinstance(entry, dict) else {}
-        pillars = entry.get('pillars', RouterPortfolioConfig().pillars)
+        pillars = entry.get('pillars', cls().pillars)
         if not isinstance(pillars, (tuple, list)):
             raise ValueError('pillars must be a list of strategy names')
         pillars = tuple(dict.fromkeys(p for p in pillars if isinstance(p, str) and p in valid_names and (active_spec_names is None or p in active_spec_names)))
@@ -345,7 +346,7 @@ def resolve_router_configs(cfg=None, active_spec_names=None):
             raise ValueError('params must be an object')
         values = {}
         for key, value in params.items():
-            if key == 'use_inertia':
+            if key == 'use_inertia' and inertia is not None:
                 if not isinstance(value, bool):
                     raise ValueError('use_inertia must be boolean')
             elif key in numeric:
@@ -354,6 +355,7 @@ def resolve_router_configs(cfg=None, active_spec_names=None):
             else:
                 continue
             values[key] = value
-        values.setdefault('use_inertia', inertia)
-        result[name] = (is_strategy_enabled(name, cfg), RouterPortfolioConfig(portfolio_name=name, pillars=pillars, **values), pillars)
+        if inertia is not None:
+            values.setdefault('use_inertia', inertia)
+        result[name] = (is_strategy_enabled(name, cfg), cls(portfolio_name=name, pillars=pillars, **values), pillars)
     return result
