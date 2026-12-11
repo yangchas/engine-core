@@ -692,6 +692,8 @@ def main(argv=None):
             decision['source_metadata'] = snapshot.source_metadata
             decision['regime_raw'] = snapshot.regime_raw
             decision['positions'] = ledger.to_dict()['positions']
+            if spec.name == 'lkl_space_dragon':
+                decision['positions'] = [{**p, 'held_prev_close_lu': bool((snapshot.lkl_meta or {}).get('held_prev_close_lu', {}).get(p.get('symbol')) is True)} for p in decision['positions']]
             lines = [l for l in log.read_text(encoding='utf-8').splitlines() if l.strip() and json.loads(l).get('trade_date') != args.trade_date] if log.exists() else []
             lines.append(json.dumps(decision, ensure_ascii=False, allow_nan=False))
             log.write_text('\n'.join(lines) + '\n', encoding='utf-8')

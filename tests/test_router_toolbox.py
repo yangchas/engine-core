@@ -119,6 +119,23 @@ def test_v2_overnight_hold_exit_budget_and_drain():
     assert all(t['side'] == 'SELL' for t in d['execution']['trades'])
 
 
+def test_v2_overnight_limit_up_position_renders_hold_mail():
+    from engine_core.strategy_engine.mailer import RECIPIENT, build_intraday_shadow_email
+    from engine_core.strategy_engine.unified_portfolio import ROUTER_V2_0_NAME, LKL_A, RouterV2PortfolioConfig, run_router_v2_intraday
+    q = recorded_quotes()
+    symbol = next(iter(q))
+    snap = MarketSnapshot('2026-11-16', '2026-11-13', '2026-11-16T09:45:45', {}, [], [], q, quotes_0925_lkl=q)
+    ledger = SingleAccountLedger(initial_cash=100000, cost_bps=0)
+    _, state = run_router_v2_intraday(snap, {LKL_A: signal([symbol])}, ledger, {})
+    snap = replace(snap, trade_date='2026-11-17', prior_trade_date='2026-11-16', asof_ts='2026-11-17T09:45:45', lkl_meta={'held_prev_close_lu': {symbol: True}})
+    decision, _ = run_router_v2_intraday(snap, {}, ledger, state, RouterV2PortfolioConfig())
+    position = next(p for p in decision['positions'] if p['symbol'] == symbol)
+    assert position['origin'] == LKL_A and position['held_prev_close_lu'] is True
+    assert 'origin' not in ledger.to_dict()['positions'][0]
+    html = build_intraday_shadow_email(snap.trade_date, {ROUTER_V2_0_NAME: decision}, recipients=[RECIPIENT]).get_body(preferencelist=('html',)).get_content()
+    assert '格局持有 · 昨日封板不卖' in html
+
+
 def test_v2_chinese_mail():
     from engine_core.strategy_engine.mailer import RECIPIENT, build_intraday_shadow_email, build_eod_shadow_email
     from engine_core.strategy_engine.unified_portfolio import ROUTER_V2_0_NAME, LKL_A, RouterV2PortfolioConfig, run_router_v2_intraday
