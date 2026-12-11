@@ -299,6 +299,11 @@ def _render_theme_buckets_section(tb: Mapping[str, Any] | None, *, for_email: bo
             crowd = t.get("crowding_multiple")
             if isinstance(crowd, (int, float)) and not isinstance(crowd, bool):
                 cell_amount += f'<br><small style="color:{"#c65d00" if crowd >= 2 else "#1769aa"}">放量{crowd:.1f}x</small>' 
+            u_net = t.get("unmatched_net_yuan")
+            u_str = None
+            if isinstance(u_net, (int, float)) and not isinstance(u_net, bool) and abs(u_net) >= 1_000_000:
+                u_str = f'{u_net / 1e8:+.2f}亿' if abs(u_net) >= 1e8 else f'{u_net / 1e4:+.0f}万'
+                cell_amount += f'<br><small style="color:{"#c83b3b" if u_net > 0 else "#17804a"}">未匹配 {u_str}</small>'
 
             # 4. 金额加权涨幅 vs 算术均涨 (A股红涨绿跌，加权涨幅加粗反映主力资金方向)
             w_bp = t.get("weighted_mean_change_bp")
@@ -311,9 +316,16 @@ def _render_theme_buckets_section(tb: Mapping[str, Any] | None, *, for_email: bo
             m_html = f'<span style="color:{m_color}">{_fmt(m_pct, 2, "%")}</span>' if m_pct is not None else "—"
             cell_mean = f'<span style="font-size:9px;color:#8c8c8c">加权</span> {w_html}<br><span style="font-size:9px;color:#8c8c8c">算术</span> {m_html}'
             delta = t.get("amount_delta_yuan")
+            d_pp = t.get("change_delta_24_25_pp")
+            has_pulse = isinstance(d_pp, (int, float)) and not isinstance(d_pp, bool)
             if isinstance(delta, (int, float)) and not isinstance(delta, bool):
-                cell_mean += f'<br><small style="color:{"#c83b3b" if delta > 0 else "#17804a" if delta < 0 else "#667085"}">24→25 {delta / 1e8:+.2f}亿</small>'
+                pulse_html = f' ({d_pp:+.2f}pp)' if has_pulse else ''
+                cell_mean += f'<br><small style="color:{"#c83b3b" if delta > 0 else "#17804a" if delta < 0 else "#667085"}">24→25 {delta / 1e8:+.2f}亿{pulse_html}</small>'
+            elif has_pulse:
+                cell_mean += f'<br><small>24→25 {d_pp:+.2f}pp</small>'
             mean_plain = f"加权{_fmt(w_pct, 2, '%')}·算术{_fmt(m_pct, 2, '%')}" if w_pct is not None else f"均涨{_fmt(m_pct, 2, '%')}"
+            if has_pulse:
+                mean_plain += f'·24→25 {d_pp:+.2f}pp'
 
             # 5. 多空强弱分布 (强>=+3% 红, 平 灰, 弱<=-3% 绿)
             strong_cnt = t.get("strong_count")
@@ -361,7 +373,8 @@ def _render_theme_buckets_section(tb: Mapping[str, Any] | None, *, for_email: bo
             tb_rows.append(f"<tr>{row_tds}</tr>")
 
             rank_prefix = f"[{rank_plain}] " if rank_plain else ""
-            tb_text_lines.append(f"{rank_prefix}{t_name_raw}{res_plain} {tag_plain}{strength_plain} 成员{members_plain}；额{t_amount}·占比{t_share}；{mean_plain}；分布:{struct_plain}；{limits_plain}")
+            unmatched_plain = f'·未匹配{u_str}' if u_str is not None else ''
+            tb_text_lines.append(f"{rank_prefix}{t_name_raw}{res_plain} {tag_plain}{strength_plain} 成员{members_plain}；额{t_amount}·占比{t_share}{unmatched_plain}；{mean_plain}；分布:{struct_plain}；{limits_plain}")
 
         tb_head = ("热点题材(开盘竞价)", "成份股·红盘率", "竞价额·占比", "加权/算术均涨", "强/平/弱分布", "涨跌停·龙头集中度")
         font_sz = "10px" if for_email else "11px"

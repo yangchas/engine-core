@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from engine_core.auction_theme_buckets import build_theme_buckets
 from engine_core.data_pipeline.plate_stock_index import build_index
 
@@ -505,3 +507,37 @@ def test_curated_themes_rank_by_pit_5d_crowding_sqrt_and_ignore_future_dates():
 
 
 
+
+
+def test_c1947_real_auction_microstructure_fields():
+    from engine_core.auction_theme_buckets import build_hot_theme_buckets
+    data = json.loads((Path(__file__).parent / 'fixtures/real/c1351/excerpt.json').read_text())
+    hot = next(h for h in data['hot'] if h['event_id'] == 'kaipan_hot_092520')
+    result = build_hot_theme_buckets(data['auction_0925'] + data['auction_0924'], data['mapping'], hot['rows'], data['registry']['rows'], top_n_hot=243)
+    theme = next(t for t in result['themes'] if t['change_delta_24_25_pp'] is not None)
+    code = theme['plate_code']
+    rows = [r for r in data['auction_0925'] if r.get('price_milli') is not None and any(str(p['plate_code']) == code for p in data['mapping'].get(r['symbol'], []))]
+    previous = {r['symbol']: r for r in data['auction_0924']}
+    pairs = [(r, previous[r['symbol']]) for r in rows if r.get('change_bp') is not None and r['symbol'] in previous and previous[r['symbol']].get('change_bp') is not None]
+    weights = [c.get('amount_yuan') or 0 for c, p in pairs]
+    expected = round(sum((c['change_bp'] - p['change_bp']) / 100 * w for (c, p), w in zip(pairs, weights)) / sum(weights), 2)
+    assert len(pairs) >= max(1, int(len(rows) * .8))
+    assert theme['change_delta_24_25_pp'] == expected
+    assert theme['unmatched_net_yuan'] == sum((r.get('bid_amount_yuan') or 0) - (r.get('ask_amount_yuan') or 0) for r in rows)
+    assert theme['auction_net_yuan'] is None
+    assert theme['main_net_yuan'] is None
+    assert all('change_delta_24_25_pp' in t and 'unmatched_net_yuan' in t for t in result['curated_themes'])
+
+
+@pytest.mark.live
+def test_c1947_missing_seal_facts_returns_unavailable(monkeypatch):
+    from engine_core.auction_theme_buckets import read_and_build_hot
+    from engine_core.data_pipeline.auction_redis_view import redis_client
+    monkeypatch.setenv('CORE_DATA_ROOT', '/home/exedev/core-data')
+    client = redis_client()
+    day = '2026-12-10'
+    if client.get(f'core:view:auction_seal_facts:{day}'):
+        pytest.skip('historical seal facts are now present')
+    result = read_and_build_hot(day, redis_client=client)
+    assert result['status'] == 'unavailable'
+    assert result['reason'] == 'seal_facts:ValueError:seal_facts_missing'

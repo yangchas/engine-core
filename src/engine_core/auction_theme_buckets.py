@@ -249,8 +249,25 @@ def build_hot_theme_buckets(auction_rows, stock_plates, hot_rows, registry_rows,
                   and previous[r['symbol']].get('amount_yuan') is not None]
         n = len(rows)
         baseline = plate_baselines.get(code, plate_baselines.get(name))
+        pairs = [(r, previous[r['symbol']]) for r in rows
+                 if r.get('change_bp') is not None and r['symbol'] in previous
+                 and previous[r['symbol']].get('change_bp') is not None]
+        pulse = None
+        if n and len(pairs) >= max(1, int(n * .8)):
+            weights = [c.get('amount_yuan') or 0 for c, _ in pairs]
+            changes = [(c['change_bp'] - p['change_bp']) / 100.0 for c, p in pairs]
+            total_weight = sum(weights)
+            pulse = round(sum(v * w for v, w in zip(changes, weights)) / total_weight
+                          if total_weight > 0 else mean(changes), 2)
+        unmatched = [r for r in rows if r.get('bid_amount_yuan') is not None or r.get('ask_amount_yuan') is not None]
+        auction_net = [r['auction_net_yuan'] for r in rows if r.get('auction_net_yuan') is not None]
+        main_net = [r['main_net_yuan'] for r in rows if r.get('main_net_yuan') is not None]
         return {'amount_delta_yuan': sum(deltas) if previous and n and len(deltas) >= max(1, int(n * .8)) else None,
                 'amount_delta_coverage': round(len(deltas) / n, 3) if previous and n else None,
+                'change_delta_24_25_pp': pulse,
+                'unmatched_net_yuan': sum((r.get('bid_amount_yuan') or 0) - (r.get('ask_amount_yuan') or 0) for r in unmatched) if unmatched else None,
+                'auction_net_yuan': sum(auction_net) if auction_net else None,
+                'main_net_yuan': sum(main_net) if main_net else None,
                 'crowding_multiple': round(amount / baseline, 2) if amount is not None and baseline is not None and baseline > 0 else None}
     themes = []
     for hot in selected:
@@ -516,7 +533,10 @@ def read_and_build_hot(trade_date, store=None, redis_client=None, top_n_hot=40, 
             raise ValueError('calendar_coverage_missing')
         prev_day = dates[-2]
         stage = 'seal_facts'
-        seal = json.loads(client.get(f'core:view:auction_seal_facts:{day}'))
+        raw_seal = client.get(f'core:view:auction_seal_facts:{day}')
+        if not raw_seal:
+            raise ValueError('seal_facts_missing')
+        seal = json.loads(raw_seal)
         seal_at = datetime.fromisoformat(seal['available_at'].replace('Z', '+00:00'))
         if seal_at.tzinfo is None or seal_at > cutoff or seal.get('trade_date') != day or seal.get('row_count') != len(seal['rows']):
             raise ValueError('seal_facts_not_visible')
