@@ -263,6 +263,32 @@ def test_hold_policy_and_execution():
     assert SingleAccountLedger.from_dict(json.loads(json.dumps(ledger.to_dict()))).to_dict() == ledger.to_dict()
 
 
+def test_c1935_kpl_missing_orderbook_fallback():
+    from engine_core.strategy_engine.adapters import _fill_missing_orderbook
+    base = {'px_milli': 10000, 'pc_milli': 10000, 'amt_yuan': 10000, 'vol_units': 100,
+            'ap1_milli': 0, 'bp1_milli': 0, 'av1': 0, 'bv1': 0}
+    rows = {'600001': dict(base), '600002': dict(base),
+            '600003': dict(base, bp1_milli=11000, bv1=10),
+            '600004': dict(base, ap1_milli=9000, av1=10),
+            '600005': dict(base, amt_yuan=0),
+            '600006': dict(base, px_milli=11000),
+            '600007': dict(base, px_milli=9000),
+            '300001': dict(base, px_milli=12000),
+            '600008': dict(base, pc_milli=None)}
+    preserved = {s: dict(rows[s]) for s in ('600003', '600004', '600005', '600008')}
+    result = _fill_missing_orderbook(rows)
+    for s, row in preserved.items():
+        assert result[s] == row
+    assert result['600006']['ap1_milli'] == result['600006']['av1'] == 0
+    assert result['600007']['bp1_milli'] == result['600007']['bv1'] == 0
+    assert result['300001']['ap1_milli'] == result['300001']['av1'] == 0
+    ledger = SingleAccountLedger(initial_cash=1000, cost_bps=0)
+    ledger.positions = [Position('600001', 10, 10, '2026-12-10', '1')]
+    execution = ledger.execute_intraday('2026-12-11', [OrderIntent('SELL', '600001'), OrderIntent('BUY', '600002', 0.5)], result)
+    assert [t['side'] for t in execution['trades']] == ['SELL', 'BUY']
+    assert execution['sell_lockups'] == execution['rejected'] == 0
+
+
 def test_history_and_engine(tmp_path):
     store = RegimeHistoryStore(tmp_path / 'history.jsonl')
     for day in ('2026-01-11', '2026-01-09', '2026-01-10'):
