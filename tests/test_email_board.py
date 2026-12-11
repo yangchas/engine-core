@@ -384,7 +384,7 @@ def test_close_v3_renders_auction_bucket_closure_and_first_boards_in_2d_matrix()
         "auction_bucket_closure": [
             {"rank": 1, "name": "光模块", "auction_amount_yuan": 13.15e8, "auction_weighted_pct": -3.37,
              "close_weighted_pct": -1.20, "delta_pp": 2.17, "close_limit_up_count": 1,
-             "close_limit_down_count": 0, "member_count": 20, "close_up_ratio": 0.75, "close_amount_yuan": 8e9, "close_market_share": 0.02, "close_to_auction_ratio": 6.08, "close_strong_count": 3, "close_middle_count": 14, "close_weak_count": 3, "top1_share": 0.25, "top1_name": "中际旭创", "top1_close_pct": -1.92, "verdict": "弱转强修复"},
+             "close_limit_down_count": 0, "member_count": 20, "close_up_ratio": 0.75, "close_amount_yuan": 8e9, "close_market_share": 0.02, "close_to_auction_ratio": 6.08, "crowding_multiple": 1.8, "close_strong_count": 3, "close_middle_count": 14, "close_weak_count": 3, "top1_share": 0.25, "top1_name": "中际旭创", "top1_close_pct": -1.92, "verdict": "弱转强修复"},
             {"rank": 2, "name": "芯片", "auction_amount_yuan": 6.46e8, "auction_weighted_pct": -3.55,
              "close_weighted_pct": -6.80, "delta_pp": -3.25, "close_limit_up_count": 0,
              "close_limit_down_count": 4, "top1_name": "华虹宏力", "top1_close_pct": -13.89, "verdict": "持续失血"},
@@ -410,7 +410,8 @@ def test_close_v3_renders_auction_bucket_closure_and_first_boards_in_2d_matrix()
     assert "昨涨停接力闭环" in rendered and "+2.10% → -0.40%" in rendered and "晋级 12/53" in rendered
     assert "#1 光模块" in rendered and "弱转强修复" in rendered and "中际旭创" in rendered
     assert "#2 芯片" in rendered and "持续失血" in rendered
-    assert all(v in rendered for v in ("75.0%", "2.0%", "6.08x", "3/14/3", "25.0%", "梯队二", "梯队三", "梯队四"))
+    assert all(v in rendered for v in ("75.0%", "占市2.0%", "竞价放量1.8x", "3/14/3", "中际旭创 -1.92% (占25.0%)", "梯队二", "梯队三", "梯队四"))
+    assert "6.08x" not in rendered
     assert "首板(新涨停)" in rendered and "医药先锋" in rendered
     assert "中京电子" in rendered and "+3.4%→+10.0%" in rendered
     assert len(rendered.encode("utf-8")) < 30_000

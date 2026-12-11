@@ -1784,22 +1784,20 @@ def _render_close_v3_board(report: Mapping[str, Any], trade_date: str) -> tuple[
             top1_str = f'{_esc(top1_n)} {pct(b.get("top1_close_pct"))}' if top1_n else ''
             badge = f'<span style="display:inline-block;padding:2px 6px;border-radius:4px;background:{vbg};color:{vc};font-size:12px;font-weight:700">{vicon} {_esc(v)}</span>'
             crowd_val = number(b.get('crowding_multiple'))
-            crowd_tag = (f'<br><span style="font-size:11px;color:{"#c65d00" if crowd_val >= 1.5 else "#667085"}">'
-                         f'放量{crowd_val:.1f}x</span>' if crowd_val is not None else '')
+            crowd_tag = f' · 竞价放量{crowd_val:.1f}x' if crowd_val is not None else ''
             def ratio(value):
                 n = number(value)
                 return f'{n * 100:.1f}%' if n is not None else '—'
             def count(value):
                 n = number(value)
                 return str(int(n)) if n is not None else '—'
-            multiple = number(b.get('close_to_auction_ratio'))
             c_rows.append([
                 f'<b>{_esc(rk_tag + str(b.get("name") or "—"))}</b><br>{badge}',
                 f'{count(b.get("member_count"))}只 · {ratio(b.get("close_up_ratio"))}',
-                f'{_amount_with_unit(b.get("auction_amount_yuan"))} → {_amount_with_unit(b.get("close_amount_yuan"))}<br>{ratio(b.get("close_market_share"))} · {f"{multiple:.2f}x" if multiple is not None else "—"}',
+                f'{_amount_with_unit(b.get("auction_amount_yuan"))} → <b>{_amount_with_unit(b.get("close_amount_yuan"))}</b><br>占市{ratio(b.get("close_market_share"))}{crowd_tag}',
                 f'{pct(a_p)} → <b style="color:{c_col}">{pct(c_p)}</b> ({d_pp})',
                 '/'.join(count(b.get(k)) for k in ('close_strong_count', 'close_middle_count', 'close_weak_count')),
-                f'{lu_ld_cell}<br>{top1_str} · {ratio(b.get("top1_share"))}',
+                f'{lu_ld_cell}<br>{top1_str} (占{ratio(b.get("top1_share"))})',
             ])
         plate_section_title = '① 收盘分桶 · 竞价分桶大结局（09:26 → 15:00 全天闭环）'
         plate_table_html = table(['收盘分桶 · 定性', '成份股 · 红盘率', '竞价→全天额 · 占比', '竞价 → 收盘(Δ)', '强/平/弱(±5%)', '涨跌停 · 龙头'], c_rows, 'close-plate-row')

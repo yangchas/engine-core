@@ -2989,13 +2989,31 @@ def run_daily_pipeline(*, stage: str, trade_date: str, asof: str | None = None,
 
             # 1. Start-to-end closure for 09:26 auction theme buckets
             bucket_members: dict[str, set[str]] = {}
-            for p_code, m_syms in relations.items():
-                p_name = plate_names.get(p_code)
-                if not p_name:
-                    continue
-                norm = normalize_theme_label(str(p_name))
-                if norm:
-                    bucket_members.setdefault(norm, set()).update(str(s).zfill(6) for s in m_syms)
+            try:
+                from .data_pipeline.plate_stock_index import get_stock_plates
+                stock_plates = get_stock_plates(list(by_sym_close), trade_date,
+                    redis_client=getattr(src, "redis", None), readonly=True, hot_only=True)
+                for sym, value in stock_plates.items():
+                    p_list = value.get("plates") or []
+                    if isinstance(p_list, list) and p_list:
+                        for pl in p_list:
+                            raw_lbl = pl.get("plate_member_label")
+                            if raw_lbl:
+                                first = raw_lbl.replace(",", "、").split("、")[0].strip()
+                                norm = normalize_theme_label(first)
+                                if norm:
+                                    bucket_members.setdefault(norm, set()).add(str(sym).zfill(6))
+                                    break
+            except Exception:
+                bucket_members.clear()
+            if not bucket_members:
+                for p_code, m_syms in relations.items():
+                    p_name = plate_names.get(p_code)
+                    if not p_name:
+                        continue
+                    norm = normalize_theme_label(str(p_name))
+                    if norm:
+                        bucket_members.setdefault(norm, set()).update(str(s).zfill(6) for s in m_syms)
             tb = (ap_pan.get("theme_buckets") or {}) if isinstance(ap_pan, Mapping) else {}
             curated = tb.get("curated_themes") or tb.get("top_amount") or []
             closure_rows = []
