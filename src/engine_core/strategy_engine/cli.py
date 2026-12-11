@@ -383,6 +383,16 @@ def _preopen_market_history(args, trade_date):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='python -m engine_core.strategy_engine')
     sub = parser.add_subparsers(dest='command', required=True)
+    ctl = sub.add_parser('strategy-ctl')
+    ctl.add_argument('--shadow-dir', default='/home/exedev/core-data/shadow_strategies')
+    ctl.add_argument('--strategy')
+    ctl.add_argument('--mode', choices=('on', 'off', 'drain'))
+    ctl.add_argument('--email', choices=('on', 'off'))
+    ctl.add_argument('--router-pillar', choices=('add', 'remove'))
+    ctl.add_argument('--max-exposure')
+    ctl.add_argument('--param', action='append', default=[])
+    ctl.add_argument('--force', action='store_true')
+    ctl.add_argument('--show', action='store_true')
     seed = sub.add_parser('seed-history')
     seed.add_argument('--dataset', required=True)
     seed.add_argument('--out', required=True)
@@ -460,6 +470,73 @@ def main(argv=None):
         command_parser.add_argument('--email-to')
         command_parser.add_argument('--subject-prefix')
     args = parser.parse_args(argv)
+    if args.command == 'strategy-ctl':
+        root = Path(args.shadow_dir)
+        path = root / 'strategies.json'
+        if not path.is_file():
+            parser.error('strategies.json does not exist')
+        cfg = load_strategies_config(path)
+        changes = any((args.mode, args.email, args.router_pillar, args.max_exposure is not None, args.param))
+        if args.show:
+            if args.strategy or changes or args.force:
+                parser.error('--show is read-only and cannot be combined with changes')
+            pillars = cfg.get(ROUTER_V2_0_NAME, {}).get('pillars', [])
+            print('strategy\tmode\temail\trouter-pillar\tmax-exposure')
+            for name, entry in cfg.items():
+                entry = entry if isinstance(entry, dict) else {}
+                params = entry.get('params', {})
+                value = entry.get('max_exposure', params.get('max_exposure') if isinstance(params, dict) else None)
+                print(f"{name}\t{strategy_run_mode(name, cfg)}\t{entry.get('email', True)}\t{name in pillars}\t{value}")
+            return 0
+        if not args.strategy or args.strategy not in cfg or not changes:
+            parser.error('select an existing --strategy and at least one change')
+        name = args.strategy
+        entry = cfg[name]
+        if not isinstance(entry, dict):
+            parser.error('strategy configuration must be an object')
+        if args.mode == 'off' and not args.force and has_open_positions(root, name):
+            parser.error('strategy has open positions; switch to drain first or use --force')
+        if args.mode:
+            entry.update(mode=args.mode, enabled=args.mode == 'on')
+        if args.email:
+            entry['email'] = args.email == 'on'
+        if args.max_exposure is not None:
+            try:
+                value = None if args.max_exposure.lower() == 'none' else float(args.max_exposure)
+                if value is not None and (not math.isfinite(value) or not 0 <= value <= 1):
+                    raise ValueError()
+            except ValueError:
+                parser.error('max-exposure must be none or a finite number between 0 and 1')
+            entry['max_exposure'] = value
+        if args.param:
+            params = entry.setdefault('params', {})
+            if not isinstance(params, dict):
+                parser.error('params must be an object')
+            for pair in args.param:
+                key, sep, raw = pair.partition('=')
+                try:
+                    value = float(raw)
+                    if not sep or not key.isidentifier() or not math.isfinite(value) or value < 0 or (key == 'cost_bps' and value >= 20000) or (key != 'cost_bps' and value > 1):
+                        raise ValueError()
+                except ValueError:
+                    parser.error('invalid numeric parameter: ' + pair)
+                params[key] = value
+        if args.router_pillar:
+            from .unified_portfolio import RouterV2PortfolioConfig
+            if name not in {spec.name for spec in all_strategy_specs()}:
+                parser.error('router pillar must be a known strategy')
+            router = cfg.setdefault(ROUTER_V2_0_NAME, {})
+            pillars = router.setdefault('pillars', list(RouterV2PortfolioConfig().pillars))
+            if not isinstance(pillars, list):
+                parser.error('router pillars must be a list')
+            if args.router_pillar == 'add' and name not in pillars:
+                pillars.append(name)
+            if args.router_pillar == 'remove':
+                pillars[:] = [pillar for pillar in pillars if pillar != name]
+        temp = path.with_suffix('.json.tmp')
+        temp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2, allow_nan=False) + '\n', encoding='utf-8')
+        temp.replace(path)
+        return 0
     if args.command == 'guardian-run':
         try:
             request = json.load(sys.stdin)

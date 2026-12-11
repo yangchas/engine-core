@@ -74,6 +74,7 @@ class StrategySpec:
     supports_dt_cooldown: bool = False
     conflict_switch_sell_quotes_attr: str | None = None
     conflict_switch_buy_quotes_attr: str | None = None
+    max_exposure: float | None = None
 
 
 class StrategyEngine:
@@ -83,6 +84,9 @@ class StrategyEngine:
     def run_intraday(self, snapshot, *, drain_only=False):
         history = self.history_store.before(snapshot.trade_date) if self.history_store else []
         regime = self.spec.regime.detect(snapshot, history)
+        original_exposure = regime.target_exposure
+        if self.spec.max_exposure is not None:
+            regime = replace(regime, target_exposure=min(regime.target_exposure, self.spec.max_exposure))
         selection = self.spec.selector.select(snapshot)
         buy_quotes = getattr(snapshot, self.spec.buy_quotes_attr)
         if self.spec.strict_buy_quotes:
@@ -92,7 +96,7 @@ class StrategyEngine:
         sell_quotes = getattr(snapshot, self.spec.sell_quotes_attr)
         if not sell_quotes: sell_quotes = {} if self.spec.strict_buy_quotes else snapshot.quotes_0945
         buy_before_sell = self.spec.buy_before_sell
-        if not drain_only and self.spec.sell_on_new_signal and regime.target_exposure > 0 and selection.picks:
+        if not drain_only and self.spec.sell_on_new_signal and original_exposure > 0 and selection.picks:
             sell_quotes = buy_quotes
             buy_before_sell = False
         conflict_switch = False
@@ -163,8 +167,23 @@ def default_strategy_specs():
 def resolve_strategy_specs(config_path=None):
     cfg = load_strategies_config(config_path)
     has_config = bool(config_path and Path(config_path).exists())
-    return tuple(spec for spec in all_strategy_specs()
+    return tuple(_with_max_exposure(spec, cfg) for spec in all_strategy_specs()
                  if is_strategy_enabled(spec.name, cfg, False if has_config else spec.enabled))
+
+
+def _with_max_exposure(spec, cfg):
+    entry = cfg.get(spec.name, {})
+    if not isinstance(entry, dict):
+        return spec
+    params = entry.get('params', {})
+    if not isinstance(params, dict):
+        raise ValueError(f'{spec.name}: params must be an object')
+    value = entry.get('max_exposure', params.get('max_exposure'))
+    if value is not None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
+            raise ValueError(f'{spec.name}: invalid max_exposure')
+        value = float(value)
+    return replace(spec, max_exposure=value)
 
 # Describes the existing adapter and mail paths for later integration.
 _LKL = {'lkl_space_dragon', 'lkl_first_break_rebound', 'cyb_20cm_space_1b'}
@@ -294,7 +313,7 @@ def resolve_drain_strategy_specs(config_path, shadow_dir, trade_date=None):
     if not config_path or not Path(config_path).exists() or not shadow_dir:
         return ()
     cfg = load_strategies_config(config_path)
-    return tuple(s for s in all_strategy_specs() if strategy_run_mode(s.name, cfg) == 'drain'
+    return tuple(_with_max_exposure(s, cfg) for s in all_strategy_specs() if strategy_run_mode(s.name, cfg) == 'drain'
                  and (has_open_positions(shadow_dir, s.name) or (trade_date and state_traded_on(shadow_dir, s.name, trade_date))))
 
 
