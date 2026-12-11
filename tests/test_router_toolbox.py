@@ -53,6 +53,48 @@ def amounts(decision, origin):
     return [x['amount_yuan'] for x in decision['selection']['evidence'] if x['origin'] == origin]
 
 
+def test_v2_overnight_hold_exit_budget_and_drain():
+    from engine_core.strategy_engine.unified_portfolio import (LKL_A, LKL_B, CYB_1B, TLD,
+        RouterV2PortfolioConfig, run_router_v2_intraday)
+    q = recorded_quotes()
+    s = list(q)
+    snap = MarketSnapshot('2026-11-16', '2026-11-13', '2026-11-16T09:45:45', {}, [], [], q,
+        quotes_0925_lkl=q, quotes_0925_cyb=q, quotes_0925_tld=q, quotes_093005=q, quotes_094500=q, quotes_094545=q)
+    ledger = SingleAccountLedger(initial_cash=100000, cost_bps=0)
+    cfg = RouterV2PortfolioConfig()
+    d, state = run_router_v2_intraday(snap, {LKL_A: signal(s[:1]), LKL_B: signal(s[1:2]), CYB_1B: signal(s[2:4]), TLD: signal(s[4:5])}, ledger, {}, cfg)
+    assert sum(x['amount_yuan'] for x in d['selection']['evidence']) <= 65000 + 1e-6
+    assert any(p.symbol == s[0] for p in ledger.positions)
+    next_snap = replace(snap, trade_date='2026-11-17', prior_trade_date='2026-11-16', asof_ts='2026-11-17T09:45:45', lkl_meta={'held_prev_close_lu': {s[0]: True}})
+    d, state = run_router_v2_intraday(next_snap, {}, ledger, state, cfg)
+    assert any(p.symbol == s[0] for p in ledger.positions)
+    assert not any(t['symbol'] == s[0] for t in d['execution']['trades'])
+    third = replace(next_snap, trade_date='2026-11-18', prior_trade_date='2026-11-17', asof_ts='2026-11-18T09:45:45', lkl_meta={'held_prev_close_lu': {s[0]: False}})
+    d, state = run_router_v2_intraday(third, {EGC45_EVO: signal(s[5:6])}, ledger, state, cfg)
+    assert [t['side'] for t in d['execution']['trades']] == ['SELL', 'BUY']
+    fourth = replace(third, trade_date='2026-11-19', prior_trade_date='2026-11-18', asof_ts='2026-11-19T09:45:45')
+    d, _ = run_router_v2_intraday(fourth, {LKL_A: signal(s[:1]), EGC45_EVO: signal(s[6:7])}, ledger, state, cfg, drain_only=True)
+    assert all(t['side'] == 'SELL' for t in d['execution']['trades'])
+
+
+def test_v2_chinese_mail():
+    from engine_core.strategy_engine.mailer import RECIPIENT, build_intraday_shadow_email, build_eod_shadow_email
+    from engine_core.strategy_engine.unified_portfolio import ROUTER_V2_0_NAME, LKL_A, RouterV2PortfolioConfig, run_router_v2_intraday
+    q = recorded_quotes()
+    snap = MarketSnapshot('2026-11-16', '2026-11-13', '2026-11-16T09:45:45', {}, [], [], q, quotes_0925_lkl=q)
+    ledger = SingleAccountLedger(initial_cash=100000, cost_bps=0)
+    d, _ = run_router_v2_intraday(snap, {LKL_A: signal(list(q)[:1])}, ledger, {}, RouterV2PortfolioConfig())
+    mark = ledger.mark_eod(snap.trade_date, {})
+    mark.update(strategy=ROUTER_V2_0_NAME, positions=ledger.to_dict()['positions'], stock_names={})
+    records = {ROUTER_V2_0_NAME: d}
+    messages = (build_intraday_shadow_email(snap.trade_date, records, recipients=[RECIPIENT]),
+                build_eod_shadow_email(snap.trade_date, {ROUTER_V2_0_NAME: mark}, recipients=[RECIPIENT], intraday_decisions=records))
+    for message in messages:
+        content = str(message['Subject']) + ''.join(part.get_content() for part in message.iter_parts())
+        assert '未知' not in content and ROUTER_V2_0_NAME not in content
+        assert '锋利' in content
+
+
 def test_egc_priority_and_b1_limits():
     s = list(recorded_quotes())
     d, _, ledger = run({EGC45: signal(s[:2]), B1: signal(s[2:7])})
@@ -139,7 +181,7 @@ def test_router_runtime_and_chinese_labels(tmp_path):
 def test_router_switch_matrix(tmp_path, mode, email):
     from engine_core.strategy_engine import cli
     from engine_core.strategy_engine.unified_portfolio import ROUTER_PORTFOLIO_NAMES
-    cfg = {B1: {'enabled': True}}
+    cfg = {B1: {'enabled': True}, 'lkl_space_dragon': {'enabled': True}}
     for name in ROUTER_PORTFOLIO_NAMES:
         cfg[name] = {'enabled': mode == 'on', 'mode': mode, 'email': email}
         if mode == 'drain':

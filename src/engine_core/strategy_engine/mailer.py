@@ -25,6 +25,7 @@ STRATEGY_DISPLAY_NAMES = {
     'lkl_first_break_rebound': '龙空龙·高标首断反核(09:25买)',
     'router_v1_0_toolbox': '工具箱路由无惯性版',
     'router_v1_1_inertia': '工具箱惯性路由防守版',
+    'router_v2_0_sharp': '精锐锋利总控路由',
     'egc45_expectation_gap': '题材预期差容量双模(09:45买)',
     'egc45_evo_gated': '题材预期差演化门控对照(09:45买)',
     'unified_ab50_dtcool0': '三柱统一组合(双轨50%+dt冷却)',
@@ -53,6 +54,7 @@ _SHORT_NAMES = {
     'lkl_first_break_rebound': '首断反核',
     'router_v1_0_toolbox': '路由无惯性',
     'router_v1_1_inertia': '惯性路由',
+    'router_v2_0_sharp': '锋利路由',
     'egc45_expectation_gap': '预期差容量',
     'egc45_evo_gated': '预期差演化门控',
     'unified_ab50_dtcool0': '统一组合',
@@ -580,7 +582,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     latest = (evolution_summary or {}).get('latest') or {}
     quadrant = {'QUAD_D_CASH': '弱流抽血空仓', 'QUAD_A_MAIN_FLOW': '增量主线',
                 'QUAD_B_ROTATION': '宽基轮动', 'QUAD_C_ICE': '极寒冰点'}.get(latest.get('router_quadrant'))
-    router_name = next((name for name in ('router_v1_1_inertia', 'router_v1_0_toolbox') if name in group_map), None)
+    router_name = next((name for name in ('router_v2_0_sharp', 'router_v1_1_inertia', 'router_v1_0_toolbox') if name in group_map), None)
     router_label = records[router_name].get('regime', {}).get('label') if router_name else None
     viewpoint = quadrant or _ROUTER_LABEL_ZH.get(router_label) or ('全策略空仓观望' if not any(p for _, p in groups) else '早盘信号触发')
     unified_name = 'unified_ab50_dtcool0'
