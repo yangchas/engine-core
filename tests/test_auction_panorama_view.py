@@ -598,3 +598,22 @@ def test_c1571_real_matrix_and_merged_themes():
     assert '① 板块竞价全景' not in html
     assert '① 热点题材竞价分桶' in html
     assert len(html.encode()) < 90_000
+
+
+def test_c1947_real_theme_microstructure_rendering():
+    import json
+    from pathlib import Path
+    from engine_core.auction_theme_buckets import build_hot_theme_buckets
+    from engine_core.auction_panorama_view import _render_theme_buckets_section
+    data = json.loads((Path(__file__).parent / 'fixtures/real/c1351/excerpt.json').read_text())
+    hot = next(h for h in data['hot'] if h['event_id'] == 'kaipan_hot_092520')
+    result = build_hot_theme_buckets(data['auction_0925'] + data['auction_0924'], data['mapping'], hot['rows'], data['registry']['rows'], top_n_hot=243)
+    theme = next(t for t in result['themes'] if t['change_delta_24_25_pp'] is not None and abs(t['unmatched_net_yuan'] or 0) >= 1_000_000)
+    html, plain = _render_theme_buckets_section({'status': 'available', 'curated_themes': [theme]})
+    pulse = f"24→25 {theme['change_delta_24_25_pp']:+.2f}pp"
+    u = theme['unmatched_net_yuan']
+    magnitude = f'{u / 1e8:+.2f}亿' if abs(u) >= 1e8 else f'{u / 1e4:+.0f}万'
+    assert pulse in ''.join(plain)
+    assert f"({theme['change_delta_24_25_pp']:+.2f}pp)" in html
+    assert f'未匹配 {magnitude}' in html
+    assert f'未匹配{magnitude}' in ''.join(plain)
