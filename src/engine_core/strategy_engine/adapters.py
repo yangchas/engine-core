@@ -226,6 +226,33 @@ def _ticks(reader, day, cut):
     return rows
 
 
+def _fill_missing_orderbook(rows):
+    """Fill empty intraday books only when trades and price limits are known."""
+    result = {}
+    for symbol, source in rows.items():
+        row = dict(source)
+        result[symbol] = row
+        if any((row.get(key) or 0) > 0 for key in ('ap1_milli', 'bp1_milli', 'av1', 'bv1')):
+            continue
+        px, pc, amount, volume = (row.get(key) or 0 for key in ('px_milli', 'pc_milli', 'amt_yuan', 'vol_units'))
+        if min(px, pc, amount, volume) <= 0:
+            continue
+        if symbol.startswith(('300', '301', '688', '689')):
+            rate = 20
+        elif symbol.startswith(('00', '60')):
+            rate = 10
+        else:
+            continue
+        # Prices are milli-yuan; exchange limits round half up to whole fen.
+        up = ((pc * (100 + rate) + 500) // 1000) * 10
+        down = ((pc * (100 - rate) + 500) // 1000) * 10
+        if px < up - 15:
+            row['ap1_milli'], row['av1'] = px, max(1, int(volume))
+        if px > down + 15:
+            row['bp1_milli'], row['bv1'] = px, max(1, int(volume))
+    return result
+
+
 
 def _backtest_quotes(rows):
     result = {}
@@ -1290,16 +1317,17 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
     if not cohorts:
         cohorts = _kline_cohorts(bars, dates)
     streaks = cohorts.get('official_streaks')
-    t25, t45 = _ticks(reader, trade_date, AUCTION_TICK_CUTOFF), _ticks(reader, trade_date, '09:45:30')
+    t25, t45 = (_fill_missing_orderbook(_ticks(reader, trade_date, AUCTION_TICK_CUTOFF)),
+                 _fill_missing_orderbook(_ticks(reader, trade_date, '09:45:30')))
     if not t25 or not t45: raise ValueError('missing intraday ticks')
-    t4500 = _ticks_after(reader, trade_date, T4500_TICK_CUTOFF, '09:43:59') if 't4500' in needs else None
-    t4545 = ({s: r for s, r in _ticks(reader, trade_date, '09:45:59').items()
-              if str(r.get('ts') or '')[11:19] >= '09:45:43'} if 't4545' in needs else None)
+    t4500 = _fill_missing_orderbook(_ticks_after(reader, trade_date, T4500_TICK_CUTOFF, '09:43:59')) if 't4500' in needs else None
+    t4545 = (_fill_missing_orderbook({s: r for s, r in _ticks(reader, trade_date, '09:45:59').items()
+              if str(r.get('ts') or '')[11:19] >= '09:45:43'}) if 't4545' in needs else None)
     _ensure_live_0945_ready(trade_date, t45, t4500, needs, t4545=t4545)
-    t3005 = _ticks_after(reader, trade_date, '09:30:05', '09:25:00') if 't3005' in needs else {}
-    t3130 = _ticks_after(reader, trade_date, '09:31:30', '09:30:00') if 't3130' in needs else {}
-    t32 = _ticks_after(reader, trade_date, '09:32:00', '09:30:00') if 't32' in needs else {}
-    t3205 = _ticks_after(reader, trade_date, '09:32:05', '09:32:00') if 't3205' in needs else {}
+    t3005 = _fill_missing_orderbook(_ticks_after(reader, trade_date, '09:30:05', '09:25:00')) if 't3005' in needs else {}
+    t3130 = _fill_missing_orderbook(_ticks_after(reader, trade_date, '09:31:30', '09:30:00')) if 't3130' in needs else {}
+    t32 = _fill_missing_orderbook(_ticks_after(reader, trade_date, '09:32:00', '09:30:00')) if 't32' in needs else {}
+    t3205 = _fill_missing_orderbook(_ticks_after(reader, trade_date, '09:32:05', '09:32:00')) if 't3205' in needs else {}
     prev_t25 = _ticks(reader, prev, AUCTION_TICK_CUTOFF) if 'prev_t25' in needs else {}
     rows = {}
     for symbol, tick in t45.items():
@@ -1351,7 +1379,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
                                     if 'egc45' in needs else ((), None))
     t3505, solo = {}, []
     if 'solo_vol3x' in needs:
-        t3505 = _ticks_after(reader, trade_date, '09:35:05', '09:35:00')
+        t3505 = _fill_missing_orderbook(_ticks_after(reader, trade_date, '09:35:05', '09:35:00'))
         registry, solo_members, solo_names = _solo_reference(reader, trade_date + 'T09:25:00+08:00')
         solo_members = _solo_anchor_members(reader, registry, solo_members, dates)
         prior_auctions = [_ticks(reader, d, AUCTION_TICK_CUTOFF) for d in dates[-5:]]
