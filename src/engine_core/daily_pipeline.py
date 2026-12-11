@@ -2778,6 +2778,24 @@ def run_daily_pipeline(*, stage: str, trade_date: str, asof: str | None = None,
                                      (STAGE_NAMES["close"], STAGE_NAMES["open"]))
         if close_catalog_ready:
             fact_stocks = close_catalog_rows
+            from .limit_reason_theme import _pool_rows, _pool_values
+            yest_pool_info: dict[str, int | None] = {}
+            for raw in _pool_rows(slice_results["yest_limit_pool"].rows):
+                symbol = _pool_values(raw)[0]
+                if not symbol:
+                    continue
+                level = raw.get("lb_days") if isinstance(raw, Mapping) else raw[15]
+                try:
+                    level = int(level) if level is not None else None
+                except (TypeError, ValueError):
+                    level = None
+                yest_pool_info[symbol] = level
+            for row in fact_stocks:
+                sym = str(row.get("symbol") or "").zfill(6)
+                if sym in yest_pool_info:
+                    row["in_yest_pool"] = True
+                    if row.get("lb_days") is None and yest_pool_info[sym] is not None:
+                        row["lb_days"] = yest_pool_info[sym]
             daily_source = ("TDENGINE:core_data.daily_kline_v1" if close_catalog_manifest.get("datasets", {}).get("daily_kline", {}).get("storage_source") == "tdengine" else "CORE_CATALOG:daily_kline")
             fact_rows = [{"symbol": row["symbol"], "yesterday_limit_up": row["in_yest_pool"],
                           "yesterday_lb_days": row["lb_days"]} for row in fact_stocks]
@@ -2924,11 +2942,23 @@ def run_daily_pipeline(*, stage: str, trade_date: str, asof: str | None = None,
             if plate_name:
                 for symbol in members:
                     symbol_plates.setdefault(symbol, []).append(plate_name)
+        if close_catalog_ready and not ladder_rows:
+            for row in fact_stocks:
+                if not row.get("in_yest_pool") or "ST" in str(row.get("name") or "").upper():
+                    continue
+                sym = str(row.get("symbol") or "").zfill(6)
+                level = row.get("lb_days")
+                ladder_rows.append({**row, "symbol": sym,
+                    "main_plate": row.get("main_plate") or next(iter(symbol_plates.get(sym, [])), None),
+                    "prior_streak": int(level) if isinstance(level, (int, float)) and level > 0 else 1,
+                    "p0925_pct": row.get("auction_pct"), "in_yest_pool": True,
+                    "path_type": path_labels.get(sym, "UNKNOWN")})
         attach_close_sections(data, relation_asof=relation_asof, relations=symbol_plates,
             plate_metadata=plate_metadata, ladder_rows=ladder_rows,
             ladder_summary=ladder, path_frequencies=path_frequencies)
         if close_catalog_ready:
             from .auction_theme_buckets import normalize_theme_label
+            from .auction_theme_cards import non_theme_reason
             from .a_to_b import select_main_plate as _select_mp
             by_sym_close = {str(r.get("symbol") or "").zfill(6): r for r in fact_stocks}
 
@@ -2969,6 +2999,7 @@ def run_daily_pipeline(*, stage: str, trade_date: str, asof: str | None = None,
             tb = (ap_pan.get("theme_buckets") or {}) if isinstance(ap_pan, Mapping) else {}
             curated = tb.get("curated_themes") or tb.get("top_amount") or []
             closure_rows = []
+            total_market_amount = sum(amounts) if sum(amounts) > 0 else None
             for t in curated[:10]:
                 if not isinstance(t, Mapping):
                     continue
@@ -3012,13 +3043,39 @@ def run_daily_pipeline(*, stage: str, trade_date: str, asof: str | None = None,
                     "close_amount_yuan": round(amt_sum, 2) if amt_sum > 0 else None,
                     "delta_pp": round(delta, 2) if delta is not None else None,
                     "close_limit_up_count": lu_cnt, "close_limit_down_count": ld_cnt,
-                    "member_matched": len(matched),
+                    "member_matched": len(matched), "member_count": len(m_set),
+                    "close_up_ratio": round(sum(r["close_pct"] > 0 for r in matched) / len(matched), 4) if matched else None,
+                    "close_market_share": round(amt_sum / total_market_amount, 4) if total_market_amount else None,
+                    "close_to_auction_ratio": round(amt_sum / t["amount_yuan"], 2) if t.get("amount_yuan") else None,
+                    "close_strong_count": sum(r["close_pct"] >= 5 for r in matched),
+                    "close_middle_count": sum(-5 < r["close_pct"] < 5 for r in matched),
+                    "close_weak_count": sum(r["close_pct"] <= -5 for r in matched),
+                    "top1_share": round(top1_row["amount_yuan"] / amt_sum, 4) if amt_sum > 0 and top1_row.get("amount_yuan") is not None else None,
                     "top1_name": t.get("top1_name") or top1_row.get("name"),
                     "top1_auction_pct": t.get("top1_change_pct"),
                     "top1_close_pct": round(top1_row["close_pct"], 2) if isinstance(top1_row.get("close_pct"), (int, float)) else None,
                     "verdict": verdict,
                 })
             data["auction_bucket_closure"] = closure_rows
+            closing_themes = []
+            excluded_names = {normalize_theme_label(c["name"]) or c["name"] for c in closure_rows}
+            for name, members in bucket_members.items():
+                if name in excluded_names or non_theme_reason(name, extended=True):
+                    continue
+                matched = [by_sym_close[s] for s in members if s in by_sym_close and isinstance(by_sym_close[s].get("close_pct"), (int, float))]
+                amt_sum = sum(r.get("amount_yuan") or 0 for r in matched if isinstance(r.get("amount_yuan"), (int, float)))
+                if len(matched) < 5 or amt_sum < 5e8:
+                    continue
+                weighted = sum(r["close_pct"] * (r.get("amount_yuan") or 0) for r in matched if isinstance(r.get("amount_yuan"), (int, float))) / amt_sum
+                lu_cnt = sum(_is_lu(r) and "ST" not in str(r.get("name") or "").upper() for r in matched)
+                if weighted < 0.5 and lu_cnt < 2:
+                    continue
+                top = max(matched, key=lambda r: r.get("amount_yuan") if isinstance(r.get("amount_yuan"), (int, float)) else 0)
+                closing_themes.append({"name": name, "close_weighted_pct": round(weighted, 2),
+                    "close_amount_yuan": amt_sum, "close_up_ratio": round(sum(r["close_pct"] > 0 for r in matched) / len(matched), 4),
+                    "close_limit_up_count": lu_cnt, "top1_name": top.get("name"), "top1_close_pct": top.get("close_pct")})
+            closing_themes.sort(key=lambda r: (r["close_weighted_pct"], r["close_amount_yuan"]), reverse=True)
+            data["top_closing_themes"] = closing_themes[:5]
 
             # 2. Today's new 1st-board limit-up stocks for 2D matrix + intraday emerging themes
             first_boards = []
