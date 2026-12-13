@@ -9,6 +9,7 @@ from .qmt_client import QMTClient, QMTError, validate_order_request
 from .order_store import QMTStateStore
 from .order_router import QMTExecutionRouter, intents_from_router_decision, resolve_price_mode
 from .position_manager import ExecutionIntent, build_order_plan
+from .event_poller import QMTEventPoller
 
 
 def main(argv=None):
@@ -22,6 +23,9 @@ def main(argv=None):
     poll = sub.add_parser('poll-events')
     poll.add_argument('--wait', type=int, default=5)
     poll.add_argument('--max-batches', type=int, default=1)
+    daemon = sub.add_parser('poll-daemon')
+    daemon.add_argument('--wait', type=int, default=25)
+    daemon.add_argument('--max-batches', type=int)
     submit = sub.add_parser('submit-test')
     submit.add_argument('--request-id', required=True)
     submit.add_argument('--code', required=True)
@@ -33,9 +37,11 @@ def main(argv=None):
     inputs.add_argument('--intents-json')
     route.add_argument('--clock', required=True)
     args = parser.parse_args(argv)
-    if (args.command in ('poll-events', 'route-dry-run') or args.command == 'submit-test' and args.live_send) and not args.db:
+    if (args.command in ('poll-events', 'poll-daemon', 'route-dry-run') or args.command == 'submit-test' and args.live_send) and not args.db:
         parser.error('--db is required for polling or live submission')
     if args.command == 'poll-events' and args.max_batches < 1:
+        parser.error('--max-batches must be positive')
+    if args.command == 'poll-daemon' and args.max_batches is not None and args.max_batches < 1:
         parser.error('--max-batches must be positive')
     try:
         if args.command == 'route-dry-run':
@@ -59,7 +65,7 @@ def main(argv=None):
             if not args.live_send:
                 print(json.dumps({'dry_run': True, 'payload': payload}, ensure_ascii=False))
                 return 0
-        store = QMTStateStore(args.db) if args.db and (args.command == 'poll-events' or args.command == 'submit-test') else None
+        store = QMTStateStore(args.db) if args.db and args.command in ('poll-events', 'poll-daemon', 'submit-test') else None
         try:
             client = QMTClient(store=store)
             if args.command == 'submit-test':
@@ -68,6 +74,9 @@ def main(argv=None):
                 result = client.order_status(args.request_id)
             elif args.command == 'poll-events':
                 result = [client.poll(wait=args.wait) for _ in range(args.max_batches)]
+            elif args.command == 'poll-daemon':
+                QMTEventPoller(client, store, wait_seconds=args.wait).run_forever(max_batches=args.max_batches)
+                return 0
             else:
                 result = getattr(client, args.command)()
             print(json.dumps(result, ensure_ascii=False))
