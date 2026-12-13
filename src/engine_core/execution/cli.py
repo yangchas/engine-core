@@ -4,6 +4,7 @@ import json
 import sys
 from dataclasses import asdict
 from datetime import datetime, time
+from pathlib import Path
 
 from .qmt_client import QMTClient, QMTError, validate_order_request
 from .order_store import QMTStateStore
@@ -36,6 +37,14 @@ def main(argv=None):
     inputs.add_argument('--decision-json')
     inputs.add_argument('--intents-json')
     route.add_argument('--clock', required=True)
+    strategy = sub.add_parser('route-from-strategy')
+    strategy.add_argument('--shadow-root', default='/home/exedev/core-data/shadow_strategies')
+    strategy.add_argument('--strategy', default='router_v2_0_sharp')
+    strategy.add_argument('--trade-date')
+    strategy.add_argument('--clock', required=True, choices=('09:24:20', '09:45:45'))
+    strategy.add_argument('--max-buys', type=int, default=3)
+    strategy.add_argument('--live-arm', action='store_true')
+    strategy.add_argument('--expected-account')
     args = parser.parse_args(argv)
     if (args.command in ('poll-events', 'poll-daemon', 'route-dry-run') or args.command == 'submit-test' and args.live_send) and not args.db:
         parser.error('--db is required for polling or live submission')
@@ -43,7 +52,36 @@ def main(argv=None):
         parser.error('--max-batches must be positive')
     if args.command == 'poll-daemon' and args.max_batches is not None and args.max_batches < 1:
         parser.error('--max-batches must be positive')
+    if args.command == 'route-from-strategy' and args.live_arm and (not args.db or not args.expected_account):
+        parser.error('--live-arm requires --db and --expected-account')
     try:
+        if args.command == 'route-from-strategy':
+            if Path(args.strategy).name != args.strategy or args.strategy in ('.', '..'):
+                parser.error('invalid strategy name')
+            with (Path(args.shadow_root) / (args.strategy + '.jsonl')).open(encoding='utf-8') as f:
+                decisions = [json.loads(line) for line in f if line.strip()]
+            matches = [d for d in decisions if args.trade_date is None or d.get('trade_date') == args.trade_date]
+            if not matches:
+                parser.error('no matching strategy decision')
+            decision = matches[-1]
+            date = datetime.strptime(decision['trade_date'], '%Y-%m-%d').date()
+            if args.live_arm and date != datetime.now().date():
+                parser.error('live submission requires today’s strategy decision')
+            clock = datetime.combine(date, time.fromisoformat(args.clock))
+            mode = resolve_price_mode(clock)
+            hints = {}
+            for item in [*((decision.get('selection') or {}).get('picks') or []), *((decision.get('execution') or {}).get('trades') or [])]:
+                if isinstance(item, dict) and item.get('symbol') and item.get('price') is not None:
+                    hints[item['symbol']] = item['price']
+            store = QMTStateStore(args.db or ':memory:')
+            try:
+                client = QMTClient(store=store)
+                plan = build_order_plan(intents_from_router_decision(decision), client.positions(), client.assets(), price_mode_buy=mode, price_mode_sell=mode, max_buys_per_day=args.max_buys, price_hints=hints)
+                preview = QMTExecutionRouter(client, store, expected_account=args.expected_account).execute_plan(plan, trade_date=date.isoformat(), clock_tag=clock.strftime('%H%M%S'), live_arm=args.live_arm, now=clock if not args.live_arm else None)
+                print(json.dumps({'plan': asdict(plan), **preview}, ensure_ascii=False))
+            finally:
+                store.close()
+            return 0
         if args.command == 'route-dry-run':
             with open(args.decision_json or args.intents_json, encoding='utf-8') as f:
                 source = json.load(f)

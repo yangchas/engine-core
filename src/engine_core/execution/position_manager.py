@@ -49,11 +49,14 @@ def _number(value, name):
     return float(value)
 
 
-def build_order_plan(intents, positions_resp, assets_resp, *, price_mode_buy: int, price_mode_sell: int = 3, max_single_weight: float = .50, max_total_exposure: float = 1.0, max_basket_size: int = 8):
+def build_order_plan(intents, positions_resp, assets_resp, *, price_mode_buy: int, price_mode_sell: int = 3, max_single_weight: float = .50, max_total_exposure: float = 1.0, max_basket_size: int = 8, max_buys_per_day: int = 3, min_order_cash: float = 100.0, price_hints: dict[str, float] | None = None):
     if price_mode_buy not in (1, 2, 3, 4) or price_mode_sell not in (1, 2, 3, 4):
         raise QMTValidationError('invalid price mode')
     if not 1 <= max_basket_size <= 8 or not 0 <= max_single_weight <= 1 or not 0 <= max_total_exposure <= 1:
         raise QMTValidationError('invalid limits')
+    if isinstance(max_buys_per_day, bool) or not isinstance(max_buys_per_day, int) or max_buys_per_day < 0:
+        raise QMTValidationError('invalid max_buys_per_day')
+    min_order_cash = _number(min_order_cash, 'min_order_cash')
     try:
         if not positions_resp['account'] or positions_resp['account'] != assets_resp['account']:
             raise QMTValidationError('account mismatch')
@@ -96,7 +99,15 @@ def build_order_plan(intents, positions_resp, assets_resp, *, price_mode_buy: in
             hint = None if intent.price_hint is None else _number(intent.price_hint, 'price_hint')
             if hint == 0:
                 raise QMTValidationError('invalid price_hint')
+            if price_hints is not None:
+                supplied = price_hints.get(intent.symbol, price_hints.get(code))
+                if supplied is not None:
+                    hint = _number(supplied, 'price_hint') or None
             candidates.append((intent, code, mode, weight * total, hint))
+    candidates.sort(key=lambda item: item[0].target_weight, reverse=True)
+    for intent, *_ in candidates[max_buys_per_day:]:
+        plan.skipped.append({'symbol': intent.symbol, 'reason': 'MAX_BUYS_CAP'})
+    candidates = candidates[:max_buys_per_day]
     requested = sum(item[3] for item in candidates)
     limit = min(cash, max_total_exposure * total)
     scale = min(1.0, limit / requested) if requested else 0
@@ -104,8 +115,11 @@ def build_order_plan(intents, positions_resp, assets_resp, *, price_mode_buy: in
     for intent, code, mode, amount, hint in candidates:
         amount *= scale
         bps = math.floor(amount / cash * 10000) if cash else 0
-        if bps < 1 or amount < max(100, hint * 100 if hint is not None else 0):
-            plan.skipped.append({'symbol': intent.symbol, 'reason': 'BELOW_MINIMUM'})
+        est_cash = bps / 10000.0 * cash
+        if bps < 1 or est_cash < min_order_cash:
+            plan.skipped.append({'symbol': intent.symbol, 'reason': 'BELOW_MIN_CASH'})
+        elif hint is not None and est_cash < hint * 100 * 1.02:
+            plan.skipped.append({'symbol': intent.symbol, 'reason': 'INSUFFICIENT_FOR_1_LOT'})
         else:
             buys.append({'code': code, 'command': f'2{mode}0{bps:05d}'})
     # A basket cannot mix auction and continuous modes.

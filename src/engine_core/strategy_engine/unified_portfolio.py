@@ -165,11 +165,11 @@ class RouterV2PortfolioConfig:
     portfolio_name: str = ROUTER_V2_0_NAME
     cost_bps: float = 40.0
     lkl_a_cap: float = 0.50
-    lkl_b_cap: float = 0.30
-    cyb_cap: float = 0.30
+    lkl_b_cap: float = 0.15
+    cyb_cap: float = 0.25
     cyb_single_cap: float = 0.15
-    tld_cap: float = 0.30
-    dt_cap: float = 0.25
+    tld_cap: float = 0.35
+    dt_cap: float = 0.10
     morning_cap: float = 0.65
     egc_cap: float = 0.80
     egc_single_cap: float = 1.0 / 3.0

@@ -1,5 +1,6 @@
 """Fail-closed routing of position plans to the QMT gateway."""
 from datetime import datetime, time
+from threading import RLock
 
 from .position_manager import ExecutionIntent
 from .qmt_client import QMTError, QMTReconcileRequiredError, QMTValidationError, validate_order_request
@@ -23,6 +24,7 @@ def resolve_price_mode(clock_dt: datetime, explicit_mode: int | None = None) -> 
 
 
 class QMTExecutionRouter:
+    _submission_lock = RLock()
     def __init__(self, client, store, *, expected_account=None):
         self.client, self.store, self.expected_account = client, store, expected_account
         if client.store is not store:
@@ -54,9 +56,14 @@ class QMTExecutionRouter:
         if live_arm:
             result['responses'] = []
             for payload in payloads:
-                if self.store.has_unresolved_reconcile():
-                    raise QMTReconcileRequiredError('unresolved reconciliation')
-                result['responses'].append(self.client.submit_order(payload['request_id'], payload['orders']))
+                with self._submission_lock:
+                    if self.store.has_unresolved_reconcile():
+                        raise QMTReconcileRequiredError('unresolved reconciliation')
+                    if len(plan.buy_baskets) > 1 and payload['request_id'].rsplit('_', 1)[-1].startswith('b') and payload['request_id'].rsplit('_', 1)[-1] != 'b0':
+                        refreshed = self.client.assets()
+                        if refreshed.get('account') != account:
+                            raise QMTValidationError('account mismatch')
+                    result['responses'].append(self.client.submit_order(payload['request_id'], payload['orders']))
         return result
 
 
