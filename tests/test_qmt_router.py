@@ -1,0 +1,41 @@
+from datetime import datetime
+
+from engine_core.execution.order_router import resolve_price_mode
+
+
+def test_qmt_auction_price_mode():
+    assert resolve_price_mode(datetime(2026, 12, 11, 9, 24, 20)) == 4
+
+import pytest
+
+from engine_core.execution.order_router import QMTWindowClosedError, QMTExecutionRouter
+from engine_core.execution.position_manager import to_qmt_code, OrderPlan
+from engine_core.execution.order_store import QMTStateStore
+from engine_core.execution.qmt_client import QMTReconcileRequiredError, QMTValidationError
+
+
+def test_qmt_continuous_and_closed_windows():
+    assert resolve_price_mode(datetime(2026, 12, 11, 9, 45, 45)) == 3
+    with pytest.raises(QMTWindowClosedError):
+        resolve_price_mode(datetime(2026, 12, 11, 9, 24, 55))
+
+
+def test_qmt_board_veto():
+    assert to_qmt_code('600157') == '600157.SH'
+    assert to_qmt_code('300997') == '300997.SZ'
+    with pytest.raises(QMTValidationError):
+        to_qmt_code('688001')
+    assert to_qmt_code('688001', allow_star=True) == '688001.SH'
+    with pytest.raises(QMTValidationError):
+        to_qmt_code('920001')
+
+
+def test_qmt_router_reconcile_lock():
+    store = QMTStateStore(':memory:')
+    class Client:
+        def __init__(self):
+            self.store = store
+    store.apply_events_batch([{'event_id': 1, 'data': {'type': 'reconcile_required'}}], 1)
+    with pytest.raises(QMTReconcileRequiredError):
+        QMTExecutionRouter(Client(), store).execute_plan(OrderPlan(), trade_date='2026-12-11', clock_tag='092420')
+    store.close()

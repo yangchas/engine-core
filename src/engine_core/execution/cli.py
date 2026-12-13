@@ -2,9 +2,13 @@
 import argparse
 import json
 import sys
+from dataclasses import asdict
+from datetime import datetime, time
 
 from .qmt_client import QMTClient, QMTError, validate_order_request
 from .order_store import QMTStateStore
+from .order_router import QMTExecutionRouter, intents_from_router_decision, resolve_price_mode
+from .position_manager import ExecutionIntent, build_order_plan
 
 
 def main(argv=None):
@@ -23,12 +27,32 @@ def main(argv=None):
     submit.add_argument('--code', required=True)
     submit.add_argument('--order-command', required=True)
     submit.add_argument('--live-send', action='store_true')
+    route = sub.add_parser('route-dry-run')
+    inputs = route.add_mutually_exclusive_group(required=True)
+    inputs.add_argument('--decision-json')
+    inputs.add_argument('--intents-json')
+    route.add_argument('--clock', required=True)
     args = parser.parse_args(argv)
-    if (args.command == 'poll-events' or args.command == 'submit-test' and args.live_send) and not args.db:
+    if (args.command in ('poll-events', 'route-dry-run') or args.command == 'submit-test' and args.live_send) and not args.db:
         parser.error('--db is required for polling or live submission')
     if args.command == 'poll-events' and args.max_batches < 1:
         parser.error('--max-batches must be positive')
     try:
+        if args.command == 'route-dry-run':
+            with open(args.decision_json or args.intents_json, encoding='utf-8') as f:
+                source = json.load(f)
+            intents = intents_from_router_decision(source) if args.decision_json else [ExecutionIntent(**item) for item in source]
+            clock = datetime.combine(datetime.now().date(), time.fromisoformat(args.clock))
+            mode = resolve_price_mode(clock)
+            store = QMTStateStore(args.db)
+            try:
+                client = QMTClient(store=store)
+                plan = build_order_plan(intents, client.positions(), client.assets(), price_mode_buy=mode, price_mode_sell=mode)
+                preview = QMTExecutionRouter(client, store).execute_plan(plan, trade_date=clock.date().isoformat(), clock_tag=clock.strftime('%H%M%S'), now=clock)
+                print(json.dumps({'plan': asdict(plan), **preview}, ensure_ascii=False))
+            finally:
+                store.close()
+            return 0
         if args.command == 'submit-test':
             orders = [{'code': args.code, 'command': args.order_command}]
             payload = validate_order_request(args.request_id, orders)
