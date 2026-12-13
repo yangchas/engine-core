@@ -1,6 +1,14 @@
 from datetime import datetime
 
 from engine_core.execution.order_router import resolve_price_mode
+from engine_core.strategy_engine.unified_portfolio import RouterV2PortfolioConfig
+
+
+def test_qmt_router_sizing_defaults():
+    config = RouterV2PortfolioConfig()
+    assert (config.lkl_a_cap, config.lkl_b_cap, config.cyb_cap, config.cyb_single_cap,
+            config.tld_cap, config.dt_cap, config.morning_cap, config.egc_cap,
+            config.egc_single_cap) == (.50, .15, .25, .15, .35, .10, .65, .80, 1 / 3)
 
 
 def test_qmt_auction_price_mode():
