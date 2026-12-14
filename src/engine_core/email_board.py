@@ -1467,6 +1467,24 @@ def _render_open_verification_board(report: Mapping[str, Any], trade_date: str) 
         body = ''.join(f'<tr data-item="{marker}">' + ''.join(f'<td style="padding:8px;border-bottom:1px solid #e8edf4">{v}</td>' for v in row) + '</tr>' for row in rows)
         return f'<table width="100%" cellspacing="0" style="font-size:14px;border-collapse:collapse"><tr>{head}</tr>{body}</table>' if rows else '<div>数据缺口：未生成</div>'
     chapters = mapping(report.get('chapters'))
+    bucket_rows = []
+    for bucket in _rows(chapters.get('auction_bucket_tracking'))[:10]:
+        auction = bucket.get('auction_weighted_pct')
+        if number(auction) is None:
+            auction = bucket.get('auction_mean_pct')
+        current = bucket.get('open_weighted_pct')
+        if number(current) is None:
+            current = bucket.get('open_mean_pct')
+        ratio = number(bucket.get('open_up_ratio'))
+        matched = number(bucket.get('member_matched'))
+        up = f'{round(ratio * matched)}/{int(matched)}' if ratio is not None and matched is not None else '—'
+        crowd = number(bucket.get('crowding_multiple'))
+        bucket_rows.append([_esc(bucket.get('name') or '—'), pct(auction), pct(current),
+            pp(bucket.get('delta_pp')), f'{crowd:.1f}x' if crowd is not None else '—', up,
+            _esc(bucket.get('top1_name') or '—') + ' ' + pct(bucket.get('top1_open_pct')),
+            _esc(bucket.get('verdict') or '待核实')])
+    bucket_html = (f'<section data-section="auction-bucket-tracking"><h2>竞价分桶盘中追踪（09:25 → 当前）</h2>'
+        + table(['分桶', '09:25涨幅', '当前涨幅', '变化(pp)', '拥挤度', '上涨家数', '龙头(当前)', '状态'], bucket_rows, 'auction-bucket-row') + '</section>') if bucket_rows else ''
     market = mapping(chapters.get('market_price_volume'))
     cross = mapping(chapters.get('plate_cross_table'))
     plates = _rows(cross.get('main_rows')) or _rows(cross.get('rows'))
@@ -1610,6 +1628,7 @@ def _render_open_verification_board(report: Mapping[str, Any], trade_date: str) 
         f'{compass_banner_html}'
         f'<table width="100%" cellspacing="4"><tr>{card_html}</tr></table>'
         f'{compass_html}'
+        f'{bucket_html}'
         f'<section data-section="open-money-flow"><h2>① 钱去了哪：🔥 真进攻主线 Top 5</h2><div>成员成交额可能重叠，不可相加</div>{table(["进攻主线", "强度", "涨幅", "成交额"], flow, "open-flow-row")}<div style="padding:8px;background:#eaf8ef;color:#16875b;border-radius:12px">🩸 放量失血：{bleeding_pills}<br>💧 撤退/回落最快 {pills}</div></section>'
         f'<section data-section="open-verification"><h2>② 确定性异动与风险</h2><h3>🔒 硬封先锋 &amp; 开板/跌停警示</h3>{blocks}<h3>🚀 大资金真承接 / 急拉 Top 5</h3>{table(["股票", "09:25 → 当前", "成交额·Δ"], erows, "open-emerging-row")}<h3>⚠️ 砸盘/炸板避坑 Top 3</h3>{table(["股票(题材)", "09:25 → 当前", "Δ回撤"], trows, "open-retreat-row")}</section>'
         f'<section><h2>③ 核心高标状态</h2>{"".join(high_blocks) or "数据缺口：未生成"}</section>')

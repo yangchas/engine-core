@@ -2,6 +2,17 @@ from engine_core.email_board import render_email_board
 import pytest
 
 
+def test_open_renders_bucket_tracking():
+    report = {'chapters': {'auction_bucket_tracking': [{'name': '光模块',
+        'auction_weighted_pct': -3.37, 'open_weighted_pct': 1.2, 'delta_pp': 4.57,
+        'crowding_multiple': 1.8, 'member_matched': 10, 'open_up_ratio': 0.7,
+        'top1_name': '中际旭创', 'top1_open_pct': 2.5, 'verdict': '弱转强修复'}]}}
+    rendered, _ = render_email_board(report, 'open', '2026-11-25')
+    for value in ('竞价分桶盘中追踪', '09:25涨幅', '当前涨幅', '变化(pp)', '拥挤度', '上涨家数', '龙头(当前)', '状态', '弱转强修复', '中际旭创'):
+        assert value in rendered
+    assert len(rendered.encode('utf-8')) < 30000
+
+
 def _cells(markup):
     from html.parser import HTMLParser
 

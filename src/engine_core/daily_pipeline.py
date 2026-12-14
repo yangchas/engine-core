@@ -1295,6 +1295,92 @@ def _dry_run_artifact_root(out_root: str | Path, dry_run: bool) -> Path | None:
     return Path(out_root) / ".dry_run_artifacts" if dry_run else None
 
 
+def _build_bucket_members_and_track(panorama, stocks, trade_date, redis_client, relations, plate_names, stage):
+    """Attribute members once using the same single-label rule for open and close."""
+    from .auction_theme_buckets import normalize_theme_label
+    by_symbol = {str(r.get("symbol") or "").zfill(6): r for r in stocks if isinstance(r, Mapping)}
+    bucket_members: dict[str, set[str]] = {}
+    try:
+        from .data_pipeline.plate_stock_index import get_stock_plates
+        stock_plates = get_stock_plates(list(by_symbol), trade_date,
+            redis_client=redis_client, readonly=True, hot_only=True)
+        for sym, value in stock_plates.items():
+            p_list = value.get("plates") or []
+            if isinstance(p_list, list) and p_list:
+                for pl in p_list:
+                    raw_lbl = pl.get("plate_member_label")
+                    if raw_lbl:
+                        first = raw_lbl.replace(",", "、").split("、")[0].strip()
+                        norm = normalize_theme_label(first)
+                        if norm:
+                            bucket_members.setdefault(norm, set()).add(str(sym).zfill(6))
+                            break
+    except Exception:
+        bucket_members.clear()
+    if not bucket_members:
+        for p_code, m_syms in relations.items():
+            p_name = plate_names.get(p_code)
+            if not p_name:
+                continue
+            norm = normalize_theme_label(str(p_name))
+            if norm:
+                bucket_members.setdefault(norm, set()).update(str(s).zfill(6) for s in m_syms)
+    tb = (panorama.get("theme_buckets") or {}) if isinstance(panorama, Mapping) else {}
+    curated = tb.get("curated_themes") or tb.get("top_amount") or []
+    tracked = []
+    for t in curated[:10]:
+        if not isinstance(t, Mapping):
+            continue
+        name = str(t.get("name") or "").strip()
+        members = bucket_members.get(normalize_theme_label(name) or name) or bucket_members.get(name) or set()
+        pct_key = "close_pct" if stage == "close" else "current_pct"
+        def current(row):
+            value = row.get(pct_key)
+            if stage == "open" and value is None:
+                value = row.get("pct_change")
+            return value
+        def current_amount(row):
+            value = row.get('current_amount_yuan') if stage == 'open' else None
+            return value if value is not None else row.get('amount_yuan')
+        matched = [by_symbol[s] for s in members if s in by_symbol and isinstance(current(by_symbol[s]), (int, float))]
+        mean = sum(current(r) for r in matched) / len(matched) if matched else None
+        amount = sum(current_amount(r) or 0 for r in matched if isinstance(current_amount(r), (int, float)))
+        weighted = sum(current(r) * (current_amount(r) or 0) for r in matched if isinstance(current_amount(r), (int, float))) / amount if amount > 0 else mean
+        aw = t.get("weighted_mean_change_bp")
+        am = t.get("mean_change_bp")
+        aw = aw / 100 if isinstance(aw, (int, float)) else None
+        am = am / 100 if isinstance(am, (int, float)) else None
+        ref = aw if aw is not None else am
+        delta = weighted - ref if weighted is not None and ref is not None else None
+        if delta is None:
+            verdict = "待核实"
+        elif ref >= 0 and weighted >= ref:
+            verdict = "兑现加强"
+        elif ref < 0 and (weighted > 0 or delta >= 1.5):
+            verdict = "弱转强修复"
+        elif ref >= 0 and (weighted < 0 or delta <= -1.5):
+            verdict = "高开回落"
+        elif ref < 0 and delta <= -1.0:
+            verdict = "持续失血"
+        else:
+            verdict = "震荡延续"
+        top = by_symbol.get(str(t.get("top1_symbol") or "").zfill(6)) or {}
+        tracked.append({"rank": t.get("rank"), "name": name,
+            "auction_amount_yuan": t.get("amount_yuan"), "crowding_multiple": t.get("crowding_multiple"),
+            "auction_weighted_pct": round(aw, 2) if aw is not None else None,
+            "auction_mean_pct": round(am, 2) if am is not None else None,
+            f"{stage}_weighted_pct": round(weighted, 2) if weighted is not None else None,
+            f"{stage}_mean_pct": round(mean, 2) if mean is not None else None,
+            f"{stage}_amount_yuan": round(amount, 2) if amount > 0 else None,
+            "delta_pp": round(delta, 2) if delta is not None else None,
+            "member_matched": len(matched), "member_count": len(members),
+            f"{stage}_up_ratio": round(sum(current(r) > 0 for r in matched) / len(matched), 4) if matched else None,
+            "top1_name": t.get("top1_name") or top.get("name"),
+            f"top1_{stage}_pct": round(current(top), 2) if isinstance(current(top), (int, float)) else None,
+            "verdict": verdict})
+    return bucket_members, tracked
+
+
 def run_daily_pipeline(*, stage: str, trade_date: str, asof: str | None = None,
                        out_root: str | Path = "/home/exedev/validation/daily-reports",
                        reference_root: str | Path | None = None,
@@ -1711,6 +1797,7 @@ def run_daily_pipeline(*, stage: str, trade_date: str, asof: str | None = None,
                                                     "priced_symbols": latest.get("priced_symbol_count")}})
         if stage == "open":
             handoff = None
+            auction_data = None
             if auction_ref:
                 try:
                     auction_data = json.loads(auction_ref.read_text(encoding="utf-8"))
@@ -1739,6 +1826,18 @@ def run_daily_pipeline(*, stage: str, trade_date: str, asof: str | None = None,
         path_symbols=feedback_symbols,
                 checkpoint=chosen_checkpoint,
         td_connection_factory=src.td_connection_factory)
+        if stage == "open":
+            panorama = None
+            if auction_ref:
+                sidecar = auction_ref.parent / "auction_panorama.json"
+                if sidecar.is_file():
+                    doc = _read_optional_json(sidecar, degraded, "AUCTION_PANORAMA")
+                    panorama = doc.get("panorama") if isinstance(doc, Mapping) else None
+                if not isinstance(panorama, Mapping):
+                    panorama = auction_data.get("auction_panorama") or auction_data if isinstance(auction_data, Mapping) else None
+            _, tracking = _build_bucket_members_and_track(
+                panorama, live_stocks, trade_date, getattr(src, "redis", None), relations, plate_names, "open")
+            payload.setdefault("chapters", {})["auction_bucket_tracking"] = tracking
         _attach_range_positions(live_stocks, slice_results["daily_history"].rows, trade_date,
                                 report_features=slice_results["daily_report_features"].rows or None)
         symbol_plates = {}
@@ -3001,92 +3100,30 @@ def run_daily_pipeline(*, stage: str, trade_date: str, asof: str | None = None,
                 band = _limit_band(r)
                 return c <= -(band - 0.5)
 
-            # 1. Start-to-end closure for 09:26 auction theme buckets
-            bucket_members: dict[str, set[str]] = {}
-            try:
-                from .data_pipeline.plate_stock_index import get_stock_plates
-                stock_plates = get_stock_plates(list(by_sym_close), trade_date,
-                    redis_client=getattr(src, "redis", None), readonly=True, hot_only=True)
-                for sym, value in stock_plates.items():
-                    p_list = value.get("plates") or []
-                    if isinstance(p_list, list) and p_list:
-                        for pl in p_list:
-                            raw_lbl = pl.get("plate_member_label")
-                            if raw_lbl:
-                                first = raw_lbl.replace(",", "、").split("、")[0].strip()
-                                norm = normalize_theme_label(first)
-                                if norm:
-                                    bucket_members.setdefault(norm, set()).add(str(sym).zfill(6))
-                                    break
-            except Exception:
-                bucket_members.clear()
-            if not bucket_members:
-                for p_code, m_syms in relations.items():
-                    p_name = plate_names.get(p_code)
-                    if not p_name:
-                        continue
-                    norm = normalize_theme_label(str(p_name))
-                    if norm:
-                        bucket_members.setdefault(norm, set()).update(str(s).zfill(6) for s in m_syms)
+            bucket_members, shared_rows = _build_bucket_members_and_track(
+                ap_pan, fact_stocks, trade_date, getattr(src, "redis", None), relations, plate_names, "close")
             tb = (ap_pan.get("theme_buckets") or {}) if isinstance(ap_pan, Mapping) else {}
             curated = tb.get("curated_themes") or tb.get("top_amount") or []
             closure_rows = []
             total_market_amount = sum(amounts) if sum(amounts) > 0 else None
-            for t in curated[:10]:
-                if not isinstance(t, Mapping):
-                    continue
-                b_name = str(t.get("name") or "").strip()
+            for t, shared in zip((item for item in curated[:10] if isinstance(item, Mapping)), shared_rows):
+                b_name = shared["name"]
                 norm_b = normalize_theme_label(b_name) or b_name
                 m_set = bucket_members.get(norm_b) or bucket_members.get(b_name) or set()
                 matched = [by_sym_close[s] for s in m_set if s in by_sym_close and isinstance(by_sym_close[s].get("close_pct"), (int, float))]
-                auc_w = (t["weighted_mean_change_bp"] / 100.0) if isinstance(t.get("weighted_mean_change_bp"), (int, float)) else None
-                auc_m = (t["mean_change_bp"] / 100.0) if isinstance(t.get("mean_change_bp"), (int, float)) else None
-                c_mean = (sum(r["close_pct"] for r in matched) / len(matched)) if matched else None
                 amt_sum = sum(r.get("amount_yuan") or 0 for r in matched if isinstance(r.get("amount_yuan"), (int, float)))
-                c_weighted = (sum(r["close_pct"] * (r.get("amount_yuan") or 0) for r in matched if isinstance(r.get("amount_yuan"), (int, float))) / amt_sum) if amt_sum > 0 else c_mean
-                ref_auc = auc_w if auc_w is not None else auc_m
-                ref_cls = c_weighted if c_weighted is not None else c_mean
-                delta = (ref_cls - ref_auc) if (ref_auc is not None and ref_cls is not None) else None
                 lu_cnt = sum(1 for r in matched if _is_lu(r) and "ST" not in str(r.get("name") or "").upper())
                 ld_cnt = sum(1 for r in matched if _is_ld(r) and "ST" not in str(r.get("name") or "").upper())
-                top1_sym = str(t.get("top1_symbol") or "").zfill(6)
-                top1_row = by_sym_close.get(top1_sym) or {}
-                if ref_auc is not None and ref_cls is not None:
-                    if ref_auc >= 0 and ref_cls >= ref_auc:
-                        verdict = "兑现加强"
-                    elif ref_auc < 0 and (ref_cls > 0 or (delta is not None and delta >= 1.5)):
-                        verdict = "弱转强修复"
-                    elif ref_auc >= 0 and (ref_cls < 0 or (delta is not None and delta <= -1.5)):
-                        verdict = "高开回落"
-                    elif ref_auc < 0 and delta is not None and delta <= -1.0:
-                        verdict = "持续失血"
-                    else:
-                        verdict = "震荡延续"
-                else:
-                    verdict = "待核实"
-                closure_rows.append({
-                    "rank": t.get("rank"), "name": b_name,
-                    "auction_amount_yuan": t.get("amount_yuan"),
-                    "crowding_multiple": t.get("crowding_multiple"),
-                    "auction_weighted_pct": round(auc_w, 2) if auc_w is not None else None,
-                    "auction_mean_pct": round(auc_m, 2) if auc_m is not None else None,
-                    "close_weighted_pct": round(c_weighted, 2) if c_weighted is not None else None,
-                    "close_mean_pct": round(c_mean, 2) if c_mean is not None else None,
-                    "close_amount_yuan": round(amt_sum, 2) if amt_sum > 0 else None,
-                    "delta_pp": round(delta, 2) if delta is not None else None,
+                top1_row = by_sym_close.get(str(t.get("top1_symbol") or "").zfill(6)) or {}
+                closure_rows.append({**shared,
                     "close_limit_up_count": lu_cnt, "close_limit_down_count": ld_cnt,
-                    "member_matched": len(matched), "member_count": len(m_set),
-                    "close_up_ratio": round(sum(r["close_pct"] > 0 for r in matched) / len(matched), 4) if matched else None,
                     "close_market_share": round(amt_sum / total_market_amount, 4) if total_market_amount else None,
                     "close_to_auction_ratio": round(amt_sum / t["amount_yuan"], 2) if t.get("amount_yuan") else None,
                     "close_strong_count": sum(r["close_pct"] >= 5 for r in matched),
                     "close_middle_count": sum(-5 < r["close_pct"] < 5 for r in matched),
                     "close_weak_count": sum(r["close_pct"] <= -5 for r in matched),
                     "top1_share": round(top1_row["amount_yuan"] / amt_sum, 4) if amt_sum > 0 and top1_row.get("amount_yuan") is not None else None,
-                    "top1_name": t.get("top1_name") or top1_row.get("name"),
                     "top1_auction_pct": t.get("top1_change_pct"),
-                    "top1_close_pct": round(top1_row["close_pct"], 2) if isinstance(top1_row.get("close_pct"), (int, float)) else None,
-                    "verdict": verdict,
                 })
             data["auction_bucket_closure"] = closure_rows
             closing_themes = []

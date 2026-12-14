@@ -1,9 +1,31 @@
 import json
 
 import pytest
+from pathlib import Path
 
 from engine_core.daily_pipeline import (DailySources, _attach_range_positions, _fact_auction_amount, _load_ladder_summary,
                                         discover_references, run_daily_pipeline)
+
+
+def test_open_bucket_tracking_uses_real_report_values(monkeypatch):
+    from engine_core.daily_pipeline import _build_bucket_members_and_track
+    from engine_core.data_pipeline import plate_stock_index
+    root = Path('/home/exedev/core-data/reports/2026-11-25')
+    if not (root / 'auction_0926/auction_panorama.json').is_file():
+        pytest.skip('real reports unavailable')
+    panorama = json.loads((root / 'auction_0926/auction_panorama.json').read_text())['panorama']
+    report = json.loads((root / 'open_0945/report.json').read_text())
+    stock = report['chapters']['emerging'][0]
+    live = [{'symbol': stock['symbol'], 'name': stock['name'],
+             'current_pct': stock['0945'], 'amount_yuan': stock['match_amount_yuan']}]
+    monkeypatch.setattr(plate_stock_index, 'get_stock_plates', lambda *a, **kw: {})
+    _, rows = _build_bucket_members_and_track(panorama, live, '2026-11-25', None,
+                                               {'x': {stock['symbol']}}, {'x': '光模块'}, 'open')
+    row = rows[0]
+    assert row['name'] == '光模块'
+    assert row['open_weighted_pct'] == round(stock['0945'], 2)
+    assert row['delta_pp'] == round(stock['0945'] - panorama['theme_buckets']['curated_themes'][0]['weighted_mean_change_bp'] / 100, 2)
+    assert row['member_matched'] == 1 and row['open_up_ratio'] == 1
 
 
 def test_zero_auction_amount_does_not_fall_back_to_another_source():
