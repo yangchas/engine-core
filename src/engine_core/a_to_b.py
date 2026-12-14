@@ -6,6 +6,7 @@ from functools import lru_cache
 from typing import Any, Mapping, Sequence
 
 from .plate_kind import classify_plate_kind
+from .auction_theme_cards import non_theme_reason
 from .limit_price import state_at_close
 
 
@@ -61,7 +62,7 @@ def select_main_plate(candidates: Sequence[str], metadata: Mapping[str, Mapping[
     eligible = []
     for raw in candidates:
         name = str(raw or "").strip()
-        if not name:
+        if not name or non_theme_reason(name, extended=True):
             continue
         meta = metadata.get(name, {})
         kind = str(meta.get("class", meta.get("kind", _plate_kind(name)))).upper()

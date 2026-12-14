@@ -7,6 +7,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .auction_theme_cards import non_theme_reason
 
 SOURCE_PRIORITY = ("POOL_LABEL", "REASON_LATEST", "STATIC", "HOT_PLATE_NAME")
 
@@ -42,6 +43,12 @@ def _as_candidates(value: Any) -> list[dict[str, str]]:
     return result
 
 
+def _is_valid_stock_theme(item: Mapping[str, str], plate_classes: Mapping[str, str] | None) -> bool:
+    kind = (plate_classes or {}).get(item["id"])
+    return (not kind or str(kind).upper() in ("UNKNOWN", "THEME", "NICHE")) and not non_theme_reason(
+        item["name"], extended=True)
+
+
 def build_stock_theme_assignments(
     *, trade_date: str, previous_trade_date: str,
     pool_labels: Mapping[str, Any] | None = None,
@@ -50,6 +57,7 @@ def build_stock_theme_assignments(
     hot_plate_names: Mapping[str, Any] | None = None,
     members: Mapping[str, Sequence[Any]] | None = None,
     trading_dates: Sequence[str] | None = None,
+    plate_classes: Mapping[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Build deterministic assignments, excluding reason records after the PIT date.
 
@@ -96,6 +104,8 @@ def build_stock_theme_assignments(
             "STATIC": _as_candidates(static_themes.get(symbol)),
             "HOT_PLATE_NAME": _as_candidates(hot_plate_names.get(symbol)),
         }
+        by_source = {source: [item for item in candidates if _is_valid_stock_theme(item, plate_classes)]
+                     for source, candidates in by_source.items()}
         # Membership is an independent PIT guard. If supplied, candidates not
         # present in the symbol's dated membership list are not assignable.
         if symbol in members:

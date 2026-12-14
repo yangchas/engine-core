@@ -1,4 +1,8 @@
+import json
+from pathlib import Path
+
 from engine_core.stock_theme_assignment import build_stock_theme_assignments
+from engine_core.a_to_b import select_main_plate
 
 
 def test_assignment_uses_priority_preserves_secondary_and_filters_future_reason():
@@ -26,3 +30,23 @@ def test_assignment_uses_priority_preserves_secondary_and_filters_future_reason(
     assert result["000005"]["source"] == "UNKNOWN"
     assert result["000005"]["primary_theme"] is None
     assert all(row["as_of"] == "2026-10-15" for row in result.values())
+
+
+def test_real_registry_excludes_non_themes_from_all_assignment_sources():
+    rows = json.loads((Path(__file__).parent / "fixtures/real/c1342/plate_registry.json").read_text())["rows"]
+    by_name = {row["name"]: row for row in rows}
+    hainan, theme = by_name["海南"], by_name["华为昇腾"]
+    classes = {row["code"]: row["class"] for row in rows}
+    bad = {"id": hainan["code"], "name": hainan["name"]}
+    good = {"id": theme["code"], "name": theme["name"]}
+    result = build_stock_theme_assignments(
+        trade_date="2026-11-18", previous_trade_date="2026-11-17",
+        pool_labels={"002642": [bad]}, static_themes={"002642": [bad, good], "000001": [bad]},
+        hot_plate_names={"000001": [bad]}, members={"002642": [bad, good], "000001": [bad]},
+        plate_classes=classes,
+    )
+    assert result["002642"]["primary_theme"] == good
+    assert result["002642"]["secondary_themes"] == []
+    assert result["000001"]["primary_theme"] is None
+    assert result["000001"]["source"] == "UNKNOWN"
+    assert select_main_plate([hainan["name"]]) is None
