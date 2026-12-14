@@ -1988,8 +1988,7 @@ def run_daily_pipeline(*, stage: str, trade_date: str, asof: str | None = None,
         from .limit_reason_theme import (THEME_SNAPSHOT_NODE_SCHEMA,
                                          load_kaipan_theme_snapshot,
                                          merge_theme_snapshot_static_fallback,
-                                         theme_snapshot_node_inputs,
-                                         theme_snapshot_version)
+                                         theme_snapshot_node_inputs)
         from .data_pipeline.node_store import NodeStore
         from .data_pipeline.storage import ArtifactCatalog
         calendar_days = sorted({str(row.get("date") or "")[:10] for row in slice_results["trading_calendar"].rows
@@ -1997,13 +1996,35 @@ def run_daily_pipeline(*, stage: str, trade_date: str, asof: str | None = None,
         history_days = sorted({str(row.get("date") or "")[:10] for row in slice_results["daily_history"].rows
                                if str(row.get("date") or "")[:10] < trade_date})
         previous_trade_date = max(calendar_days or history_days, default=None)
+        from .auction_theme_buckets import normalize_theme_label
+        from .auction_theme_cards import non_theme_reason
+        plate_classes: dict[str, str] = {}
+        for row in registry_rows + members_rows:
+            code = str(row.get("plate_code") or row.get("plateid") or row.get("code") or "").strip()
+            kind = str(row.get("plate_class") or row.get("class") or "").strip().upper()
+            if code and kind and kind != "UNKNOWN" and code not in plate_classes:
+                plate_classes[code] = kind
+                if plate_names.get(code):
+                    plate_classes[plate_names[code]] = kind
+        plate_member_counts = {code: len(set(symbols)) for code, symbols in relations.items()}
         static_by_symbol: dict[str, list[dict[str, Any]]] = {}
+        labels_by_symbol: dict[str, list[str]] = {}
         for relation in slice_results["plate_members"].rows:
             symbol = str(relation.get("symbol", relation.get("stock_code", relation.get("stockid", ""))) or "")[-6:].zfill(6)
             code = str(relation.get("plate_code", relation.get("plateid", relation.get("code", ""))) or "").strip()
             name = str(plate_names.get(code) or "").strip()
-            if symbol and code and name:
+            raw_label = str(relation.get("plate_member_label") or "")
+            label = normalize_theme_label(raw_label.replace(",", "、").split("、")[0].strip()) if raw_label else ""
+            if symbol and label and not non_theme_reason(label, extended=True):
+                labels_by_symbol.setdefault(symbol, []).append(label)
+            if (symbol and code and name and plate_classes.get(code, "THEME") in ("THEME", "NICHE")
+                    and not non_theme_reason(name, extended=True)):
                 static_by_symbol.setdefault(symbol, []).append({"id": code, "name": name})
+        for symbol, candidates in static_by_symbol.items():
+            candidates.sort(key=lambda item: (plate_member_counts.get(item["id"], 10**9), item["id"]))
+            labels = labels_by_symbol.get(symbol, [])
+            candidates.sort(key=lambda item: next((i for i, label in enumerate(labels)
+                                                    if normalize_theme_label(item["name"]) == label), len(labels)))
         def node_slice_version(name: str) -> str:
             return str(slice_results[name].meta.get("version") or "unknown")
         reason_lineage = [
@@ -2023,7 +2044,6 @@ def run_daily_pipeline(*, stage: str, trade_date: str, asof: str | None = None,
                     "limit_reason_history": (json.dumps(reason_lineage, separators=(",", ":")),
                                              len(slice_results["limit_reason_history"].rows))},
             calendar_dates=calendar_days, plate_names=plate_names)
-        node_input_version = theme_snapshot_version(node_inputs)
         catalog = ArtifactCatalog(os.getenv("CORE_DATA_ROOT", "/home/exedev/core-data"))
         theme_snapshot, snapshot_hit = NodeStore(catalog).compute(
             "theme_snapshot", trade_date, f"{THEME_SNAPSHOT_NODE_SCHEMA}:algorithm-v1", node_inputs,
@@ -2079,20 +2099,14 @@ def run_daily_pipeline(*, stage: str, trade_date: str, asof: str | None = None,
                 normalized["ZSCode"] = [{"id": str(code), "name": str(plate_names.get(str(code), str(code)))}
                                         for code in codes if str(code).strip()]
             reason_rows.append(normalized)
-        d06_slice = slice_results.get("stock_theme_assignment")
-        persisted_assignments = (_d06_persisted_assignments(
-            d06_slice, trade_date=trade_date, used_date=previous_trade_date or "",
-            asof=slice_asof, input_version=node_input_version,
-            visibility_sha256=node_input_version) if previous_trade_date else {})
-        stock_assignment = persisted_assignments or build_stock_theme_assignments(
+        stock_assignment = build_stock_theme_assignments(
             trade_date=trade_date, previous_trade_date=previous_trade_date or "",
             pool_labels=pool_labels, reason_rows=reason_rows, static_themes=static_by_symbol,
             hot_plate_names=hot_by_symbol,
-            members={symbol: sorted(codes | {item["id"] for item in pool_labels.get(symbol, [])})
-                     for symbol, codes in pit_members.items()} |
-                    {symbol: [item["id"] for item in candidates]
-                     for symbol, candidates in pool_labels.items()},
-            trading_dates=calendar_days)
+            members={symbol: sorted(pit_members.get(symbol, set()) |
+                                    {item["id"] for item in pool_labels.get(symbol, [])})
+                     for symbol in pit_members.keys() | pool_labels.keys()},
+            trading_dates=calendar_days, plate_classes=plate_classes)
         # D09/D10: use the complete visible previous-day limit pool and same-cutoff
         # quote fields. Missing per-checkpoint evidence stays UNKNOWN.
         from .streak_feedback import build_streak_feedback, persist_streak_feedback
