@@ -11,6 +11,7 @@ DT = 'dt_s3_seat_follow'
 B1 = 'b1_dual_green'
 EGC45 = 'egc45_expectation_gap'
 EGC45_EVO = 'egc45_evo_gated'
+TFD45 = 'tfd45_trend_dip'
 ROUTER_V1_0_NAME = 'router_v1_0_toolbox'
 ROUTER_V1_1_NAME = 'router_v1_1_inertia'
 ROUTER_V2_0_NAME = 'router_v2_0_sharp'
@@ -20,7 +21,7 @@ CYB_1B = 'cyb_20cm_space_1b'
 TLD = 'tld_auction_lift'
 ROUTER_PORTFOLIO_NAMES = (ROUTER_V1_0_NAME, ROUTER_V1_1_NAME, ROUTER_V2_0_NAME)
 ALL_PORTFOLIO_NAMES = (UNIFIED_PORTFOLIO_NAME, *ROUTER_PORTFOLIO_NAMES)
-PILLAR_SHORT_NAMES = {C6: '冰点', DT: '龙虎榜', B1: '双模绿灯', EGC45: '预期差双模', EGC45_EVO: '预期差门控', LKL_A: '换代真龙', LKL_B: '首断反核', CYB_1B: '创业板首板破局', TLD: '屠龙刀竞价'}
+PILLAR_SHORT_NAMES = {TFD45: '强趋势分歧', C6: '冰点', DT: '龙虎榜', B1: '双模绿灯', EGC45: '预期差双模', EGC45_EVO: '预期差门控', LKL_A: '换代真龙', LKL_B: '首断反核', CYB_1B: '创业板首板破局', TLD: '屠龙刀竞价'}
 
 
 @dataclass(frozen=True)
@@ -173,7 +174,11 @@ class RouterV2PortfolioConfig:
     morning_cap: float = 0.65
     egc_cap: float = 0.80
     egc_single_cap: float = 1.0 / 3.0
-    pillars: tuple[str, ...] = (LKL_A, LKL_B, CYB_1B, TLD, DT, EGC45_EVO)
+    tfd_cap: float = 0.20
+    tfd_single_cap: float = 0.15
+    intraday_cap: float = 0.80
+    total_cap: float = 1.00
+    pillars: tuple[str, ...] = (LKL_A, LKL_B, CYB_1B, TLD, DT, EGC45_EVO, TFD45)
 
 
 def run_router_v2_intraday(snapshot, pillar_decisions, ledger, state, config=RouterV2PortfolioConfig(), *, drain_only=False):
@@ -223,7 +228,7 @@ def run_router_v2_intraday(snapshot, pillar_decisions, ledger, state, config=Rou
 
     held = sum(p.qty * p.cost_basis for p in ledger.positions)
     prev_eq = ledger.cash + held
-    budget = max(0.0, config.morning_cap * prev_eq - held)
+    budget = max(0.0, min(config.morning_cap, config.total_cap) * prev_eq - held)
     if not drain_only:
         for name, cap, single, attr in ((LKL_A, config.lkl_a_cap, 1.0, 'quotes_0925_lkl'), (LKL_B, config.lkl_b_cap, 1.0, 'quotes_0925_lkl'), (CYB_1B, config.cyb_cap, config.cyb_single_cap, 'quotes_0925_cyb'), (TLD, config.tld_cap, 1.0, 'quotes_0925_tld'), (DT, config.dt_cap, 1.0, 'quotes_093005')):
             spent = buy(name, min(ledger.cash, budget, cap * prev_eq), single * prev_eq, getattr(snapshot, attr, None) or {}, prev_eq)
@@ -252,9 +257,14 @@ def run_router_v2_intraday(snapshot, pillar_decisions, ledger, state, config=Rou
     ledger.sell_lockups += lockups
     cur_eq = ledger.cash + sum(p.qty * p.cost_basis for p in ledger.positions)
     if not drain_only:
-        regime = (pillar_decisions.get(EGC45_EVO) or {}).get('regime') or {}
-        single = min(config.egc_single_cap, regime.get('max_single_weight', config.egc_single_cap))
-        buy(EGC45_EVO, min(ledger.cash, config.egc_cap * cur_eq), single * cur_eq, getattr(snapshot, 'quotes_094545', None) or snapshot.quotes_0945, cur_eq)
+        for name, cap, single_cap in ((EGC45_EVO, config.egc_cap, config.egc_single_cap), (TFD45, config.tfd_cap, config.tfd_single_cap)):
+            regime = (pillar_decisions.get(name) or {}).get('regime') or {}
+            held = sum(p.qty * p.cost_basis for p in ledger.positions)
+            intraday_held = sum(p.qty * p.cost_basis for p in ledger.positions if origins.get(p.batch_id) in (EGC45_EVO, TFD45))
+            pillar_held = sum(p.qty * p.cost_basis for p in ledger.positions if origins.get(p.batch_id) == name)
+            budget = max(0.0, min(ledger.cash, cap * cur_eq - pillar_held, config.intraday_cap * cur_eq - intraday_held, config.total_cap * cur_eq - held))
+            single = min(single_cap, regime.get('max_single_weight', single_cap))
+            buy(name, budget, single * cur_eq, getattr(snapshot, 'quotes_094545', None) or snapshot.quotes_0945, cur_eq)
     held = sum(p.qty * p.cost_basis for p in ledger.positions)
     post_eq = ledger.cash + held
     active = list(dict.fromkeys(e['origin'] for e in evidence))

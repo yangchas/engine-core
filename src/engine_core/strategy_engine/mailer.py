@@ -28,6 +28,7 @@ STRATEGY_DISPLAY_NAMES = {
     'router_v2_0_sharp': '精锐锋利总控路由',
     'egc45_expectation_gap': '题材预期差容量双模(09:45买)',
     'egc45_evo_gated': '题材预期差演化门控对照(09:45买)',
+    'tfd45_trend_dip': '趋势分歧低吸(09:45买)',
     'unified_ab50_dtcool0': '三柱统一组合(双轨50%+dt冷却)',
     'theme_peer_relay_0925': '竞价同伴共振接力',
     'theme_funnel_1b2b_0925': '漏斗首板二板多因子',
@@ -57,6 +58,7 @@ _SHORT_NAMES = {
     'router_v2_0_sharp': '锋利路由',
     'egc45_expectation_gap': '预期差容量',
     'egc45_evo_gated': '预期差演化门控',
+    'tfd45_trend_dip': '强趋势分歧',
     'unified_ab50_dtcool0': '统一组合',
     'theme_peer_relay_0925': '竞价同伴共振接力',
     'theme_funnel_1b2b_0925': '漏斗首板二板多因子',
@@ -613,13 +615,13 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
     if 's1_selected' in funnel and 'theme_pool' not in funnel:
         keys = ('s1_selected', 's2_selected', 'selected')
         funnel_text = f"S1昨弱今强 {funnel.get('s1_selected', 0)}只 + S2低开回流 {funnel.get('s2_selected', 0)}只 → 合并去重 {funnel.get('selected', 0)}只"
-    badge = {'EGC45_ON': ('预期差容量·触发', '#d93025'), 'EGC45_OFF': ('预期差容量·空仓', '#6b7280'), 'WARM_SOLO': ('偏暖独秀·满仓', '#d93025'), 'COLD_SOLO': ('偏冷独秀·半仓', '#b45309'), 'CROWDED': ('混战打架·空仓', '#6b7280'), 'RED': ('偏冷防御·空仓', '#188038'), 'BEAR_ICE': ('冰点策略', '#2563eb'), 'AUCTION_ON': ('竞价策略', '#b45309'), 'UNIFIED_ACTIVE': ('统一组合运行', '#2563eb'), 'UNIFIED_IDLE': ('统一组合空仓', '#6b7280'), 'DRAIN_EXIT': ('清仓退出·只卖不买', '#b45309'), 'UNIFIED_DRAIN': ('统一组合清仓·只卖不买', '#b45309')}.get(regime['label'], (regime['label'], '#6b7280'))
+    badge = {'TFD45_ON': ('强趋势分歧·触发', '#d93025'), 'TFD45_OFF': ('强趋势分歧·空仓', '#6b7280'), 'EGC45_ON': ('预期差容量·触发', '#d93025'), 'EGC45_OFF': ('预期差容量·空仓', '#6b7280'), 'WARM_SOLO': ('偏暖独秀·满仓', '#d93025'), 'COLD_SOLO': ('偏冷独秀·半仓', '#b45309'), 'CROWDED': ('混战打架·空仓', '#6b7280'), 'RED': ('偏冷防御·空仓', '#188038'), 'BEAR_ICE': ('冰点策略', '#2563eb'), 'AUCTION_ON': ('竞价策略', '#b45309'), 'UNIFIED_ACTIVE': ('统一组合运行', '#2563eb'), 'UNIFIED_IDLE': ('统一组合空仓', '#6b7280'), 'DRAIN_EXIT': ('清仓退出·只卖不买', '#b45309'), 'UNIFIED_DRAIN': ('统一组合清仓·只卖不买', '#b45309')}.get(regime['label'], (regime['label'], '#6b7280'))
     gap, temp, top = metrics.get('gap'), metrics.get('temperature'), metrics.get('top100_avg_pct')
     top_cmp = '未知 vs -1.0%' if not isinstance(top, (int, float)) else f"{top:.2f}% {'>' if top > -1 else '≤'} -1.0%"
     explain = f"独秀差 {_comparison(gap, .60, 'pp')}；情绪温度 {_comparison(temp, 45, '°', 0)}；昨日 TOP100 {top_cmp}。"
     if regime['label'] in ('BULL', 'BULL_EMERGENCY_EXIT', 'BEAR_CASH', 'BEAR_GREEN', 'BASELINE_ON', 'BEAR_ICE', 'AUCTION_ON'):
         explain = f"宏观状态 {raw.get('macro_state', '未知')}（截至 {raw.get('macro_as_of', '未知')}）；温度 {_num(temp, '°')}；TOP100 {_num(top, '%', True)}。"
-    if regime['label'] in ('EGC45_ON', 'EGC45_OFF'):
+    if regime['label'] in ('EGC45_ON', 'EGC45_OFF', 'TFD45_ON', 'TFD45_OFF'):
         explain = f"09:45分化度 div45={_num(metrics.get('div45'))}（阈值 <3.50）；S1昨弱今强 {metrics.get('s1_count', 0)}只 + S2低开回流 {metrics.get('s2_count', 0)}只 → 合并 {metrics.get('union_count', 0)}只。"
     if regime.get('reasons'):
         explain += ' 原因：' + ', '.join(regime['reasons'])
@@ -757,7 +759,7 @@ def build_intraday_shadow_email(trade_date, decisions, *, recipients, subject_pr
                 sub_cards.append(_ledger(content))
             else:
                 origin = evidence.get('origin', strategy_name)
-                timing = {'cyb_20cm_space_1b': '09:25 竞价买；次日 09:45 卖出', 'tld_auction_lift': '09:25 竞价买；次日 09:45 退出', 'lkl_space_dragon': '09:25 竞价买；涨停格局持有，首次断板次日 09:45 卖出', 'lkl_first_break_rebound': '09:25 竞价买；次日 09:45 卖出', 'egc45_evo_gated': '09:45:43 买入；次日 09:45:05 退出', 'egc45_expectation_gap': '09:45:43 买入；次日 09:45:05 退出', 'c6_300_ice_pos20_top5': '09:30:05 买入；次日 09:45 退出', 'dt_s3_seat_follow': '09:30:05 买入；次日 09:45 退出', 'b1_dual_green': '09:45 买入；退出时间以策略为准'}.get(origin, '买入与退出时间以策略为准')
+                timing = {'cyb_20cm_space_1b': '09:25 竞价买；次日 09:45 卖出', 'tld_auction_lift': '09:25 竞价买；次日 09:45 退出', 'lkl_space_dragon': '09:25 竞价买；涨停格局持有，首次断板次日 09:45 卖出', 'lkl_first_break_rebound': '09:25 竞价买；次日 09:45 卖出', 'tfd45_trend_dip': '09:45:43 买入；次日 09:45:05 退出', 'egc45_evo_gated': '09:45:43 买入；次日 09:45:05 退出', 'egc45_expectation_gap': '09:45:43 买入；次日 09:45:05 退出', 'c6_300_ice_pos20_top5': '09:30:05 买入；次日 09:45 退出', 'dt_s3_seat_follow': '09:30:05 买入；次日 09:45 退出', 'b1_dual_green': '09:45 买入；退出时间以策略为准'}.get(origin, '买入与退出时间以策略为准')
                 buy_cards.append(_signal_card(f'{symbol} {name}', action_html + ' ' + _badge(short, 'unified' if has_unified else 'buy'), metrics_html, timing + '；买入原因：' + reason, accent='#1D4ED8' if has_unified else '#DC2626'))
     cand_cards = evidence_table if main.get('strategy') in ('solo_vol3x_lift35', 'tld_auction_lift', 'lkl_space_dragon', 'lkl_first_break_rebound', 'cyb_20cm_space_1b') else ''.join(_ledger(
         f"<strong>#{row[0]}</strong> {row[1]} {_badge(row[2])}<br>"

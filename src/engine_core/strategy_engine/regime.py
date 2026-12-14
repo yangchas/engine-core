@@ -296,6 +296,21 @@ class ExpectationGapCapacityRegime:
         return RegimeDecision('EGC45_ON', 1.0, 1.0 / 3.0, metrics, ('EGC45_DUAL_READY',))
 
 
+class Tfd45Regime:
+    def __init__(self, min_top5_net_yi=25.0, max_yhot_top3_45=5.0):
+        self.min_top5_net_yi, self.max_yhot_top3_45 = min_top5_net_yi, max_yhot_top3_45
+
+    def detect(self, snapshot, history=()):
+        meta = dict(snapshot.egc45_meta or {})
+        div, flow, hot = (meta.get(k) for k in ('div45', 'hp_45_top5_net_yi', 'yhot_top3_45'))
+        valid = lambda x: isinstance(x, (int, float)) and not isinstance(x, bool) and isfinite(x)
+        on = (meta.get('status') == 'READY' and valid(div) and div < 3.5
+              and valid(flow) and flow >= self.min_top5_net_yi and valid(hot)
+              and hot <= self.max_yhot_top3_45 and bool(snapshot.tfd45_candidates))
+        return RegimeDecision('TFD45_ON' if on else 'TFD45_OFF', 1.0 if on else 0.0,
+                              .5 if on else 0.0, meta, ('TFD45_READY' if on else 'TFD45_GATE',))
+
+
 @dataclass(frozen=True)
 class CybSpace1bRegime:
     target_exposure: float = 1.0

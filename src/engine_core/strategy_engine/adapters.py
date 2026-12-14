@@ -1162,6 +1162,7 @@ def _compute_egc45_inputs(reader, trade_date, bars, dates, member_snapshot, name
                 and not name.strip().upper().startswith(('N', 'C'))
                 and min_prior_bars > 0 and bar_counts.get(s, 0) >= min_prior_bars)
     yhot_top3_45 = None
+    yhot_top3 = None
     try:
         import taos
         conn = taos.connect(**reader.connect_options)
@@ -1180,7 +1181,9 @@ def _compute_egc45_inputs(reader, trade_date, bars, dates, member_snapshot, name
                 cur.close()
         finally:
             conn.close()
-        hot = {s for _, group in sorted(themes_by_name.items(), key=lambda item: (-len(item[1]), item[0]))[:3] for s in group}
+        top_themes = sorted(themes_by_name.items(), key=lambda item: (-len(item[1]), item[0]))[:3]
+        yhot_top3 = {name for name, _ in top_themes}
+        hot = {s for _, group in top_themes for s in group}
         returns = [(ticks[s]['px_milli'] / ticks[s]['pc_milli'] - 1) * 100 for s in hot if s in ticks and (ticks[s].get('px_milli') or 0) > 0 and (ticks[s].get('pc_milli') or 0) > 0]
         yhot_top3_45 = mean(returns) if returns else None
     except Exception:
@@ -1236,12 +1239,26 @@ def _compute_egc45_inputs(reader, trade_date, bars, dates, member_snapshot, name
         weak = bool(old and (old['trank_chg'] >= 70 or (old['chg'] <= .5 and old['net_yi'] <= 0)))
         wbase = weak and b['chg'] >= .3 and b['chg'] - a['chg'] >= .2 and b['net_yi'] > a['net_yi'] and room and b['trank_str'] <= 35 and b['net_yi'] >= 1
         themes[code] = (room, wbase)
-    s1, s2 = [], []
+    s1, s2, tfd = [], [], []
     for s, f in features.items():
         if not s.startswith(('00', '60', '300', '301')):
             continue
         codes = sorted((c for c in links[s] if c in themes), key=lambda c: (-p45[c]['net_yi'], c))
-        if not codes or min(p45[c]['net_yi'] for c in codes) <= -10 or div >= 3.5:
+        if not codes:
+            continue
+        eligible = [c for c in codes if themes[c][0] and yhot_top3 is not None
+                    and p45[c]['plate_name'] not in yhot_top3
+                    and p45[c]['net_yi'] >= 1 and p45[c]['chg'] >= .3
+                    and p45[c]['net_yi'] > p28[c]['net_yi']
+                    and p45[c]['chg'] - p28[c]['chg'] >= .2]
+        v, r, op = f['vwap_dev_45'], f['ret_45'], f['tick_open_ret_45']
+        if (eligible and f['prev_amt_yi'] >= 3 and f['prev_pct'] >= 2
+                and f['amt_45_wan'] >= 10000 and op is not None and -4 <= op <= 1.5
+                and .5 <= r <= 6.5 and r < 9.2 and v is not None and v >= 0 and r - op >= 1):
+            code = eligible[0]
+            tfd.append({**f, 'theme': p45[code]['plate_name'], 'theme_chg_45': p45[code]['chg'],
+                        'plate_net_45': p45[code]['net_yi'], 'mode_tag': 'TFD45'})
+        if min(p45[c]['net_yi'] for c in codes) <= -10 or div >= 3.5:
             continue
         room = [c for c in codes if themes[c][0]]
         w = [c for c in codes if themes[c][1]]
@@ -1261,7 +1278,7 @@ def _compute_egc45_inputs(reader, trade_date, bars, dates, member_snapshot, name
             else:
                 result[f['symbol']] = {**f, 'theme': p45[code]['plate_name'], 'theme_chg_45': p45[code]['chg'], 'plate_net_45': p45[code]['net_yi'], 'mode_tag': mode}
     candidates = tuple(sorted(result.values(), key=lambda f: (-f['amt_45_wan'], f['symbol'])))
-    return candidates, {'status': 'READY', 'div45': div, 's1_count': len(s1), 's2_count': len(s2), 'union_count': len(candidates), 'hp_45_top5_net_yi': hp_45_top5_net_yi, 'yhot_top3_45': yhot_top3_45}
+    return candidates, {'tfd45_candidates': tuple(sorted(tfd, key=lambda f: (-f['amt_45_wan'], f['symbol']))), 'status': 'READY', 'div45': div, 's1_count': len(s1), 's2_count': len(s2), 'union_count': len(candidates), 'hp_45_top5_net_yi': hp_45_top5_net_yi, 'yhot_top3_45': yhot_top3_45}
 
 
 def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stock_static_path=None, shadow_dir=None, *, extra_needs=()):
@@ -1409,6 +1426,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
                           cyb_space_1b_candidates=(lkl_meta or {}).get('cyb_1b_pre', ()), quotes_0925_cyb=cyb_quotes,
                           tld_auction_candidates=tld, tld_meta=tld_meta, quotes_0925_tld=tld25, quotes_093005_tld=tld30,
                           quotes_094500=t4500, quotes_094545=t4545, egc45_candidates=egc45_candidates, egc45_meta=egc45_meta,
+                          tfd45_candidates=(egc45_meta or {}).get('tfd45_candidates', ()),
                           quotes_093005=t3005, quotes_093130=t3130, quotes_093205=t3205,
                           auction_candidates=auction, resonance_candidates=resonance, quotes_093505=t3505, solo_vol3x_candidates=solo,
                           source_metadata={'membership': 'latest_fallback' if fallback else 'as_of', 'kaipan': kaipan_source, 'resonance_source': resonance_source,
