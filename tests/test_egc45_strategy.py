@@ -256,6 +256,12 @@ def test_real_star_contributes_capacity_but_is_not_a_candidate(monkeypatch):
                for code, values in capacities[0].items())
     assert snap.egc45_candidates
     assert all(c['symbol'].startswith(('00', '60', '30')) for c in snap.egc45_candidates)
+    tfd = next(s for s in all_strategy_specs() if s.name == 'tfd45_trend_dip')
+    assert snap.tfd45_candidates
+    assert tfd.regime.detect(snap).label == 'TFD45_ON'
+    selection = tfd.selector.select(snap)
+    assert [p[0] for p in selection.picks] == [c['symbol'] for c in snap.tfd45_candidates[:2]]
+    assert tfd.regime.detect(replace(snap, egc45_meta={**snap.egc45_meta, 'div45': 3.5})).label == 'TFD45_OFF'
 
 
 @pytest.mark.live
@@ -308,3 +314,16 @@ def test_evo_brake_sells_overnight_and_email():
     for part in ('plain', 'html'):
         text = mail.get_body(preferencelist=(part,)).get_content()
         assert all(word not in text for word in ('未知', '<table', '<pre>'))
+
+
+def test_tfd45_registration_and_router_caps_are_configurable():
+    from engine_core.strategy_engine.engine import resolve_router_configs
+    from engine_core.strategy_engine.unified_portfolio import ROUTER_V2_0_NAME
+
+    strategy = {s.name: s for s in all_strategy_specs()}['tfd45_trend_dip']
+    assert not strategy.enabled
+    assert strategy.data_needs >= {'plate_members', 't4500', 'egc45', 't4545'}
+    params = {'tfd_cap': .2, 'tfd_single_cap': .15, 'intraday_cap': .7, 'total_cap': .9}
+    _, config, pillars = resolve_router_configs({ROUTER_V2_0_NAME: {'params': params}})[ROUTER_V2_0_NAME]
+    assert 'tfd45_trend_dip' in pillars
+    assert all(getattr(config, key) == value for key, value in params.items())

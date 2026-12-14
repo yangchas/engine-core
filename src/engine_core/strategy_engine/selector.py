@@ -316,6 +316,18 @@ class ExpectationGapCapacitySelector:
         return SelectionResult(themes, picks, counts, details, tuple(evidence))
 
 
+class Tfd45Selector:
+    def __init__(self, top_k=2):
+        self.top_k = top_k
+
+    def select(self, snapshot):
+        from dataclasses import replace
+        rows = sorted(snapshot.tfd45_candidates or (), key=lambda c: (-float(c['amt_45_wan']), str(c['symbol'])))
+        unique = list({c['symbol']: c for c in reversed(rows)}.values())
+        unique.sort(key=lambda c: (-float(c['amt_45_wan']), str(c['symbol'])))
+        return ExpectationGapCapacitySelector().select(replace(snapshot, egc45_candidates=unique[:self.top_k]))
+
+
 @dataclass(frozen=True)
 class TldAuctionLiftSelector:
     min_pct_chg_t2: float = 6.5

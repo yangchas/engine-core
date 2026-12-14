@@ -307,3 +307,20 @@ def test_router_chinese_mail_and_summary_from_recorded_ticks():
         for raw in ('ROUTER_', 'QUAD_', 'RETREAT_INERTIA', 'router_v1_', 'BUY ', 'SELL '):
             assert raw not in content
         assert '弱流抽血空仓' in content and '防守退潮' in content
+
+
+def test_v2_configured_intraday_and_total_caps_and_drain():
+    from engine_core.strategy_engine.unified_portfolio import TFD45, RouterV2PortfolioConfig, run_router_v2_intraday
+    quotes = recorded_quotes()
+    symbols = list(quotes)
+    snap = MarketSnapshot('2026-11-16', '2026-11-13', '2026-11-16T09:45:45', {}, [], [], quotes, quotes_094500=quotes, quotes_094545=quotes)
+    ledger = SingleAccountLedger(initial_cash=100000, cost_bps=0)
+    cfg = RouterV2PortfolioConfig(egc_cap=.4, egc_single_cap=.4, tfd_cap=.2, tfd_single_cap=.15, intraday_cap=.5, total_cap=.5)
+    decision, state = run_router_v2_intraday(snap, {EGC45_EVO: signal(symbols[:1]), TFD45: signal(symbols[1:3])}, ledger, {}, cfg)
+    assert sum(amounts(decision, EGC45_EVO)) == pytest.approx(40000)
+    assert sum(amounts(decision, TFD45)) == pytest.approx(10000)
+    assert max(amounts(decision, TFD45)) <= 15000
+    next_snap = replace(snap, trade_date='2026-11-17', prior_trade_date=snap.trade_date, asof_ts='2026-11-17T09:45:45')
+    drained, _ = run_router_v2_intraday(next_snap, {TFD45: signal(symbols[3:4])}, ledger, state, cfg, drain_only=True)
+    assert not ledger.positions
+    assert all(t['side'] == 'SELL' for t in drained['execution']['trades'])
