@@ -11,6 +11,7 @@ from .order_store import QMTStateStore
 from .order_router import QMTExecutionRouter, intents_from_router_decision, resolve_price_mode
 from .position_manager import ExecutionIntent, build_order_plan
 from .event_poller import QMTEventPoller
+from .probe import run_qmt_probe
 
 
 def main(argv=None):
@@ -27,6 +28,15 @@ def main(argv=None):
     daemon = sub.add_parser('poll-daemon')
     daemon.add_argument('--wait', type=int, default=25)
     daemon.add_argument('--max-batches', type=int)
+    probe = sub.add_parser('qmt-probe')
+    probe.add_argument('--code', default='600157.SH')
+    probe.add_argument('--qty', type=int, default=100)
+    probe.add_argument('--price-mode', default='4')
+    probe.add_argument('--timeout-seconds', type=float, default=60.0)
+    probe.add_argument('--poll-interval', type=float, default=2.0)
+    probe.add_argument('--alert-on-fail', action='store_true')
+    probe.add_argument('--dry-run', action='store_true')
+    probe.add_argument('--allow-any-time', action='store_true')
     submit = sub.add_parser('submit-test')
     submit.add_argument('--request-id', required=True)
     submit.add_argument('--code', required=True)
@@ -46,6 +56,32 @@ def main(argv=None):
     strategy.add_argument('--live-arm', action='store_true')
     strategy.add_argument('--expected-account')
     args = parser.parse_args(argv)
+    if args.command == 'qmt-probe':
+        class DeferredClient:
+            def __init__(self):
+                self.store = None
+                self.client = None
+
+            def health(self):
+                if not args.dry_run and not args.db:
+                    raise QMTError('persistent ledger required')
+                self.store = QMTStateStore(args.db) if args.db else None
+                self.client = QMTClient(store=self.store)
+                return self.client.health()
+
+            def __getattr__(self, name):
+                return getattr(self.client, name)
+
+        client = DeferredClient()
+        try:
+            result = run_qmt_probe(client, code=args.code, qty=args.qty, price_mode=args.price_mode,
+                timeout_seconds=args.timeout_seconds, poll_interval=args.poll_interval,
+                alert_on_fail=args.alert_on_fail, dry_run=args.dry_run, allow_any_time=args.allow_any_time)
+            print(json.dumps(result, ensure_ascii=False))
+            return 0 if result['status'] in ('OK', 'DRY_RUN_OK') else 1
+        finally:
+            if client.store is not None:
+                client.store.close()
     if (args.command in ('poll-events', 'poll-daemon', 'route-dry-run') or args.command == 'submit-test' and args.live_send) and not args.db:
         parser.error('--db is required for polling or live submission')
     if args.command == 'poll-events' and args.max_batches < 1:
