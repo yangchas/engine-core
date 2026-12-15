@@ -67,7 +67,12 @@ class QMTExecutionRouter:
         return result
 
 
-def intents_from_router_decision(decision: dict) -> list[ExecutionIntent]:
+AUCTION_PILLARS = frozenset(('lkl_space_dragon', 'lkl_first_break_rebound', 'cyb_20cm_space_1b', 'tld_auction_lift'))
+
+
+def intents_from_router_decision(decision: dict, *, wave: str = 'all') -> list[ExecutionIntent]:
+    if wave not in ('all', 'auction', 'intraday'):
+        raise QMTValidationError('invalid wave')
     execution = decision.get('execution') or {}
     trades = execution.get('trades') or []
     results, sold = [], set()
@@ -78,14 +83,25 @@ def intents_from_router_decision(decision: dict) -> list[ExecutionIntent]:
     picks = (decision.get('selection') or {}).get('picks') or []
     exposure = (decision.get('regime') or {}).get('target_exposure', 0)
     equity = execution.get('equity_before_buys')
-    for trade in trades:
+    origins = {item.get('symbol'): item.get('reason') or item.get('origin', '')
+               for item in decision.get('intents') or [] if item.get('side') == 'BUY'}
+    buys = (decision.get('intents') or []) if decision.get('wave') == 'auction_0924' else trades
+    for trade in buys:
         if trade.get('side') != 'BUY':
             continue
-        if equity and trade.get('qty') is not None and trade.get('price') is not None:
+        origin = trade.get('reason') or trade.get('origin') or origins.get(trade.get('symbol'), '')
+        auction = any(value in AUCTION_PILLARS for value in (trade.get('reason'), trade.get('origin'), origins.get(trade.get('symbol'))))
+        if wave == 'intraday' and auction:
+            continue
+        if wave == 'auction' and decision.get('wave') != 'auction_0924' and not auction:
+            continue
+        if trade.get('target_weight') is not None:
+            weight = trade['target_weight']
+        elif equity and trade.get('qty') is not None and trade.get('price') is not None:
             weight = trade['qty'] * trade['price'] / equity
         elif picks:
             weight = exposure / len(picks)
         else:
             raise QMTValidationError('cannot determine buy weight')
-        results.append(ExecutionIntent('BUY', trade['symbol'], weight, trade.get('reason', ''), price_hint=trade.get('price')))
+        results.append(ExecutionIntent('BUY', trade['symbol'], weight, origin, price_hint=trade.get('price')))
     return results

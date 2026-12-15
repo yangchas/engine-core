@@ -1625,7 +1625,7 @@ def load_eod_tld_watch_summary(trade_date, td_config, shadow_dir, stock_static_p
         return None
 
 
-def load_live_tld_0924_inputs(trade_date, td_config, shadow_dir, stock_static_path=None):
+def load_live_tld_0924_inputs(trade_date, td_config, shadow_dir, stock_static_path=None, *, require_email=True):
     from datetime import date, timedelta
     from pathlib import Path
     from types import SimpleNamespace
@@ -1641,7 +1641,7 @@ def load_live_tld_0924_inputs(trade_date, td_config, shadow_dir, stock_static_pa
             'enabled': enabled, 'email_enabled': email_enabled,
             'single_slot_weight_pct': 0.0, 'picks': [],
             'total_picks': 0, 'candidate_pool_count': 0}
-    if not enabled or not email_enabled:
+    if not enabled or (require_email and not email_enabled):
         return base
     reader = TDReader(config=td_config)
     bars = _bars(reader, (day-timedelta(days=45)).isoformat(), (day-timedelta(days=1)).isoformat())
@@ -1736,7 +1736,7 @@ def _lkl_held_status(shadow_dir, ctx):
     return result
 
 
-def load_live_lkl_0924_inputs(trade_date, td_config, shadow_dir, stock_static_path=None):
+def load_live_lkl_0924_inputs(trade_date, td_config, shadow_dir, stock_static_path=None, *, require_email=True):
     from datetime import date, timedelta
     from pathlib import Path
     from types import SimpleNamespace
@@ -1746,7 +1746,7 @@ def load_live_lkl_0924_inputs(trade_date, td_config, shadow_dir, stock_static_pa
     from .selector import LklSpaceDragonSelector, LklFirstBreakSelector, CybSpace1bSelector
     config = load_strategies_config(Path(shadow_dir) / 'strategies.json')
     names = ('lkl_space_dragon', 'lkl_first_break_rebound', 'cyb_20cm_space_1b')
-    enabled = {n: is_strategy_enabled(n, config, False) and is_strategy_email_enabled(n, config, False) for n in names}
+    enabled = {n: is_strategy_enabled(n, config, False) and (not require_email or is_strategy_email_enabled(n, config, False)) for n in names}
     payload = {'trade_date': trade_date, 'enabled': any(enabled.values()), 'pillars': {}, 'space_held_status': []}
     if not payload['enabled']:
         return payload
