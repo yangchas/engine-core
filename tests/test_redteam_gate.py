@@ -160,6 +160,45 @@ def test_gate5_guardian_handler_and_daily_stock_static_contract(capsys):
     assert static_data_refresh._dataset_refresh_days(config, 'plate_members') == 7
 
 
+@pytest.mark.parametrize('start,attempts,valid', [
+    ('09:46:15', 6, True),
+    ('09:45:50', 6, False),
+    ('09:46:15', 5, False),
+])
+def test_gate5_shadow_start_and_retry_guard(monkeypatch, start, attempts, valid):
+    from scripts import redteam_gate
+    from engine_core.strategy_engine import engine
+
+    events = [
+        {'id': 'kaipan_hot_092520', 'timeout': '20s', 'ladder': [{'timeout': '20s'}]},
+        {'id': 'limit_up_detail_d1', 'args': {'backfill_depth': 5},
+         'ladder': [{'args': {'backfill_depth': 5}}]},
+        {'id': 'static_data_refresh_0850', 'trigger': {'start': '08:50:00'},
+         'args': {'static_data_refresh': {'dataset_refresh_days': {'stock_static': 1}}},
+         'ladder': [{'args': {'static_data_refresh': {'dataset_refresh_days': {'stock_static': 1}}}}]},
+        {'id': 'premarket_slice_0850', 'trigger': {'start': '08:51:00'}},
+        {'id': 'shadow_strategy_0946', 'trigger': {'start': start}, 'retry': {'max_attempts': attempts}},
+    ]
+    cfg = {'events': events, 'handlers': {'test': {'cwd': '/'}}}
+    registry = {'items': [{'id': 'plate_members', 'fetch_job': {'timeout_seconds': 900}}]}
+    monkeypatch.setattr(Path, 'read_text', lambda path, **kwargs: json.dumps(
+        registry if path.name == 'datasets.registry.json' else cfg))
+    monkeypatch.setattr(Path, 'is_file', lambda path: True)
+    monkeypatch.setattr(redteam_gate.subprocess, 'run', lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout='VALID'))
+    monkeypatch.setattr(engine, 'load_strategies_config', lambda path: {})
+    monkeypatch.setattr(engine, 'resolve_strategy_specs', lambda path: ())
+    monkeypatch.setattr(engine, 'resolve_unified_config', lambda *args: None)
+    monkeypatch.setattr(engine, 'resolve_router_configs', lambda *args: None)
+    monkeypatch.setattr(engine, 'all_strategy_specs', lambda: ())
+    monkeypatch.setattr(engine, 'strategy_run_mode', lambda *args: 'off')
+    monkeypatch.setattr(engine, 'is_strategy_email_enabled', lambda *args, **kwargs: False)
+    if valid:
+        redteam_gate.check_live()
+    else:
+        with pytest.raises(ValueError, match='shadow strategy starts too early or has insufficient retries'):
+            redteam_gate.check_live()
+
+
 def test_gate5_static_refresh_lock_isolation(tmp_path, monkeypatch):
     import guardian_handler
     from engine_core.data_pipeline.ops import FileLock
