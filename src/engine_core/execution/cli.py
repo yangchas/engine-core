@@ -4,7 +4,9 @@ import json
 import sys
 from dataclasses import asdict
 from datetime import datetime, time
+from email.message import EmailMessage
 from pathlib import Path
+from ..strategy_engine.mailer import RECIPIENT, send_shadow_email
 
 from .qmt_client import QMTClient, QMTError, validate_order_request
 from .order_store import QMTStateStore
@@ -12,6 +14,17 @@ from .order_router import QMTExecutionRouter, intents_from_router_decision, reso
 from .position_manager import ExecutionIntent, build_order_plan
 from .event_poller import QMTEventPoller
 from .probe import run_qmt_probe
+
+
+def _send_alert(reason):
+    msg = EmailMessage()
+    msg['To'] = RECIPIENT
+    msg['Subject'] = '[Cobra告警] QMT execution'
+    msg.set_content('QMT execution alert: ' + reason)
+    try:
+        send_shadow_email(msg)
+    except Exception:
+        pass
 
 
 def main(argv=None):
@@ -28,6 +41,7 @@ def main(argv=None):
     daemon = sub.add_parser('poll-daemon')
     daemon.add_argument('--wait', type=int, default=25)
     daemon.add_argument('--max-batches', type=int)
+    daemon.add_argument('--alert-on-fail', action='store_true')
     probe = sub.add_parser('qmt-probe')
     probe.add_argument('--code', default='600157.SH')
     probe.add_argument('--qty', type=int, default=100)
@@ -51,10 +65,12 @@ def main(argv=None):
     strategy.add_argument('--shadow-root', default='/home/exedev/core-data/shadow_strategies')
     strategy.add_argument('--strategy', default='router_v2_0_sharp')
     strategy.add_argument('--trade-date')
-    strategy.add_argument('--clock', required=True, choices=('09:24:20', '09:45:45'))
+    strategy.add_argument('--clock', required=True, choices=('09:24:20', '09:45:45', '09:48:30'))
     strategy.add_argument('--max-buys', type=int, default=3)
     strategy.add_argument('--live-arm', action='store_true')
     strategy.add_argument('--expected-account')
+    strategy.add_argument('--wave', choices=('all', 'auction', 'intraday'), default='all')
+    strategy.add_argument('--alert-on-fail', action='store_true')
     args = parser.parse_args(argv)
     if args.command == 'qmt-probe':
         class DeferredClient:
@@ -94,7 +110,8 @@ def main(argv=None):
         if args.command == 'route-from-strategy':
             if Path(args.strategy).name != args.strategy or args.strategy in ('.', '..'):
                 parser.error('invalid strategy name')
-            with (Path(args.shadow_root) / (args.strategy + '.jsonl')).open(encoding='utf-8') as f:
+            suffix = '.auction.jsonl' if args.wave == 'auction' else '.jsonl'
+            with (Path(args.shadow_root) / (args.strategy + suffix)).open(encoding='utf-8') as f:
                 decisions = [json.loads(line) for line in f if line.strip()]
             matches = [d for d in decisions if args.trade_date is None or d.get('trade_date') == args.trade_date]
             if not matches:
@@ -112,7 +129,7 @@ def main(argv=None):
             store = QMTStateStore(args.db or ':memory:')
             try:
                 client = QMTClient(store=store)
-                plan = build_order_plan(intents_from_router_decision(decision), client.positions(), client.assets(), price_mode_buy=mode, price_mode_sell=mode, max_buys_per_day=args.max_buys, price_hints=hints)
+                plan = build_order_plan(intents_from_router_decision(decision, wave=args.wave), client.positions(), client.assets(), price_mode_buy=mode, price_mode_sell=mode, max_buys_per_day=args.max_buys, price_hints=hints)
                 preview = QMTExecutionRouter(client, store, expected_account=args.expected_account).execute_plan(plan, trade_date=date.isoformat(), clock_tag=clock.strftime('%H%M%S'), live_arm=args.live_arm, now=clock if not args.live_arm else None)
                 print(json.dumps({'plan': asdict(plan), **preview}, ensure_ascii=False))
             finally:
@@ -149,7 +166,7 @@ def main(argv=None):
             elif args.command == 'poll-events':
                 result = [client.poll(wait=args.wait) for _ in range(args.max_batches)]
             elif args.command == 'poll-daemon':
-                QMTEventPoller(client, store, wait_seconds=args.wait).run_forever(max_batches=args.max_batches)
+                QMTEventPoller(client, store, wait_seconds=args.wait).run_forever(max_batches=args.max_batches, alert_on_fail=args.alert_on_fail, on_alert=_send_alert)
                 return 0
             else:
                 result = getattr(client, args.command)()
@@ -158,8 +175,12 @@ def main(argv=None):
             if store is not None:
                 store.close()
         return 0
-    except QMTError as exc:
-        print(f'{type(exc).__name__}: {exc}', file=sys.stderr)
+    except Exception as exc:
+        if args.command == 'route-from-strategy' and args.live_arm and args.alert_on_fail:
+            _send_alert('live submission failed')
+        if not isinstance(exc, QMTError) and not (args.command == 'route-from-strategy' and args.live_arm):
+            raise
+        print(f'{type(exc).__name__}: execution failed', file=sys.stderr)
         return 1
 
 

@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from .adapters import load_dataset, extract_regime_history, load_backtest_snapshots, load_live_shadow_snapshot, update_macro_regime_history, load_live_c6_preopen_inputs, load_live_auction_preopen_inputs, load_live_v1_open_inputs, load_live_tld_0924_inputs, load_eod_tld_watch_summary, load_live_lkl_0924_inputs, load_eod_lkl_watch_summary
 from .engine import RegimeHistoryStore, StrategyEngine, all_strategy_specs, default_strategy_specs, resolve_strategy_specs, load_strategies_config, resolve_unified_config, resolve_router_configs, is_strategy_email_enabled, strategy_run_mode, resolve_drain_strategy_specs, has_open_positions, state_traded_on, load_tld_trauma_store, save_tld_trauma_store
 from .ledger import SingleAccountLedger
-from .unified_portfolio import B1, C6, DT, UNIFIED_PORTFOLIO_NAME, ALL_PORTFOLIO_NAMES, ROUTER_PORTFOLIO_NAMES, ROUTER_V2_0_NAME, UnifiedPortfolioConfig, run_unified_intraday, run_router_intraday, run_router_v2_intraday
+from .unified_portfolio import B1, C6, DT, UNIFIED_PORTFOLIO_NAME, ALL_PORTFOLIO_NAMES, ROUTER_PORTFOLIO_NAMES, ROUTER_V2_0_NAME, UnifiedPortfolioConfig, run_unified_intraday, run_router_intraday, run_router_v2_intraday, build_router_v2_auction_0924_decision
 from .mailer import build_intraday_shadow_email, build_eod_shadow_email, build_daily_summary_payload, render_daily_summary_md, send_shadow_email, build_c6_preopen_email, build_auction_preopen_email, build_v1_open_email, build_tld_0924_email, build_lkl_0924_email
 from dataclasses import asdict
 from .market_history import run_market_history_sync, load_preopen_market_history, write_preopen_market_history_artifact
@@ -87,6 +87,21 @@ def _write_json(path, value):
     temp = path.with_suffix(path.suffix+'.tmp')
     temp.write_text(json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True)+'\n', encoding='utf-8')
     temp.replace(path)
+
+
+def _router_auction_0924(args, trade_date):
+    root = Path(args.shadow_dir)
+    config = resolve_router_configs(load_strategies_config(root / 'strategies.json'))[ROUTER_V2_0_NAME]
+    lkl = load_live_lkl_0924_inputs(trade_date, args.td_config, root, args.stock_static, require_email=False)
+    tld = load_live_tld_0924_inputs(trade_date, args.td_config, root, args.stock_static, require_email=False)
+    decision = build_router_v2_auction_0924_decision(trade_date, config, lkl, tld)
+    path = root / (ROUTER_V2_0_NAME + '.auction.jsonl')
+    rows = [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()] if path.exists() else []
+    rows = [row for row in rows if row.get('trade_date') != trade_date] + [decision]
+    temp = path.with_suffix(path.suffix + '.tmp')
+    temp.write_text(''.join(json.dumps(row, ensure_ascii=False, allow_nan=False) + '\n' for row in rows), encoding='utf-8')
+    temp.replace(path)
+    return {'contract': 1, 'status': 'ok', 'artifacts': [str(path)], 'detail': 'router auction completed', 'email_status': 'skipped'}
 
 
 def _advance_tld_trauma_shadow(root, snapshot, spec):
@@ -427,7 +442,7 @@ def main(argv=None):
     eod.add_argument('--shadow-dir', required=True)
     eod.add_argument('--stock-static')
     guardian = sub.add_parser('guardian-run')
-    guardian.add_argument('--mode', required=True, choices=('intraday', 'eod', 'c6-preopen', 'auction-preopen', 'v1-open', 'tld-auction-0924', 'lkl-auction-0924', 'preopen-market-history'))
+    guardian.add_argument('--mode', required=True, choices=('intraday', 'eod', 'c6-preopen', 'auction-preopen', 'v1-open', 'tld-auction-0924', 'lkl-auction-0924', 'router-auction-0924', 'preopen-market-history'))
     guardian.add_argument('--td-config', required=True)
     guardian.add_argument('--shadow-dir')
     guardian.add_argument('--trade-date')
@@ -457,6 +472,11 @@ def main(argv=None):
     lkl.add_argument('--td-config', required=True)
     lkl.add_argument('--shadow-dir', required=True)
     lkl.add_argument('--stock-static')
+    auction_router = sub.add_parser('router-auction-0924')
+    auction_router.add_argument('--trade-date', required=True)
+    auction_router.add_argument('--td-config', required=True)
+    auction_router.add_argument('--shadow-dir', required=True)
+    auction_router.add_argument('--stock-static')
     for command_parser in (guardian, tld, lkl):
         command_parser.add_argument('--no-email', action='store_true')
     market = sub.add_parser('preopen-market-history')
@@ -548,6 +568,9 @@ def main(argv=None):
                 return 0
             if not args.shadow_dir:
                 raise ValueError('--shadow-dir is required for this mode')
+            if args.mode == 'router-auction-0924':
+                print(json.dumps(_router_auction_0924(args, trade_date), ensure_ascii=False, allow_nan=False))
+                return 0
             if args.mode == 'c6-preopen':
                 response = _c6_preopen(args, trade_date)
                 print(json.dumps(response, ensure_ascii=False, allow_nan=False))
@@ -609,6 +632,15 @@ def main(argv=None):
     if args.command == 'c6-preopen':
         try:
             response = _c6_preopen(args, args.trade_date)
+            code = 0
+        except Exception as exc:
+            response = {'contract': 1, 'status': 'failed', 'retryable': True, 'artifacts': [], 'detail': str(exc)}
+            code = 1
+        print(json.dumps(response, ensure_ascii=False, allow_nan=False))
+        return code
+    if args.command == 'router-auction-0924':
+        try:
+            response = _router_auction_0924(args, args.trade_date)
             code = 0
         except Exception as exc:
             response = {'contract': 1, 'status': 'failed', 'retryable': True, 'artifacts': [], 'detail': str(exc)}

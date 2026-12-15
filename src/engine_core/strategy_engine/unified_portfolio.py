@@ -181,6 +181,50 @@ class RouterV2PortfolioConfig:
     pillars: tuple[str, ...] = (LKL_A, LKL_B, CYB_1B, TLD, DT, EGC45_EVO, TFD45)
 
 
+def build_router_v2_auction_0924_decision(trade_date, router_cfg, lkl_payload, tld_payload):
+    enabled, config = router_cfg[:2]
+    intents, picks = [], []
+    if enabled:
+        for row in lkl_payload.get('space_held_status') or []:
+            if row.get('sealed') is not True and row.get('symbol'):
+                intents.append({'side': 'SELL', 'symbol': row['symbol'], 'reason': LKL_A})
+        remaining = min(config.morning_cap, config.total_cap)
+        seen = set()
+        for name, cap, single in ((LKL_A, config.lkl_a_cap, 1.0), (LKL_B, config.lkl_b_cap, 1.0),
+                                  (CYB_1B, config.cyb_cap, config.cyb_single_cap), (TLD, config.tld_cap, 1.0)):
+            pillar = tld_payload if name == TLD else (lkl_payload.get('pillars') or {}).get(name, {})
+            if name not in config.pillars or not pillar.get('enabled') or not pillar.get('gate_open'):
+                continue
+            if pillar.get('target_exposure', 1) <= 0:
+                continue
+            eligible = []
+            for pick in pillar.get('picks') or []:
+                symbol = pick if isinstance(pick, str) else pick.get('symbol') if isinstance(pick, dict) else pick[0]
+                if symbol and symbol not in seen:
+                    seen.add(symbol)
+                    eligible.append((symbol, pick))
+            if not eligible or remaining <= 0:
+                continue
+            weight = min(cap, remaining) / len(eligible)
+            weight = min(weight, single)
+            if weight <= 0:
+                continue
+            for symbol, pick in eligible:
+                row = dict(pick) if isinstance(pick, dict) else {'symbol': symbol}
+                if isinstance(pick, (list, tuple)) and len(pick) > 2:
+                    row['price'] = pick[2]
+                elif row.get('px_24') is not None:
+                    row['price'] = row['px_24']
+                row.update(origin=name, target_weight=weight)
+                picks.append(row)
+                intents.append({'side': 'BUY', 'symbol': symbol, 'target_weight': weight, 'reason': name})
+                remaining -= weight
+    exposure = sum(i['target_weight'] for i in intents if i['side'] == 'BUY')
+    return {'trade_date': trade_date, 'strategy': ROUTER_V2_0_NAME, 'wave': 'auction_0924',
+            'intents': intents, 'selection': {'picks': picks}, 'execution': {'trades': []},
+            'regime': {'target_exposure': exposure}}
+
+
 def run_router_v2_intraday(snapshot, pillar_decisions, ledger, state, config=RouterV2PortfolioConfig(), *, drain_only=False):
     state = {**state, 'position_pillars': dict(state.get('position_pillars', {}))}
     origins = state['position_pillars']
