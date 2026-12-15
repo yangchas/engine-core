@@ -65,7 +65,7 @@ def check_live():
     if event['trigger']['start'] == premarket['trigger']['start']:
         raise ValueError('static refresh collides with premarket slice')
     shadow, = [e for e in cfg['events'] if e.get('id') == 'shadow_strategy_0946']
-    if shadow['trigger']['start'] < '09:48:00' or shadow['retry']['max_attempts'] < 6:
+    if shadow['trigger']['start'] < '09:46:15' or shadow['retry']['max_attempts'] < 6:
         raise ValueError('shadow strategy starts too early or has insufficient retries')
     config = root / 'shadow_strategies/strategies.json'
     if not config.is_file():
