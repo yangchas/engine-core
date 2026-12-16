@@ -93,8 +93,11 @@ def main(argv=None):
             result = run_qmt_probe(client, code=args.code, qty=args.qty, price_mode=args.price_mode,
                 timeout_seconds=args.timeout_seconds, poll_interval=args.poll_interval,
                 alert_on_fail=args.alert_on_fail, dry_run=args.dry_run, allow_any_time=args.allow_any_time)
-            print(json.dumps(result, ensure_ascii=False))
-            return 0 if result['status'] in ('OK', 'DRY_RUN_OK') else 1
+            probe_status = result['status']
+            ok = probe_status in ('OK', 'DRY_RUN_OK')
+            print(json.dumps({**result, 'contract': 1, 'probe_status': probe_status,
+                              'status': 'ok' if ok else 'failed'}, ensure_ascii=False))
+            return 0 if ok else 1
         finally:
             if client.store is not None:
                 client.store.close()
@@ -105,21 +108,28 @@ def main(argv=None):
     if args.command == 'poll-daemon' and args.max_batches is not None and args.max_batches < 1:
         parser.error('--max-batches must be positive')
     if args.command == 'route-from-strategy' and args.live_arm and (not args.db or not args.expected_account):
-        parser.error('--live-arm requires --db and --expected-account')
+        if args.alert_on_fail:
+            _send_alert('live submission failed')
+        print(json.dumps({'contract': 1, 'status': 'failed', 'detail': 'live submission requires db and expected account'}))
+        return 1
     try:
         if args.command == 'route-from-strategy':
             if Path(args.strategy).name != args.strategy or args.strategy in ('.', '..'):
+                if args.live_arm:
+                    raise QMTError('invalid strategy name')
                 parser.error('invalid strategy name')
             suffix = '.auction.jsonl' if args.wave == 'auction' else '.jsonl'
             with (Path(args.shadow_root) / (args.strategy + suffix)).open(encoding='utf-8') as f:
                 decisions = [json.loads(line) for line in f if line.strip()]
             matches = [d for d in decisions if args.trade_date is None or d.get('trade_date') == args.trade_date]
             if not matches:
+                if args.live_arm:
+                    raise QMTError('no matching strategy decision')
                 parser.error('no matching strategy decision')
             decision = matches[-1]
             date = datetime.strptime(decision['trade_date'], '%Y-%m-%d').date()
             if args.live_arm and date != datetime.now().date():
-                parser.error('live submission requires today’s strategy decision')
+                raise QMTError('live submission requires today’s strategy decision')
             clock = datetime.combine(date, time.fromisoformat(args.clock))
             mode = resolve_price_mode(clock)
             hints = {}
@@ -131,7 +141,7 @@ def main(argv=None):
                 client = QMTClient(store=store)
                 plan = build_order_plan(intents_from_router_decision(decision, wave=args.wave), client.positions(), client.assets(), price_mode_buy=mode, price_mode_sell=mode, max_buys_per_day=args.max_buys, price_hints=hints)
                 preview = QMTExecutionRouter(client, store, expected_account=args.expected_account).execute_plan(plan, trade_date=date.isoformat(), clock_tag=clock.strftime('%H%M%S'), live_arm=args.live_arm, now=clock if not args.live_arm else None)
-                print(json.dumps({'plan': asdict(plan), **preview}, ensure_ascii=False))
+                print(json.dumps({'plan': asdict(plan), **preview, 'contract': 1, 'status': 'ok'}, ensure_ascii=False))
             finally:
                 store.close()
             return 0
@@ -178,6 +188,8 @@ def main(argv=None):
     except Exception as exc:
         if args.command == 'route-from-strategy' and args.live_arm and args.alert_on_fail:
             _send_alert('live submission failed')
+        if args.command == 'route-from-strategy' and args.live_arm:
+            print(json.dumps({'contract': 1, 'status': 'failed', 'detail': f'{type(exc).__name__}: execution failed'}))
         if not isinstance(exc, QMTError) and not (args.command == 'route-from-strategy' and args.live_arm):
             raise
         print(f'{type(exc).__name__}: execution failed', file=sys.stderr)
