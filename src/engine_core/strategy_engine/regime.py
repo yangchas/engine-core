@@ -226,9 +226,11 @@ class LklSpaceDragonRegime:
     def detect(self, snapshot, history=()):
         bucket = (snapshot.lkl_meta or {}).get('height_vs_brk4_bucket')
         active = bucket in ('EQUAL_PREV', 'ABOVE_PREV', 'NO_PRIOR')
+        sentiment = (snapshot.lkl_meta or {}).get('retail_sentiment')
+        factor = {'EUPHORIA_BRAKE': .35, 'NORMAL': .65, 'DESPAIR_BOOST': 1.0}.get(sentiment, 1.0)
         return RegimeDecision('LKL_A_ON' if active else 'LKL_A_OFF',
-                              self.target_exposure if active else 0.0,
-                              self.max_single_weight if active else 0.0,
+                              self.target_exposure * factor if active else 0.0,
+                              self.max_single_weight * factor if active else 0.0,
                               {'height_vs_brk4_bucket': bucket}, ())
 
 
@@ -241,9 +243,10 @@ class LklFirstBreakRegime:
     def detect(self, snapshot, history=()):
         count = (snapshot.lkl_meta or {}).get('mkt_ge80_10d_cnt_t1')
         active = isinstance(count, int) and not isinstance(count, bool) and 0 <= count <= self.max_mine_ge80
+        factor = .5 if (snapshot.lkl_meta or {}).get('retail_sentiment') == 'EUPHORIA_BRAKE' else 1.0
         return RegimeDecision('LKL_B_ON' if active else 'LKL_B_OFF',
-                              self.target_exposure if active else 0.0,
-                              self.max_single_weight if active else 0.0,
+                              self.target_exposure * factor if active else 0.0,
+                              self.max_single_weight * factor if active else 0.0,
                               {'mkt_ge80_10d_cnt_t1': count}, ())
 
 

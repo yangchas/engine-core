@@ -366,7 +366,7 @@ def main(argv=None) -> int:
                                                      "wencai_daily_kline", "wencai_limit_up_pool_today",
                                                      "q2_limit_up_pool_today",
                                                      "baostock_query_all_stock",
-                                                     "baostock_stock_basic", "baostock_daily_trade_status", "td_stock_tick", "td_stock_static", "redis_auction_full_row", "t1v2_replay_row"])
+                                                     "market_evolution_history", "baostock_stock_basic", "baostock_daily_trade_status", "td_stock_tick", "td_stock_static", "redis_auction_full_row", "t1v2_replay_row"])
     parser.add_argument("--date")
     parser.add_argument("--level", type=int, default=1)
     parser.add_argument("--plate-code")
@@ -411,7 +411,20 @@ def main(argv=None) -> int:
     fetched_at = datetime.now(TZ).isoformat(timespec="seconds")
     if args.index < 0 or not 1 <= args.page_size <= 2000:
         parser.error("--index must be non-negative and --page-size must be 1..2000")
-    if args.kind in {"redis_auction_full_row", "t1v2_replay_row"}:
+    if args.kind == "market_evolution_history":
+        path = Path(os.environ.get("CORE_DATA_ROOT", "/home/exedev/core-data")) / "shadow_strategies/market_evolution_history.jsonl"
+        body = path.read_bytes()
+        name = f"market_evolution_history_{args.date}_{fetched_at[11:16].replace(':', '')}.jsonl"
+        REAL.mkdir(parents=True, exist_ok=True)
+        (REAL / name).write_bytes(body)
+        index = json.loads(PROVENANCE.read_text(encoding="utf-8")) if PROVENANCE.exists() else {}
+        index["_market_evolution_history"] = {"file": name, "source": str(path), "trade_date": args.date,
+            "fetched_at": fetched_at, "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest(),
+            "command": "examples/capture_real_fixture.py " + " ".join(argv or sys.argv[1:])}
+        PROVENANCE.write_text(json.dumps(index, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        print(name, len(body), "bytes")
+        return 0
+    elif args.kind in {"redis_auction_full_row", "t1v2_replay_row"}:
         symbols = (args.symbols or "").split(",")
         if not all(len(s) == 6 and s.isdigit() for s in symbols) or args.tag not in {"0920", "0924", "0925"}:
             parser.error("six-digit --symbols and valid --tag required")

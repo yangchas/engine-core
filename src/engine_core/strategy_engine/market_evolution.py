@@ -16,6 +16,51 @@ def load_evolution_history(path):
         return [json.loads(line) for line in stream if line.strip()]
 
 
+
+def compute_retail_sentiment_state(history_rows, trade_date):
+    """Rank ledger-based proxies using only completed dates before trade_date.
+
+    VolLevel is a hot-plate net-inflow proxy, not market turnover. Component
+    midranks use earlier rolling observations, with equal-weight composites.
+    """
+    rows = sorted((r for r in history_rows if r.get('trade_date') and r['trade_date'] < trade_date),
+                  key=lambda r: r['trade_date'])
+    if len(rows) < 10 or len({r['trade_date'] for r in rows}) != len(rows):
+        return 'INSUFFICIENT_HISTORY'
+    def number(value):
+        return isinstance(value, (int, float)) and math.isfinite(value)
+    def window(end, key, size):
+        values = [r.get(key) for r in rows[end-size+1:end+1]]
+        return values if len(values) == size and all(number(v) for v in values) else None
+    raw = []
+    for i, row in enumerate(rows):
+        d, c, b = window(i, 'eod_distress_score', 5), window(i, 'close_med', 3), window(i, 'eod_was_bull_trap', 5)
+        y, w = window(i, 'y2bp_45', 5), window(i, 'ylu_withdraw_rate', 5)
+        hp = row.get('hp_45_top5_net_yi')
+        if not number(hp):
+            hp = row.get('post45_hp_1500_top5_net_yi')
+        raw.append((sum(d)/5 if d else None, -sum(c) if c else None, sum(b) if b else None,
+                    sum(y)/5 if y else None, sum(w)/5 if w else None, hp if number(hp) else None))
+    def ranks(i):
+        def rank(k):
+            value = raw[i][k]
+            prior = [r[k] for r in raw[:i] if r[k] is not None]
+            if value is None or not prior or (k == 5 and len(prior) + 1 < 10):
+                return None
+            return 100 * (sum(x < value for x in prior) + .5 * sum(x == value for x in prior)) / len(prior)
+        x = [rank(k) for k in range(6)]
+        fatigue = sum(x[:3])/3 if all(v is not None for v in x[:3]) else None
+        relay = (x[3] + 100-x[4])/2 if x[3] is not None and x[4] is not None else None
+        return x[5], relay, fatigue
+    vol, relay, fatigue = ranks(len(rows)-1)
+    pv, pr, pf = ranks(len(rows)-2)
+    if relay is None or fatigue is None:
+        return 'INSUFFICIENT_HISTORY'
+    yesterday_euphoric = pr is not None and ((pr >= 60 and pv is not None and pv >= 70) or (pr >= 70 and pf is not None and pf < 20))
+    if (relay >= 60 and ((vol is not None and vol >= 70) or yesterday_euphoric)) or (relay >= 70 and fatigue < 20):
+        return 'EUPHORIA_BRAKE'
+    return 'DESPAIR_BOOST' if fatigue >= 65 else 'NORMAL'
+
 def save_evolution_history(path, records):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
