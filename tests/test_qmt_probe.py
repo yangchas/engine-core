@@ -1,4 +1,5 @@
 from datetime import datetime
+import json
 
 from engine_core.execution.probe import run_qmt_probe
 
@@ -108,4 +109,17 @@ def test_dry_run_never_submits_or_alerts():
 def test_cli_dry_run(monkeypatch, capsys):
     monkeypatch.setattr(cli, 'QMTClient', lambda **kwargs: FakeClient())
     assert cli.main(['qmt-probe', '--dry-run']) == 0
-    assert 'DRY_RUN_OK' in capsys.readouterr().out
+    result = json.loads(capsys.readouterr().out)
+    assert result['contract'] == 1
+    assert result['status'] == 'ok'
+    assert result['probe_status'] == 'DRY_RUN_OK'
+
+
+@pytest.mark.parametrize(('probe_status', 'status', 'exit_code'), [
+    ('OK', 'ok', 0), ('FAILED', 'failed', 1),
+])
+def test_cli_probe_contract(monkeypatch, capsys, probe_status, status, exit_code):
+    monkeypatch.setattr(cli, 'run_qmt_probe', lambda *args, **kwargs: {'status': probe_status, 'step': 'health'})
+    assert cli.main(['qmt-probe']) == exit_code
+    result = json.loads(capsys.readouterr().out)
+    assert result == {'contract': 1, 'status': status, 'probe_status': probe_status, 'step': 'health'}
