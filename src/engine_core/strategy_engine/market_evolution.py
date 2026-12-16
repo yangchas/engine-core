@@ -132,14 +132,52 @@ def compute_evolution_scores(records, *, macro_eod_temps=None):
     return rows
 
 
+def compute_style_shift_radar(history_rows, trade_date):
+    """Compare available observations in the last 5 and 20 dated rows."""
+    from statistics import mean, median
+
+    rows = sorted((r for r in history_rows if r['trade_date'] <= trade_date),
+                  key=lambda r: r['trade_date'])
+    if not rows:
+        return {}
+
+    def finite(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+    def summarize(window):
+        def values(key):
+            return [r[key] for r in window if finite(r.get(key))]
+        def average(key):
+            items = values(key)
+            return mean(items) if items else None
+        flows = sorted(values('hp_45_top5_net_yi'))
+        position = (len(flows) - 1) * .25
+        lo = math.floor(position)
+        p25 = flows[lo] + (flows[math.ceil(position)] - flows[lo]) * (position - lo) if flows else None
+        return {'days': len(window), 'ylu_withdraw_rate': average('ylu_withdraw_rate'),
+                'hp_45_top5_net_yi_median': median(flows) if flows else None,
+                'hp_45_top5_net_yi_p25': p25, 'clean_div45': average('clean_div45'),
+                'washout_v_rate': None, 'eod_distress_score': average('eod_distress_score')}
+
+    short, baseline = summarize(rows[-5:]), summarize(rows[-20:])
+    tags = []
+    for key, name in (('ylu_withdraw_rate', '撤单'), ('hp_45_top5_net_yi_median', '热板净流'),
+                      ('clean_div45', '净背离'), ('eod_distress_score', '恶化度')):
+        a, b = short[key], baseline[key]
+        if a is not None and b is not None and a != b:
+            tags.append(name + ('升' if a > b else '降'))
+    return {'5d': short, '20d': baseline, 'tags': tags}
+
+
 def latest_evolution_summary(path, trade_date, window=5):
     """Summarize the most recent observations no later than trade_date."""
     if window <= 0:
         return None
-    recent = sorted(
+    history = sorted(
         (row for row in load_evolution_history(path) if row['trade_date'] <= trade_date),
         key=lambda row: row['trade_date'],
-    )[-window:]
+    )
+    recent = history[-window:]
     if not recent:
         return None
     latest = recent[-1]
@@ -151,7 +189,8 @@ def latest_evolution_summary(path, trade_date, window=5):
         bias = 'CAUTION_OVERHEAT'
     else:
         bias = 'NEUTRAL'
-    return {'latest': latest, 'recent': recent, 'next_day_bias': bias}
+    return {'latest': latest, 'recent': recent, 'next_day_bias': bias,
+            'style_shift_radar': compute_style_shift_radar(history, trade_date)}
 
 
 def _add_extreme_radar(cur, day, rec, bars, bar_days, prev_day, groups, clean, snap, names, seasoned, limit, ret):

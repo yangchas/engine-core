@@ -1683,9 +1683,21 @@ def _render_market_evolution_section(trade_date: str) -> str:
         latest = summary['latest']
         from .strategy_engine.mailer import _render_extreme_radar
         radar_html, _ = _render_extreme_radar(latest)
+        shift = summary.get('style_shift_radar')
+        shift_html = ''
+        if shift and shift.get('5d') and shift.get('20d'):
+            short, base = shift['5d'], shift['20d']
+            def pair(key, fmt):
+                return value(short.get(key), fmt) + ' / ' + value(base.get(key), fmt)
+            text = (f"风格迁移雷达（5D vs 20D）：样本 {short.get('days', 0)}/{base.get('days', 0)} 日｜"
+                    f"撤单% {pair('ylu_withdraw_rate', '.1f')}｜热板净流中位/水位(亿) "
+                    f"{pair('hp_45_top5_net_yi_median', '.1f')} / {pair('hp_45_top5_net_yi_p25', '.1f')}｜"
+                    f"净Div45 {pair('clean_div45', '.2f')}｜深V率 {pair('washout_v_rate', '.1%')}｜"
+                    f"恶化度 {pair('eod_distress_score', '.2f')}｜{'、'.join(shift.get('tags') or [])}")
+            shift_html = '<div>' + _esc(text) + '</div>'
         parts = ['<section data-section="close-evolution" style="background:white;padding:12px 14px;margin:8px 0">',
                  '<h2 style="margin:0 0 6px;font-size:16px">⑤ 近 5 日跨日情绪演化链与明日剧本</h2>',
-                 f'<div>明日 T+1 演化偏向：<strong>{_esc(bias)}</strong>（最新出清分 {value(latest.get("clearing_score"), ".2f")} ｜ 旧王退位轴 Axis2 {value(latest.get("axis2_old_surrender"), ".2f")} ｜ 警示 {_esc(labels.get(latest.get("evolution_alert"), "—"))}）</div>' + radar_html,
+                 f'<div>明日 T+1 演化偏向：<strong>{_esc(bias)}</strong>（最新出清分 {value(latest.get("clearing_score"), ".2f")} ｜ 旧王退位轴 Axis2 {value(latest.get("axis2_old_surrender"), ".2f")} ｜ 警示 {_esc(labels.get(latest.get("evolution_alert"), "—"))}）</div>' + radar_html + shift_html,
                  '<table width="100%" cellspacing="0" style="font-size:13px;border-collapse:collapse"><tr>' + ''.join(f'<th>{h}</th>' for h in ('日期', '竞价撤单%', '净Div45', '旧2B+/昨热45', '板块净流(45→终)', '午后%', '恶化度/骗炮', '演化信号')) + '</tr>']
         for row in summary['recent']:
             cells = (row.get('trade_date') or '—', value(row.get('ylu_withdraw_rate'), '.1f'), value(row.get('clean_div45'), '.2f'),
