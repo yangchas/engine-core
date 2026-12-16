@@ -2853,5 +2853,14 @@
   "fetched_at": "2026-12-10T15:42:46+08:00",
   "source": "kpl_2120_2121_live",
   "kind": "raw_upstream_response"
- }
+ },
+  "_market_evolution_history": {
+    "file": "market_evolution_history_2026-12-16_0407.jsonl",
+    "source": "/home/exedev/core-data/shadow_strategies/market_evolution_history.jsonl",
+    "trade_date": "2026-12-16",
+    "fetched_at": "2026-12-17T04:07:32+08:00",
+    "bytes": 114935,
+    "sha256": "023eaead405b0fb96007e008514245cf1d95c659ceafe90d613c5f227b0f5404",
+    "command": "examples/capture_real_fixture.py market_evolution_history --date 2026-12-16"
+  }
 }

@@ -36,6 +36,11 @@ def load(prefix: str) -> dict:
 
 
 def test_every_real_fixture_has_matching_provenance():
+    captured = PROVENANCE['_market_evolution_history']
+    body = (REAL / captured['file']).read_bytes()
+    assert len(body) == captured['bytes']
+    assert hashlib.sha256(body).hexdigest() == captured['sha256']
+    assert captured['source'] and captured['fetched_at'] and captured['command']
     excerpt = PROVENANCE['_c1417']
     body = (REAL / excerpt['file']).read_bytes()
     data = json.loads(body)

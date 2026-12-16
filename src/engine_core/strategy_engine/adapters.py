@@ -1281,6 +1281,18 @@ def _compute_egc45_inputs(reader, trade_date, bars, dates, member_snapshot, name
     return candidates, {'tfd45_candidates': tuple(sorted(tfd, key=lambda f: (-f['amt_45_wan'], f['symbol']))), 'status': 'READY', 'div45': div, 's1_count': len(s1), 's2_count': len(s2), 'union_count': len(candidates), 'hp_45_top5_net_yi': hp_45_top5_net_yi, 'yhot_top3_45': yhot_top3_45}
 
 
+def _lkl_retail_sentiment(shadow_dir, trade_date):
+    from pathlib import Path
+    from .market_evolution import compute_retail_sentiment_state, load_evolution_history
+    if not shadow_dir:
+        return 'NORMAL'
+    try:
+        state = compute_retail_sentiment_state(load_evolution_history(Path(shadow_dir) / 'market_evolution_history.jsonl'), trade_date)
+    except (OSError, ValueError, TypeError, KeyError):
+        return 'NORMAL'
+    return 'NORMAL' if state == 'INSUFFICIENT_HISTORY' else state
+
+
 def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stock_static_path=None, shadow_dir=None, *, extra_needs=()):
     from datetime import date, timedelta
     from pathlib import Path
@@ -1421,6 +1433,7 @@ def load_live_shadow_snapshot(trade_date, td_config, kaipan_cache_dir=None, stoc
         from .engine import _saved_state
         held = ((_saved_state(shadow_dir, 'lkl_space_dragon').get('ledger') or {}).get('positions') or []) if shadow_dir else []
         lkl_space, lkl_break, lkl_meta, lkl_quotes, cyb_quotes = _build_lkl_auction_inputs(reader, trade_date, bars, dates, names, held_symbols=[p['symbol'] for p in held])
+        lkl_meta['retail_sentiment'] = _lkl_retail_sentiment(shadow_dir, trade_date)
     return MarketSnapshot(trade_date, prev, cutoff, raw, themes, candidates, t45,
                           lkl_space_candidates=lkl_space, lkl_break_candidates=lkl_break, lkl_meta=lkl_meta, quotes_0925_lkl=lkl_quotes,
                           cyb_space_1b_candidates=(lkl_meta or {}).get('cyb_1b_pre', ()), quotes_0925_cyb=cyb_quotes,
@@ -1756,6 +1769,7 @@ def load_live_lkl_0924_inputs(trade_date, td_config, shadow_dir, stock_static_pa
     dates = sorted(d for d in bars if d < trade_date)
     stock_names, _ = _live_names(reader, trade_date+'T09:24:20+08:00', stock_static_path)
     space, broken, ctx, _, _ = _build_lkl_auction_inputs(reader, trade_date, bars, dates, stock_names, include_post_0924=False)
+    ctx['retail_sentiment'] = _lkl_retail_sentiment(shadow_dir, trade_date)
     snapshot = SimpleNamespace(lkl_meta=ctx, lkl_space_candidates=space, lkl_break_candidates=broken, cyb_space_1b_candidates=ctx['cyb_1b_pre'])
     for name, regime, selector in zip(names, (LklSpaceDragonRegime(), LklFirstBreakRegime(), CybSpace1bRegime()), (LklSpaceDragonSelector(), LklFirstBreakSelector(), CybSpace1bSelector())):
         gate = enabled[name] and regime.detect(snapshot).target_exposure > 0
