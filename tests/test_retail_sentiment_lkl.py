@@ -17,6 +17,10 @@ def test_lkl_weights(sentiment, space, first):
     a, b = LklSpaceDragonRegime().detect(snapshot), LklFirstBreakRegime().detect(snapshot)
     assert (a.target_exposure, a.max_single_weight) == (space, space)
     assert (b.target_exposure, b.max_single_weight) == (first, first)
+    assert a.metrics['retail_sentiment'] == sentiment
+    assert a.metrics['retail_sentiment_factor'] == space
+    assert b.metrics['retail_sentiment'] == sentiment
+    assert b.metrics['retail_sentiment_factor'] == first
 
 
 def test_history_is_strictly_before_trade_date():
