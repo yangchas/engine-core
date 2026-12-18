@@ -68,7 +68,17 @@ def build_order_plan(intents, positions_resp, assets_resp, *, price_mode_buy: in
         total = _number(assets['total_assets'], 'total_assets')
         available = {}
         for position in positions:
-            code = to_qmt_code(position['code'], allow_star=True)
+            symbol = position['code']
+            if isinstance(symbol, str) and re.fullmatch(r'[0-9]{6}\.BJ', symbol, re.ASCII):
+                _number(position['available'], 'available')
+                continue
+            try:
+                code = to_qmt_code(symbol, allow_star=True)
+            except QMTValidationError as exc:
+                if str(exc) != 'unsupported board':
+                    raise
+                _number(position['available'], 'available')
+                continue
             if code in available:
                 raise QMTValidationError('duplicate position')
             available[code] = _number(position['available'], 'available')
