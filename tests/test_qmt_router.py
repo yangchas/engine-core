@@ -17,7 +17,7 @@ def test_qmt_auction_price_mode():
 import pytest
 
 from engine_core.execution.order_router import QMTWindowClosedError, QMTExecutionRouter
-from engine_core.execution.position_manager import to_qmt_code, OrderPlan
+from engine_core.execution.position_manager import to_qmt_code, OrderPlan, ExecutionIntent, build_order_plan
 from engine_core.execution.order_store import QMTStateStore
 from engine_core.execution.qmt_client import QMTReconcileRequiredError, QMTValidationError
 
@@ -36,6 +36,34 @@ def test_qmt_board_veto():
     assert to_qmt_code('688001', allow_star=True) == '688001.SH'
     with pytest.raises(QMTValidationError):
         to_qmt_code('920001')
+
+
+def test_order_plan_skips_non_stock_holdings_from_account_snapshot():
+    positions = {'account': '99035564', 'positions': [
+        {'code': '513310.SH', 'quantity': 0, 'available': 0},
+        {'code': '002242.SZ', 'quantity': 1900, 'available': 0},
+        {'code': '920001.BJ', 'quantity': 0, 'available': 0},
+    ]}
+    assets = {'account': '99035564', 'assets': {'available_cash': 500000.0, 'total_assets': 550000.0}}
+    plan = build_order_plan([ExecutionIntent('BUY', '002242', target_weight=.1),
+                             ExecutionIntent('SELL', '002242')], positions, assets, price_mode_buy=3)
+    assert plan.buy_baskets == [[{'code': '002242.SZ', 'command': '23001100'}]]
+    assert plan.sell_orders == []
+    assert plan.skipped == [{'symbol': '002242', 'reason': 'NO_AVAILABLE_SHARES'}]
+
+
+@pytest.mark.parametrize(('holdings', 'error'), [
+    ([{'code': 'bad', 'available': 0}], 'invalid symbol'),
+    ([{'code': '002242.SH', 'available': 0}], 'symbol exchange mismatch'),
+    ([{'code': '002242.SZ', 'available': 0}, {'code': '002242', 'available': 0}], 'duplicate position'),
+    ([{'code': '513310.SH', 'available': -1}], 'invalid available'),
+    ([{'code': '920001.BJ', 'available': -1}], 'invalid available'),
+])
+def test_order_plan_rejects_invalid_holdings(holdings, error):
+    positions = {'account': '99035564', 'positions': holdings}
+    assets = {'account': '99035564', 'assets': {'available_cash': 500000.0, 'total_assets': 550000.0}}
+    with pytest.raises(QMTValidationError, match=error):
+        build_order_plan([], positions, assets, price_mode_buy=3)
 
 
 def test_qmt_router_reconcile_lock():
