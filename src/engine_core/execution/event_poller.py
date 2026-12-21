@@ -1,7 +1,7 @@
 """Persistent event polling with interruptible retry delays."""
 import threading
 
-from .qmt_client import QMTUnavailableError, QMTValidationError
+from .qmt_client import QMTError, QMTUnavailableError, QMTValidationError
 
 
 class QMTEventPoller:
@@ -18,8 +18,20 @@ class QMTEventPoller:
     def run_once(self, *, alert_on_fail=False, on_alert=None):
         result = self.client.events(after=self.store.cursor(), wait=self.wait_seconds)
         self.store.apply_events_batch(result['events'], result['next'])
+        fallback_reasons = set()
+        if not result['events'] and all(callable(fn) for fn in (getattr(self.client, 'order_status', None), getattr(self.store, 'pending_order_requests', None), getattr(self.store, 'apply_order_status', None))):
+            for request_id in self.store.pending_order_requests(limit=10):
+                try:
+                    response = self.client.order_status(request_id)
+                except (QMTError, TimeoutError, OSError):
+                    continue
+                discovered = self.store.apply_order_status(request_id, response)
+                if discovered['rejected']:
+                    fallback_reasons.add('status 57 rejection')
+                if discovered['reconcile_required']:
+                    fallback_reasons.add('reconcile_required')
         if alert_on_fail and on_alert:
-            reasons = set()
+            reasons = fallback_reasons
             for event in result['events']:
                 data = event.get('data') or {}
                 order = data.get('order') if isinstance(data.get('order'), dict) else data

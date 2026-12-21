@@ -101,6 +101,45 @@ class QMTStateStore:
         row = self.db.execute('SELECT next_after FROM poller_cursor WHERE name=?', (name,)).fetchone()
         return row[0] if row else 0
 
+    def pending_order_requests(self, limit=10):
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+            raise QMTValidationError('invalid limit')
+        return [row[0] for row in self.db.execute("""SELECT request_id FROM order_requests
+            WHERE outcome IS NULL AND state NOT IN ('submission_window_closed', 'expired',
+            'reconcile_required', 'cancel_reconcile_required', 'status_uncertain')
+            AND reconcile_required = 0 ORDER BY updated_at ASC, request_id ASC LIMIT ?""", (limit,))]
+
+    def apply_order_status(self, request_id, status_resp):
+        if not isinstance(status_resp, dict) or status_resp.get('request_id') != request_id:
+            raise QMTValidationError('invalid status response request_id')
+        orders, events = status_resp.get('broker_orders', []), status_resp.get('events', [])
+        if not isinstance(orders, list) or not isinstance(events, list) or any(not isinstance(row, dict) for row in orders + events):
+            raise QMTValidationError('invalid status response entries')
+        parsed = [(row, *parse_status(row.get('status_code', row.get('status')))) for row in orders]
+        for event in events:
+            if event.get('type') == 'order' and ('status' in event or 'status_code' in event):
+                parse_status(event.get('status_code', event.get('status')))
+        uncertain = any(row.get('reconcile_required') or row.get('cancel_reconcile_required') or row.get('status_uncertain') or row.get('type') in ('reconcile_required', 'cancel_reconcile_required', 'status_uncertain') or row.get('state') == 'RECONCILE_REQUIRED' or row.get('status') == 'RECONCILE_REQUIRED' for row in [status_resp, *events, *orders])
+        with self._transaction():
+            existing = self.db.execute('SELECT orders_json, status_code, reconcile_required FROM order_requests WHERE request_id=?', (request_id,)).fetchone()
+            if existing is None:
+                raise QMTValidationError('unknown request_id')
+            expected = {row['code'] for row in json.loads(existing[0])}
+            actual = [row.get('code') for row, _, _ in parsed]
+            complete = len(actual) == len(expected) and set(actual) == expected
+            chosen = next((entry for code in (57, 54, 53) for entry in reversed(parsed) if entry[1] == code), None)
+            if chosen is None and complete and parsed and all(entry[1] == 56 for entry in parsed):
+                chosen = parsed[-1]
+            if chosen is None:
+                chosen = next((entry for entry in reversed(parsed) if entry[1] not in TERMINAL_OUTCOMES), None)
+            closed = next((event['type'] for event in reversed(events) if event.get('type') in ('expired', 'submission_window_closed')), None)
+            state = 'order' if chosen and chosen[1] in TERMINAL_OUTCOMES else (closed or (status_resp.get('state') if isinstance(status_resp.get('state'), str) else 'RECEIVED'))
+            row, code, outcome = chosen if chosen else ({}, None, None)
+            self.db.execute('UPDATE order_requests SET state=?,status_code=?,outcome=?,order_sysid=COALESCE(?,order_sysid),order_id=COALESCE(?,order_id),updated_at=CURRENT_TIMESTAMP WHERE request_id=?', (state, code, outcome, row.get('order_sysid'), status_resp.get('order_id'), request_id))
+            if uncertain:
+                self._trip(request_id)
+            return {'rejected': code == 57 and existing[1] != 57, 'reconcile_required': bool(uncertain and not existing[2])}
+
     def apply_events_batch(self, events, next_cursor, name='default'):
         if not isinstance(events, list) or not isinstance(next_cursor, int) or isinstance(next_cursor, bool) or next_cursor < 0 or len(events) > 500:
             raise QMTValidationError('invalid event batch')
