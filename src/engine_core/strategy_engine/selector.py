@@ -398,11 +398,13 @@ def _lkl_result(rows, pool, top_k, score_key):
 class LklSpaceDragonSelector:
     top_k: int = 1
     min_amt_yi: float = 5.0
+    min_d_chg_20_24: float = -3.0
 
     def select(self, snapshot):
         rows = snapshot.lkl_space_candidates or ()
         pool = [c for c in _lkl_pool(snapshot, rows, 'lb_t1', 'mkt_max_lb_t1')
-                if c['amt_t1_yi'] > self.min_amt_yi and _number(c.get('d_chg_20_24'))]
+                if c['amt_t1_yi'] > self.min_amt_yi and _number(c.get('d_chg_20_24'))
+                and c['d_chg_20_24'] >= self.min_d_chg_20_24]
         pool.sort(key=lambda c: (-int(bool(c.get('is_sole_top_t1'))), -c['lb_t1'],
                                  -c['d_chg_20_24'], -c['amt_t1_yi'], c['symbol']))
         return _lkl_result(rows, pool, self.top_k, 'd_chg_20_24')

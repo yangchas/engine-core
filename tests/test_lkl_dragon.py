@@ -41,6 +41,26 @@ def test_missing_yesterday_close_requires_exit():
     assert [(intent.side, intent.reason) for intent in intents] == [('SELL', 'LUHOLD_BREAK_EXIT')]
 
 
+@pytest.mark.parametrize('change, floor, accepted', [
+    (-4.79, None, False),
+    (-3.0, None, True),
+    (-2.44, None, True),
+    (-4.79, -5.0, True),
+])
+def test_space_dragon_change_floor(change, floor, accepted):
+    from engine_core.strategy_engine.selector import LklSpaceDragonSelector
+
+    candidate = {'symbol': '000001', 'name': 'Example', 'lb_t1': 3,
+                 'amt_t1_yi': 6.0, 'px_24': 10.0, 'chg_24': 0.0,
+                 'limit_pct': 10, 'limit_up_t': 11.0, 'limit_state_24': 0,
+                 'd_chg_20_24': change}
+    snapshot = SimpleNamespace(lkl_meta={'mkt_max_lb_t1': 3},
+                               lkl_space_candidates=[candidate])
+    selector = LklSpaceDragonSelector() if floor is None else LklSpaceDragonSelector(min_d_chg_20_24=floor)
+    result = selector.select(snapshot)
+    assert bool(result.picks) is accepted
+
+
 def test_real_daily_fixture_context_and_board_filter():
     import gzip
     import json
