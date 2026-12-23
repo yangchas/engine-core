@@ -1,10 +1,49 @@
 import csv
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
 from examples.fetch_kaipan_plate_members import fetch_all
+from engine_core.data_pipeline.providers.kaipan_provider import KaipanProvider
+
+
+@pytest.mark.parametrize('empty_second_page', [False, True])
+def test_plate_members_short_page_and_default_size(empty_second_page, monkeypatch):
+    from engine_core.data_pipeline.providers import kaipan_provider
+
+    path = Path(__file__).parent / 'fixtures/real/kaipan_plate_members_2026-10-28_801050_i0_0436.json'
+    response = json.loads(path.read_text())
+    calls = []
+    errors = []
+
+    class RecordedValueError(ValueError):
+        def __init__(self, message):
+            errors.append(message)
+            super().__init__(message)
+
+    monkeypatch.setattr(kaipan_provider, 'ValueError', RecordedValueError, raising=False)
+
+    class Replay:
+        def get_his_plate_ids(self, plate, day, index, size):
+            calls.append((plate, day, index, size))
+            offset = int(index)
+            rows = [] if empty_second_page and offset else response['list'][offset:offset + 10]
+            return {**response, 'list': rows}
+
+    result = KaipanProvider(Replay(), plate_codes=['801050'], max_requests=3,
+                            sleep_fn=lambda _: None).plate_members('2026-10-28', concurrency=1)
+    assert calls == [('801050', '2026-10-28', '0', '60'),
+                     ('801050', '2026-10-28', '10', '60')]
+    if empty_second_page:
+        assert result['partial'] is True
+        assert result['failed_plates'] == [{'plate_code': '801050', 'error_type': 'RecordedValueError'}]
+        assert errors == ['kaipan_plate_member_count_mismatch']
+        assert result['rows'] == []
+    else:
+        assert result['partial'] is False
+        assert [row['symbol'] for row in result['rows']] == [row[0] for row in response['list']]
 
 
 def test_fetch_writes_deduplicated_relation_index_and_manifest(tmp_path):
