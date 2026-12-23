@@ -144,7 +144,7 @@ class KaipanProvider:
         return {"rows": rows, "expected_count": len(seen), "request_count": self._requests, "pages": pages}
 
     def plate_members(self, trade_date: str, *, context: Any = None,
-                      page_size: int = 2000, concurrency: int = 4,
+                      page_size: int = 60, concurrency: int = 4,
                       max_initial_failures: int | None = 10) -> dict[str, Any]:
         if not self.plate_codes:
             raise ValueError("kaipan_plate_codes_required")
@@ -183,9 +183,11 @@ class KaipanProvider:
                 index += len(page)
                 if count is not None and index >= int(count):
                     break
-                if not page or len(page) < page_size:
+                if not page:
                     if count is not None and index < int(count):
                         raise ValueError("kaipan_plate_member_count_mismatch")
+                    break
+                if count is None and len(page) < page_size:
                     break
             return plate_rows
 
