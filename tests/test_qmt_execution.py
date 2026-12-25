@@ -104,3 +104,50 @@ def test_status(code, outcome, tmp_path):
     assert parse_status(code) == (code, outcome)
     assert store.db.execute('select status_code,outcome,order_sysid from order_requests').fetchone() == (code, outcome, 'id')
     store.close()
+
+from engine_core.execution.position_manager import ExecutionIntent, build_order_plan
+
+
+def _plan_buys(weights_prices, *, cash, total, **kwargs):
+    intents = [ExecutionIntent('BUY', symbol, target_weight=weight, price_hint=price)
+               for symbol, weight, price in weights_prices]
+    return build_order_plan(intents, {'account': 'test', 'positions': []},
+                            {'account': 'test', 'assets': {'available_cash': cash, 'total_assets': total}},
+                            price_mode_buy=3, **kwargs)
+
+
+def _buy_amounts(plan, cash):
+    return {order['code']: int(order['command'][-5:]) * cash / 10000
+            for basket in plan.buy_baskets for order in basket}
+
+
+def test_redistributes_after_expensive_lot_is_dropped():
+    plan = _plan_buys([('300308', .2667, 375.23), ('600010', .2667, 1.90),
+                       ('300502', .2667, 161.15)], cash=44233, total=58284)
+    amounts = _buy_amounts(plan, 44233)
+    assert {s['symbol']: s['reason'] for s in plan.skipped}['300308'] == 'INSUFFICIENT_FOR_1_LOT'
+    assert set(amounts) == {'600010.SH', '300502.SZ'}
+    assert amounts['300502.SZ'] >= 161.15 * 100 * 1.02
+    assert max(amounts.values()) <= 58284 * .5
+    assert sum(amounts.values()) <= min(44233, plan.summary['requested_buy_cash'])
+
+
+def test_small_shortfall_bumps_within_original_budget():
+    plan = _plan_buys([('600010', .5, 1.90), ('300502', .5, 50)],
+                      cash=10000, total=10000, max_single_weight=.6)
+    amounts = _buy_amounts(plan, 10000)
+    assert amounts['300502.SZ'] >= 5100
+    assert sum(amounts.values()) <= 10000
+    assert max(amounts.values()) <= 6000
+
+
+@pytest.mark.parametrize('rows', [[('600010', .2, 1.90)],
+                                  [('600010', .2, 1.90), ('300502', .2, 10)]])
+def test_underexposed_plan_is_not_scaled_up(rows):
+    plan = _plan_buys(rows, cash=10000, total=10000)
+    assert sum(_buy_amounts(plan, 10000).values()) <= sum(row[1] for row in rows) * 10000
+
+
+def test_invalid_lot_bump_tolerance():
+    with pytest.raises(QMTValidationError):
+        _plan_buys([], cash=10000, total=10000, lot_bump_tolerance=.99)
