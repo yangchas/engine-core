@@ -69,3 +69,89 @@ def test_live_auction_decision_respects_caps_and_waves():
     assert all(i.side != 'BUY' for i in intents_from_router_decision(decision, wave='intraday'))
     disabled = build_router_v2_auction_0924_decision(day, (False, config[1]), lkl, tld)
     assert disabled['intents'] == []
+
+
+@pytest.mark.parametrize('pending', [False, True])
+def test_live_mixed_refreshes_cash_after_terminal_sell(monkeypatch, capsys, pending):
+    from datetime import date
+    events = []
+    decision = {'trade_date': date.today().isoformat(), 'intents': [{'side': 'SELL', 'symbol': '600000'}],
+                'execution': {'trades': [{'side': 'BUY', 'symbol': '600010', 'target_weight': .5, 'price': 2}]}}
+    class Client:
+        def __init__(self, **kwargs): self.cash = 3317
+        def positions(self):
+            events.append('positions')
+            return {'account': 'test', 'positions': [{'code': '600000.SH', 'available': 100}]}
+        def assets(self):
+            events.append(('assets', self.cash))
+            return {'account': 'test', 'assets': {'available_cash': self.cash, 'total_assets': 100000}}
+        def order_status(self, rid):
+            events.append(('poll', rid))
+            self.cash = 44233
+            return {'broker_orders': [{'status_code': '50' if pending else '56'}]}
+    class Router:
+        def __init__(self, client, *args, **kwargs): self.client = client
+        def execute_plan(self, plan, **kwargs):
+            side = 's' if plan.sell_orders else 'b'
+            events.append(('execute', side, plan.summary['available_cash']))
+            return {'dry_run': False, 'payloads': [{'request_id': side}], 'responses': [side]}
+    monkeypatch.setattr('pathlib.Path.open', mock_open(read_data=json.dumps(decision)))
+    monkeypatch.setattr(cli, 'QMTClient', Client)
+    monkeypatch.setattr(cli, 'QMTExecutionRouter', Router)
+    wait = cli._wait_for_sell_settlement
+    clock = [0.0]
+    def bounded_wait(client, ids):
+        def sleep(seconds): clock[0] += seconds
+        wait(client, ids, timeout_seconds=3, poll_interval=1.5, sleep_fn=sleep, monotonic_fn=lambda: clock[0])
+    monkeypatch.setattr(cli, '_wait_for_sell_settlement', bounded_wait)
+    assert cli.main(['--db', ':memory:', 'route-from-strategy', '--clock', '09:48:30', '--live-arm', '--expected-account', 'test']) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert events.index(('execute', 's', 3317.0)) < events.index(('poll', 's')) < events.index(('execute', 'b', 44233.0))
+    assert result['plan']['summary']['available_cash'] == 44233
+    assert result['plan']['buy_baskets'][0][0]['command'] == '23010000'
+    assert result['responses'] == ['s', 'b']
+    assert clock[0] == (3 if pending else 0)
+
+
+@pytest.mark.parametrize('live,sides', [(False, ('SELL', 'BUY')), (True, ('SELL',)), (True, ('BUY',))])
+def test_single_stage_for_dry_run_and_single_side(monkeypatch, capsys, live, sides):
+    from datetime import date
+    from engine_core.execution.position_manager import ExecutionIntent
+    calls = []
+    class Client:
+        def __init__(self, **kwargs): pass
+        def positions(self): return {'account': 'test', 'positions': [{'code': '600000.SH', 'available': 100}]}
+        def assets(self): return {'account': 'test', 'assets': {'available_cash': 10000, 'total_assets': 10000}}
+    class Router:
+        def __init__(self, *args, **kwargs): pass
+        def execute_plan(self, plan, **kwargs):
+            calls.append(plan)
+            return {'dry_run': not live, 'payloads': []}
+    monkeypatch.setattr('pathlib.Path.open', mock_open(read_data=json.dumps({'trade_date': date.today().isoformat()})))
+    monkeypatch.setattr(cli, 'QMTClient', Client)
+    monkeypatch.setattr(cli, 'QMTExecutionRouter', Router)
+    monkeypatch.setattr(cli, 'intents_from_router_decision', lambda *a, **k: [ExecutionIntent(side, '600000', .2) for side in sides])
+    monkeypatch.setattr(cli, '_wait_for_sell_settlement', lambda *a: pytest.fail('unexpected wait'))
+    args = ['--db', ':memory:', 'route-from-strategy', '--clock', '09:48:30']
+    if live: args += ['--live-arm', '--expected-account', 'test']
+    assert cli.main(args) == 0
+    assert len(calls) == 1
+    assert json.loads(capsys.readouterr().out)['status'] == 'ok'
+
+
+def test_sell_wait_timeout_and_transient_errors():
+    class Clock:
+        now = 0
+        def monotonic(self): return self.now
+        def sleep(self, seconds): self.now += seconds
+    class Client:
+        calls = 0
+        def order_status(self, request_id):
+            self.calls += 1
+            if self.calls == 1: raise OSError('transient')
+            return {'broker_orders': [{'status_code': '50'}]}
+    clock, client = Clock(), Client()
+    cli._wait_for_sell_settlement(client, ['s'], timeout_seconds=3, poll_interval=1.5,
+                                  sleep_fn=clock.sleep, monotonic_fn=clock.monotonic)
+    assert clock.now == 3
+    assert client.calls == 2
