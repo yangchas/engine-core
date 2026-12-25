@@ -2,6 +2,7 @@
 import argparse
 import json
 import sys
+import time as elapsed_time
 from dataclasses import asdict
 from datetime import datetime, time
 from email.message import EmailMessage
@@ -11,7 +12,7 @@ from ..strategy_engine.mailer import RECIPIENT, send_shadow_email
 from .qmt_client import QMTClient, QMTError, validate_order_request
 from .order_store import QMTStateStore
 from .order_router import QMTExecutionRouter, intents_from_router_decision, resolve_price_mode
-from .position_manager import ExecutionIntent, build_order_plan
+from .position_manager import ExecutionIntent, OrderPlan, build_order_plan
 from .event_poller import QMTEventPoller
 from .probe import run_qmt_probe
 
@@ -25,6 +26,28 @@ def _send_alert(reason):
         send_shadow_email(msg)
     except Exception:
         pass
+
+
+def _wait_for_sell_settlement(client, request_ids, *, timeout_seconds=30.0,
+                              poll_interval=1.5, sleep_fn=elapsed_time.sleep,
+                              monotonic_fn=elapsed_time.monotonic):
+    pending = set(request_ids)
+    deadline = monotonic_fn() + timeout_seconds
+    while pending and monotonic_fn() < deadline:
+        for request_id in tuple(pending):
+            if monotonic_fn() >= deadline:
+                break
+            try:
+                response = client.order_status(request_id)
+                orders = response.get('broker_orders', [])
+                if (isinstance(orders, list) and orders and
+                        all(isinstance(order, dict) and str(order.get('status_code', order.get('status', ''))) in ('53', '54', '56', '57') for order in orders)):
+                    pending.remove(request_id)
+            except Exception:
+                continue
+        remaining = deadline - monotonic_fn()
+        if pending and remaining > 0:
+            sleep_fn(min(poll_interval, remaining))
 
 
 def main(argv=None):
@@ -139,8 +162,28 @@ def main(argv=None):
             store = QMTStateStore(args.db or ':memory:')
             try:
                 client = QMTClient(store=store)
-                plan = build_order_plan(intents_from_router_decision(decision, wave=args.wave), client.positions(), client.assets(), price_mode_buy=mode, price_mode_sell=mode, max_buys_per_day=args.max_buys, price_hints=hints)
-                preview = QMTExecutionRouter(client, store, expected_account=args.expected_account).execute_plan(plan, trade_date=date.isoformat(), clock_tag=clock.strftime('%H%M%S'), live_arm=args.live_arm, now=clock if not args.live_arm else None)
+                intents = intents_from_router_decision(decision, wave=args.wave)
+                positions, assets = client.positions(), client.assets()
+                options = dict(price_mode_buy=mode, price_mode_sell=mode, max_buys_per_day=args.max_buys, price_hints=hints)
+                router = QMTExecutionRouter(client, store, expected_account=args.expected_account)
+                execute_options = dict(trade_date=date.isoformat(), clock_tag=clock.strftime('%H%M%S'), live_arm=args.live_arm, now=clock if not args.live_arm else None)
+                sells = [intent for intent in intents if intent.side == 'SELL']
+                buys = [intent for intent in intents if intent.side == 'BUY']
+                if args.live_arm and sells and buys:
+                    sell_plan = build_order_plan(sells, positions, assets, **options)
+                    sell_preview = router.execute_plan(sell_plan, **execute_options)
+                    if sell_plan.sell_orders:
+                        _wait_for_sell_settlement(client, [payload['request_id'] for payload in sell_preview['payloads']])
+                    positions, assets = client.positions(), client.assets()
+                    buy_plan = build_order_plan(buys, positions, assets, **options)
+                    buy_preview = router.execute_plan(buy_plan, **execute_options)
+                    plan = OrderPlan(sell_orders=sell_plan.sell_orders, buy_baskets=buy_plan.buy_baskets,
+                                     skipped=sell_plan.skipped + buy_plan.skipped, summary=buy_plan.summary)
+                    preview = {'dry_run': False, 'payloads': sell_preview['payloads'] + buy_preview['payloads'],
+                               'responses': sell_preview['responses'] + buy_preview['responses']}
+                else:
+                    plan = build_order_plan(intents, positions, assets, **options)
+                    preview = router.execute_plan(plan, **execute_options)
                 print(json.dumps({'plan': asdict(plan), **preview, 'contract': 1, 'status': 'ok'}, ensure_ascii=False))
             finally:
                 store.close()
